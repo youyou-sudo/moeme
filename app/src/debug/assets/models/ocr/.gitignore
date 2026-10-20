@@ -1,0 +1,7 @@
+# The PaddleOCR ONNX models are fetched on demand, not committed.
+# This is the *debug* source set, so a release APK never carries the 21 MB; release builds download
+# the models at runtime instead. Run `scripts/download_ocr_models.ps1` (or `.sh`) from the
+# repository root to populate this directory for offline OCR during development.
+*.onnx
+*.yml
+!.gitignore

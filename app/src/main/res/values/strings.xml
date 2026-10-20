@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">moemo</string>
+
+    <!--  分享面板里那一条的名字：读起来是一个动作（像「保存到阿里云盘」），而不是要人猜的应用名。 -->
+    <string name="share_target_label">保存到 moemo</string>
+
+    <string name="nav_home">首页</string>
+    <string name="nav_categories">分类</string>
+    <string name="nav_settings">设置</string>
+    <string name="nav_about">关于</string>
+    <string name="nav_resources">资源</string>
+
+    <string name="overlay_channel_name">悬浮窗</string>
+    <string name="overlay_notification_text">悬浮球正在运行</string>
+    <string name="overlay_notification_stop">关闭</string>
+    <string name="overlay_permission_required">需要「显示在其他应用上层」权限</string>
+
+    <string name="accessibility_service_label">moemo 输入读取</string>
+    <string name="accessibility_service_summary">长按悬浮球时，根据当前输入推荐表情</string>
+    <string name="accessibility_service_description">读取你正在输入的文字，用于长按悬浮球时推荐相关表情。不会记录密码，也不会上传任何内容。</string>
+</resources>

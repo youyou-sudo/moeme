@@ -1,0 +1,33 @@
+node_modules
+.DS_Store
+dist
+dist-ssr
+*.local
+.env
+*.log
+.nitro
+.tanstack
+.wrangler
+.output
+.vinxi
+__unconfig*
+todos.json
+.agents
+
+# Local scratch files (screenshots, probe scripts)
+.scratch/
+
+# Android / Gradle
+.gradle/
+.kotlin/
+build/
+local.properties
+captures/
+*.apk
+*.aab
+*.hprof
+.idea/
+.cxx/
+.externalNativeBuild
+
+# I have nothing but my burger and I want nothing more

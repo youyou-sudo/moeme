@@ -1,0 +1,471 @@
+package com.moemo.app.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import coil3.SingletonImageLoader
+import com.moemo.app.data.db.StickerEntity
+import com.moemo.app.data.repo.GridSettings
+import com.moemo.app.media.ImageStore
+import com.moemo.app.ui.components.selection.SelectionState
+import com.moemo.app.ui.theme.MotionSpeed
+import com.moemo.app.ui.theme.effects
+import com.moemo.app.ui.theme.spatial
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+
+private val GAP = 4.dp
+
+private const val LONG_PRESS_MS = 450L
+private const val SWEEP_HOLD_MS = 110L
+private const val SWEEP_DRIFT_PX = 12f
+private const val SWEEP_SLOP_PX = 5f
+private const val SWEEP_EDGE_RATIO = 0.18f
+private const val SWEEP_MIN_EDGE_PX = 72f
+private const val SWEEP_MAX_EDGE_PX = 144f
+private const val SWEEP_SCROLL_PX = 22f
+private const val SWEEP_TICK_MS = 16L
+
+/** How many rows past the viewport to warm while scrolling, and once it settles. */
+private const val PREFETCH_ROWS = 8
+private const val PREFETCH_ROWS_IDLE = 24
+
+/** Long press timeout used across the app: the same 450ms the gesture controllers use. */
+@Composable
+fun LongPressTimeout(content: @Composable () -> Unit) {
+    val base = LocalViewConfiguration.current
+    val custom = remember(base) {
+        object : ViewConfiguration by base {
+            override val longPressTimeoutMillis: Long = LONG_PRESS_MS
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides custom, content = content)
+}
+
+@Composable
+fun StickerGrid(
+    stickers: List<StickerEntity>,
+    imageStore: ImageStore,
+    selection: SelectionState?,
+    savedIds: Set<String>,
+    onTap: (StickerEntity) -> Unit,
+    onLongPress: (StickerEntity) -> Unit,
+    modifier: Modifier = Modifier,
+    columns: Int = GridSettings.DEFAULT_COLUMNS,
+    onColumnsChange: ((Int) -> Unit)? = null,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    state: LazyGridState = rememberLazyGridState(),
+    importing: Boolean = false,
+) {
+    val selecting = selection?.selecting == true
+    // Null when no one can store a new count: a grid that cannot save what a pinch chooses has no
+    // business moving under the fingers.
+    val pinch = if (onColumnsChange != null) {
+        rememberPinchedColumns(
+            stored = columns,
+            enabled = !selecting,
+            onColumnsChange = onColumnsChange,
+        )
+    } else {
+        null
+    }
+    val columnCount = pinch?.columns ?: GridSettings.clampColumns(columns)
+    // Animations keep running while the grid scrolls. Pausing them there used to swap every tile
+    // back to its still poster and dispose the decoded animation, which flashed on each gesture and
+    // had to be decoded again on release — Coil never caches an animated result.
+    val animate = !selecting
+
+    // An import is already saturating the decoder; a selection wants the grid to answer instantly.
+    PrefetchStickerPosters(
+        state = state,
+        stickers = stickers,
+        imageStore = imageStore,
+        columns = columnCount,
+        enabled = !selecting && !importing,
+    )
+
+    val latestStickers = rememberUpdatedState(stickers)
+
+    Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        StickerGridLayer(
+            stickers = stickers,
+            imageStore = imageStore,
+            selection = selection,
+            animate = animate,
+            savedIds = savedIds,
+            columns = columnCount,
+            contentPadding = contentPadding,
+            state = state,
+            modifier = Modifier
+                .fillMaxSize()
+                // The pinch goes outside the sweep: one of the two is always disabled (a selection
+                // and a column count are two claims on the same fingers), and the pinch watching
+                // the touch first is what keeps a two-finger gesture from being read as a sweep.
+                .then(pinch?.modifier ?: Modifier)
+                .sweepSelect(
+                    enabled = selecting,
+                    gridState = state,
+                    selection = selection,
+                    idsProvider = { latestStickers.value.map { it.id } },
+                ),
+            onTap = onTap,
+            onLongPress = onLongPress,
+        )
+    }
+}
+
+/**
+ * The grid of stickers: a lazy grid at a fixed column count.
+ *
+ * The count is fixed in the layout sense only — one number per layout pass — because it can also be
+ * changed with a two-finger pinch, which re-flows the grid one column at a time. See
+ * [rememberPinchedColumns].
+ */
+@Composable
+private fun StickerGridLayer(
+    stickers: List<StickerEntity>,
+    imageStore: ImageStore,
+    selection: SelectionState?,
+    animate: Boolean,
+    savedIds: Set<String>,
+    columns: Int,
+    contentPadding: PaddingValues,
+    state: LazyGridState,
+    modifier: Modifier,
+    onTap: (StickerEntity) -> Unit,
+    onLongPress: (StickerEntity) -> Unit,
+    interactive: Boolean = true,
+) {
+    // A row that is inserted, removed or moved animates to its new slot — the grid equivalent of the
+    // list motion M3 asks for. Size is spatial (it may bounce into place); fading is effects (it may
+    // not). Both are read once here rather than per tile, and both collapse under reduced motion.
+    val placementSpec = spatial<IntOffset>(MotionSpeed.Default)
+    val fadeSpec = effects<Float>(MotionSpeed.Fast)
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(GridSettings.clampColumns(columns)),
+        state = state,
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(GAP),
+        verticalArrangement = Arrangement.spacedBy(GAP),
+        userScrollEnabled = interactive,
+        modifier = modifier,
+    ) {
+        items(
+            items = stickers,
+            key = { it.id },
+        ) { sticker ->
+            StickerTile(
+                sticker = sticker,
+                imageStore = imageStore,
+                selected = selection?.selectedIds?.contains(sticker.id) == true,
+                animate = animate,
+                saved = savedIds.contains(sticker.id),
+                onClick = { onTap(sticker) },
+                onLongPress = { onLongPress(sticker) },
+                modifier = Modifier.animateItem(
+                    fadeInSpec = fadeSpec,
+                    placementSpec = placementSpec,
+                    fadeOutSpec = fadeSpec,
+                ),
+                enabled = interactive,
+            )
+        }
+    }
+}
+
+@Composable
+fun StickerTile(
+    sticker: StickerEntity,
+    imageStore: ImageStore,
+    selected: Boolean,
+    animate: Boolean,
+    saved: Boolean,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = MaterialTheme.shapes.small,
+) {
+    // One source for both gestures: the press feedback reads the same press the click consumes, so a
+    // tap is answered once instead of a second detector guessing at it.
+    val interaction = remember { MutableInteractionSource() }
+    val press = Modifier.rememberPressFeedback(interaction)
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            // Outside the clip so the whole rounded tile scales under the finger, background and
+            // ripple included, instead of its contents moving inside a fixed plate.
+            .then(press)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .then(
+                if (enabled) {
+                    Modifier.combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongPress,
+                        interactionSource = interaction,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        StickerImage(
+            sticker = sticker,
+            imageStore = imageStore,
+            animate = animate,
+            // A tile is a clickable node, so it needs a name even when the sticker has no title.
+            contentDescription = sticker.title.ifBlank { "表情" },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f)),
+            )
+            SelectionCheckBadge(modifier = Modifier.align(Alignment.TopEnd))
+        }
+        AnimatedVisibility(
+            visible = saved,
+            enter = fadeIn(effects<Float>(MotionSpeed.Fast)) +
+                scaleIn(
+                    initialScale = 0.6f,
+                    animationSpec = spatial<Float>(MotionSpeed.Fast),
+                ),
+            exit = fadeOut(effects<Float>(MotionSpeed.Fast)) +
+                scaleOut(
+                    targetScale = 0.6f,
+                    animationSpec = spatial<Float>(MotionSpeed.Fast),
+                ),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(6.dp),
+        ) {
+            // A lifted primary disc instead of the old flat inverse-surface dot: it reads as a
+            // success mark on top of the artwork, and it springs in and out like the selection badge.
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shadowElevation = 3.dp,
+                modifier = Modifier.size(24.dp),
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = "已保存",
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionCheckBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .padding(4.dp)
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Check,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+/**
+ * Warms the posters just past the viewport so a tile paints from the memory cache as it scrolls
+ * into view, instead of decoding on the frame it first appears. This is what keeps the first pass
+ * over a freshly opened library from stuttering.
+ *
+ * The request is built by the same helper the tile uses, so the warm entry is the one the tile
+ * reads; otherwise the look-ahead would decode an image the tile then decodes again.
+ */
+@Composable
+private fun PrefetchStickerPosters(
+    state: LazyGridState,
+    stickers: List<StickerEntity>,
+    imageStore: ImageStore,
+    columns: Int,
+    enabled: Boolean,
+) {
+    val context = LocalContext.current
+    val imageLoader = SingletonImageLoader.get(context)
+    val latestStickers = rememberUpdatedState(stickers)
+    val warmed = remember(state) { mutableSetOf<String>() }
+    // 列数不进 key，只在 flow 里读：换列只多发一次值，由 distinctUntilChanged 去重。
+    val currentColumns by rememberUpdatedState(columns)
+
+    LaunchedEffect(state, enabled, imageLoader, context) {
+        if (!enabled) return@LaunchedEffect
+        snapshotFlow {
+            val last = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            Triple(last, state.isScrollInProgress, currentColumns)
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, scrolling, cols) ->
+                if (lastVisible < 0) return@collect
+                val items = latestStickers.value
+                val ahead = if (scrolling) PREFETCH_ROWS else PREFETCH_ROWS_IDLE
+                val end = minOf(items.size, lastVisible + 1 + cols * ahead)
+                withContext(Dispatchers.IO) {
+                    for (index in (lastVisible + 1) until end) {
+                        val sticker = items.getOrNull(index) ?: continue
+                        val key = stickerStillKey(imageStore, sticker) ?: continue
+                        if (!warmed.add(key)) continue
+                        imageLoader.enqueue(stickerStillRequest(context, imageStore, key))
+                    }
+                }
+            }
+    }
+}
+
+/**
+ * Press-and-sweep selection: a press sets an anchor and dragging grows a contiguous range along the
+ * grid's reading order, like selecting text. Sliding back retracts the run, holding near an edge
+ * scrolls the grid, and the run always ends on the item under the finger.
+ */
+private fun Modifier.sweepSelect(
+    enabled: Boolean,
+    gridState: LazyGridState,
+    selection: SelectionState?,
+    idsProvider: () -> List<String>,
+): Modifier = this.pointerInput(enabled, selection) {
+    if (!enabled || selection == null) return@pointerInput
+
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val startIndex = gridState.indexAt(down.position) ?: return@awaitEachGesture
+        if (startIndex !in idsProvider().indices) return@awaitEachGesture
+
+        val base = selection.selectedIds
+        var anchor = startIndex
+        var focus = startIndex
+        var armed = false
+        var scrollDirection = 0
+        val holdUntil = down.uptimeMillis + SWEEP_HOLD_MS
+
+        while (true) {
+            val event = withTimeoutOrNull(SWEEP_TICK_MS) { awaitPointerEvent() }
+            if (event == null) {
+                // A quiet tick: keep scrolling while the finger rests near an edge.
+                if (armed && scrollDirection != 0) {
+                    gridState.dispatchRawDelta(scrollDirection * SWEEP_SCROLL_PX)
+                }
+                continue
+            }
+
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+
+            if (!armed) {
+                val moved = change.position - down.position
+                val looksVertical = abs(moved.y) > SWEEP_DRIFT_PX && abs(moved.y) > abs(moved.x) * 1.4f
+                if (change.isConsumed || looksVertical) break
+                val held = change.uptimeMillis >= holdUntil
+                if (abs(moved.x) > SWEEP_SLOP_PX || held) {
+                    armed = true
+                    anchor = gridState.indexAt(down.position) ?: startIndex
+                    focus = anchor
+                    selection.setSelection(rangeOf(base, idsProvider(), anchor, anchor))
+                }
+            }
+
+            if (armed) {
+                event.changes.forEach { it.consume() }
+                val index = gridState.indexAt(change.position)
+                if (index != null && index != focus) {
+                    focus = index
+                    selection.setSelection(rangeOf(base, idsProvider(), anchor, focus))
+                }
+                scrollDirection = edgeDirection(change.position.y, size.height)
+            }
+        }
+
+        scrollDirection = 0
+    }
+}
+
+private fun edgeDirection(y: Float, height: Int): Int {
+    if (height <= 0) return 0
+    val zone = (height * SWEEP_EDGE_RATIO).coerceIn(SWEEP_MIN_EDGE_PX, SWEEP_MAX_EDGE_PX)
+    return when {
+        y < zone -> -1
+        y > height - zone -> 1
+        else -> 0
+    }
+}
+
+private fun rangeOf(base: Set<String>, ids: List<String>, anchor: Int, focus: Int): Set<String> {
+    if (ids.isEmpty()) return base
+    val from = minOf(anchor, focus).coerceIn(0, ids.size - 1)
+    val to = maxOf(anchor, focus).coerceIn(0, ids.size - 1)
+    return base + ids.subList(from, to + 1).toSet()
+}
+
+private fun LazyGridState.indexAt(position: Offset): Int? {
+    val items: List<LazyGridItemInfo> = layoutInfo.visibleItemsInfo
+    val hit = items.firstOrNull { item ->
+        position.x >= item.offset.x && position.x < item.offset.x + item.size.width &&
+            position.y >= item.offset.y && position.y < item.offset.y + item.size.height
+    }
+    return hit?.index
+}

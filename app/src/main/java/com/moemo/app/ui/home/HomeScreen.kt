@@ -1,0 +1,447 @@
+package com.moemo.app.ui.home
+
+import android.Manifest
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.moemo.app.AppContainer
+import com.moemo.app.data.repo.GridSettings
+import com.moemo.app.media.MimeTypes
+import com.moemo.app.ui.components.ALL_STICKERS_ID
+import com.moemo.app.ui.components.BulkCategorySheet
+import com.moemo.app.ui.components.BulkTagSheet
+import com.moemo.app.ui.components.CATEGORY_STRIP_METRICS
+import com.moemo.app.ui.components.CategoryStrip
+import com.moemo.app.ui.components.ImportProgressPill
+import com.moemo.app.ui.components.IndexingProgressPill
+import com.moemo.app.ui.components.ImportSheet
+import com.moemo.app.ui.components.LibraryEmptyState
+import com.moemo.app.ui.components.LocalMessages
+import com.moemo.app.ui.components.LongPressTimeout
+import com.moemo.app.ui.components.MoemoTopAppBar
+import com.moemo.app.ui.components.SEARCH_FIELD_HEIGHT
+import com.moemo.app.ui.components.SelectionMoreSheet
+import com.moemo.app.ui.components.SearchField
+import com.moemo.app.ui.components.SkeletonGrid
+import com.moemo.app.ui.components.StripDivider
+import com.moemo.app.ui.components.StickerGrid
+import com.moemo.app.ui.components.categoryTabs
+import com.moemo.app.ui.components.CornerAction
+import com.moemo.app.ui.components.cornerActionTransform
+import com.moemo.app.ui.components.fadeThroughTransform
+import com.moemo.app.ui.components.selection.SelectionHeader
+import com.moemo.app.ui.detail.StickerDetailSheet
+import com.moemo.app.ui.library.LibraryViewModel
+import com.moemo.app.ui.nav.ChromeSlot
+import com.moemo.app.ui.nav.LocalChrome
+import com.moemo.app.ui.nav.SelectionActions
+import com.moemo.app.ui.theme.effects
+import kotlinx.coroutines.launch
+
+/**
+ * What the library's grid area is showing. The three are mutually exclusive by construction, which
+ * is what lets the grid cross-fade between them instead of snapping.
+ */
+private enum class LibraryBody { Loading, Empty, Content }
+
+@Composable
+fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
+    val viewModel: LibraryViewModel = viewModel(
+        key = "library:home",
+        factory = viewModelFactory { initializer { LibraryViewModel(container) } },
+    )
+
+    val stickers by viewModel.stickers.collectAsStateWithLifecycle()
+    val ready by viewModel.ready.collectAsStateWithLifecycle()
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val progress by viewModel.importProgress.collectAsStateWithLifecycle()
+    val enrichment by container.enrichment.collectAsStateWithLifecycle()
+    val categories by container.categories.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
+    val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
+    val previews by container.stickers.observeCategoryPreviews()
+        .collectAsStateWithLifecycle(initialValue = emptyMap())
+    val scopeId by viewModel.scopeId.collectAsStateWithLifecycle()
+    val tabs = remember(categories, previews, categoryCounts) {
+        categoryTabs(categories, previews, categoryCounts[null] ?: 0)
+    }
+
+    val messages = LocalMessages.current
+    val chrome = LocalChrome.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val selection = viewModel.selection
+
+    val gridState = rememberLazyGridState()
+    var importSheetOpen by remember { mutableStateOf(false) }
+    var tagSheetOpen by remember { mutableStateOf(false) }
+    var categorySheetOpen by remember { mutableStateOf(false) }
+    var moreSheetOpen by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val detailSticker by viewModel.detailSticker.collectAsStateWithLifecycle()
+
+    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        viewModel.onStoragePermissionResult(granted)
+    }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        viewModel.importUris(uris)
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            // 首页的文件夹导入保持「按文件夹名新建/复用同名分类」，即使当前选中了某个分类标签。
+            viewModel.importFolder(uri, intoCurrentCategory = false)
+        }
+    }
+
+    LaunchedEffect(viewModel) { viewModel.messages.collect { messages.show(it) } }
+    // 分享接收：其他应用交给 moemo 的文件不经过这个屏幕上的任何操作，这里只负责把 intake 里排队的
+    // 分享交给同一个导入引擎。声明在消息收集之后：导入的第一步是打开文件（磁盘 / ContentProvider），
+    // 比订阅慢得多，所以完成时「已从分享导入…」那条提示一定已经有人在听，不会发进空流。
+    LaunchedEffect(viewModel) {
+        container.shareIntake.shared.collect { viewModel.importSharedFiles(it) }
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.storagePermissionRequests.collect {
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+    LaunchedEffect(stickers) { viewModel.retainSelection(stickers.map { it.id }) }
+    // A tab whose category was deleted disappears; the grid must not stay filtered by a tab the
+    // strip no longer offers.
+    LaunchedEffect(tabs) {
+        if (tabs.none { it.id == scopeId }) viewModel.selectScope(ALL_STICKERS_ID)
+    }
+
+    val selectionActions = remember(selection.selecting) {
+        if (selection.selecting) {
+            SelectionActions(
+                onTags = { tagSheetOpen = true },
+                onCategory = { categorySheetOpen = true },
+                onLoad = { viewModel.saveSelection() },
+                onMore = { moreSheetOpen = true },
+            )
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(selectionActions) { chrome.setSelectionActions(chromeSlot, selectionActions) }
+    DisposableEffect(Unit) { onDispose { chrome.setSelectionActions(chromeSlot, null) } }
+
+    // Derived so a pixel of scroll only recomposes the header, not the whole screen.
+    val scrolled by remember(gridState) {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
+        }
+    }
+
+    // The add button steps out of the way while the library is being scrolled down, and comes back
+    // the moment the finger turns around or the list reaches its top. Nothing is lost by hiding it
+    // mid-scroll — the grid is what the eye is on — and the rows it uncovers are the rows the user is
+    // trying to read.
+    var cornerExpanded by remember(gridState) { mutableStateOf(true) }
+    LaunchedEffect(gridState) {
+        var lastIndex = gridState.firstVisibleItemIndex
+        var lastOffset = gridState.firstVisibleItemScrollOffset
+        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                if (index != lastIndex || offset != lastOffset) {
+                    val scrolledDown =
+                        index > lastIndex || (index == lastIndex && offset > lastOffset)
+                    cornerExpanded = (index == 0 && offset == 0) || !scrolledDown
+                    lastIndex = index
+                    lastOffset = offset
+                }
+            }
+    }
+
+    // Built once per composition and handed to `AnimatedContent`, whose transition lambda is not a
+    // composable scope and so cannot read the theme's reduced-motion flag itself.
+    val bodyTransform = fadeThroughTransform()
+    val cornerTransform = cornerActionTransform()
+
+    // The header's tone follows the scroll rather than snapping: it is the same surface changing
+    // state, and a step change would read as the header being replaced by a different one.
+    val headerColor by animateColorAsState(
+        targetValue = if (scrolled) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = effects<Color>(),
+        label = "homeHeaderColor",
+    )
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Surface(
+                color = headerColor,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column {
+                    // Entering and leaving selection is a mode change, so the two headers fade
+                    // through rather than swapping: the title bar is replaced by the selection bar,
+                    // and both stand at the platform's title height so nothing below them moves.
+                    AnimatedContent(
+                        targetState = selection.selecting,
+                        transitionSpec = { bodyTransform },
+                        label = "homeHeader",
+                    ) { selecting ->
+                        if (selecting) {
+                            SelectionHeader(
+                                count = selection.count,
+                                allSelected = stickers.isNotEmpty() &&
+                                    stickers.all { it.id in selection.selectedIds },
+                                onToggleSelectAll = {
+                                    viewModel.toggleSelectAll(stickers.map { it.id })
+                                },
+                                onClear = { viewModel.clearSelection() },
+                            )
+                        } else {
+                            // Transparent: the Surface above already carries the tone, so the bar
+                            // only supplies the platform's title bar height, padding and title role.
+                            MoemoTopAppBar(title = "moemo", containerColor = Color.Transparent)
+                        }
+                    }
+                    // The strip the floating window wears along its bottom edge. Here it is part of the
+                    // top bar: the tabs sit above the grid they filter, and each one is a picture of the
+                    // category it opens. It appears only once there is more than one thing to pick —
+                    // a library with no categories and nothing unfiled has nothing to switch between.
+                    if (tabs.size > 1) {
+                        CategoryStrip(
+                            tabs = tabs,
+                            selectedId = scopeId,
+                            onSelect = { id ->
+                                if (id != scopeId) {
+                                    viewModel.selectScope(id)
+                                    // A new tab is a new list: show it from its first row.
+                                    scope.launch { gridState.scrollToItem(0) }
+                                }
+                            },
+                            imageStore = container.images,
+                            metrics = CATEGORY_STRIP_METRICS,
+                            divider = StripDivider.BOTTOM,
+                        )
+                    }
+                }
+            }
+
+            SearchField(
+                query = query,
+                onQueryChange = viewModel::setQuery,
+                height = SEARCH_FIELD_HEIGHT,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+
+            Box(Modifier.weight(1f)) {
+                // The grid arrives by fading through rather than by appearing: the placeholder, the
+                // empty state and the library are three shapes of one area, and M3's top level
+                // pattern is the one that swaps an area's content without implying travel.
+                AnimatedContent(
+                    targetState = when {
+                        !ready -> LibraryBody.Loading
+                        stickers.isEmpty() -> LibraryBody.Empty
+                        else -> LibraryBody.Content
+                    },
+                    transitionSpec = { bodyTransform },
+                    label = "homeBody",
+                ) { body ->
+                    when (body) {
+                        LibraryBody.Loading -> SkeletonGrid(columns = grid.columns)
+                        LibraryBody.Empty -> LibraryEmptyState(searching = query.isNotBlank())
+                        LibraryBody.Content -> LongPressTimeout {
+                            StickerGrid(
+                                stickers = stickers,
+                                imageStore = container.images,
+                                selection = selection,
+                                savedIds = viewModel.savedIds,
+                                onTap = viewModel::onTap,
+                                onLongPress = viewModel::onLongPress,
+                                state = gridState,
+                                columns = grid.columns,
+                                // A pinch is the grid's own control for the same setting the
+                                // appearance slider writes; whichever the user reaches for, the
+                                // other surface sees it.
+                                onColumnsChange = { columns ->
+                                    scope.launch { container.settings.setGridColumns(columns) }
+                                },
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                                importing = progress.running,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp),
+        ) {
+            AnimatedContent(
+                targetState = when {
+                    progress.running -> CornerAction.Progress
+                    selection.selecting || !cornerExpanded -> CornerAction.Hidden
+                    else -> CornerAction.Action
+                },
+                transitionSpec = { cornerTransform },
+                contentAlignment = Alignment.BottomEnd,
+                label = "homeCornerAction",
+            ) { action ->
+                when (action) {
+                    CornerAction.Progress ->
+                        ImportProgressPill(done = progress.done, total = progress.total)
+
+                    CornerAction.Hidden -> Unit
+
+                    // Keep the add button reachable, so show indexing above it rather than instead
+                    // of it.
+                    CornerAction.Action -> Column(horizontalAlignment = Alignment.End) {
+                        if (enrichment.active) {
+                            IndexingProgressPill(pending = enrichment.pending)
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        ExtendedFloatingActionButton(
+                            onClick = { importSheetOpen = true },
+                            icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                            text = { Text("添加表情") },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (importSheetOpen) {
+        ImportSheet(
+            onDismiss = { importSheetOpen = false },
+            onPickImages = {
+                // A documents pick rather than the photo picker: the photo picker only offers
+                // images, and an animated sticker is stored as `video/webm`.
+                imagePicker.launch(MimeTypes.IMPORT_SOURCES)
+            },
+            onPickFolder = { folderPicker.launch(null) },
+        )
+    }
+
+    if (tagSheetOpen) {
+        BulkTagSheet(
+            onDismiss = { tagSheetOpen = false },
+            onConfirm = { tags ->
+                viewModel.addTags(tags)
+                tagSheetOpen = false
+            },
+        )
+    }
+
+    if (categorySheetOpen) {
+        BulkCategorySheet(
+            categories = categories,
+            counts = categoryCounts,
+            onDismiss = { categorySheetOpen = false },
+            onPick = { categoryId ->
+                viewModel.assignCategory(categoryId)
+                categorySheetOpen = false
+            },
+            onCreate = { name ->
+                viewModel.assignToNewCategory(name)
+                categorySheetOpen = false
+            },
+        )
+    }
+
+    if (moreSheetOpen) {
+        val single = viewModel.singleSelectedId
+        SelectionMoreSheet(
+            count = selection.count,
+            canShowDetail = single != null,
+            onDownload = {
+                moreSheetOpen = false
+                viewModel.downloadSelection()
+            },
+            onDelete = {
+                moreSheetOpen = false
+                confirmDelete = true
+            },
+            onDetail = {
+                moreSheetOpen = false
+                single?.let(viewModel::openDetail)
+            },
+            onDismiss = { moreSheetOpen = false },
+        )
+    }
+
+    detailSticker?.let { sticker ->
+        StickerDetailSheet(
+            sticker = sticker,
+            imageStore = container.images,
+            categoryName = sticker.categoryId?.let { categoryId ->
+                categories.firstOrNull { it.id == categoryId }?.name
+            },
+            onToggleFavorite = { viewModel.toggleFavorite(sticker.id) },
+            onDismiss = viewModel::closeDetail,
+        )
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除表情") },
+            text = { Text("确定删除所选的 ${selection.count} 张表情？此操作不可撤销。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        viewModel.deleteSelection()
+                    },
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+        )
+    }
+}
+

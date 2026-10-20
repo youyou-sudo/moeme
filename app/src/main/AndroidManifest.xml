@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <application
+        android:name=".MoemoApp"
+        android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Moemo.Splash">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.Moemo.Splash"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          分享接收：其他应用点「分享」以后，在「其他应用打开」里选「保存到 moemo」。
+
+          An activity-alias rather than filters on MainActivity, because the share sheet shows the
+          *activity's* label and MainActivity has to stay 叫 moemo for the launcher. The alias is the
+          same target under a different name, so the sheet gets an entry that says what it does
+          (保存到 moemo) instead of an app name to guess at — and it lands in the same onCreate /
+          onNewIntent, because the alias *is* MainActivity.
+
+          This is what the apps that do appear in that list actually do, measured on the device:
+          阿里云盘 registers com.alicloud.databox/.inwardshare.InwardShareHandlerActivity, 荣耀网盘
+          registers com.hihonor.hncloud.drive.ui.DriveShareSelectorActivity. Both use SEND plus
+          SEND_MULTIPLE, mimeType */*, priority 0 and no scheme — byte for byte the filter moemo
+          already had. So a dedicated, action-labelled entry is the whole trick on the manifest side.
+
+          The other half of their visibility is history: the resolver ranks targets by how often they
+          are picked, and a freshly installed app starts at the back. That ordering cannot be bought —
+          android:priority on an activity filter is parsed as 0 by every current release (verified on
+          API 33 and 37: the manifest said 1000, PackageManager reported 0). Claim the entry properly,
+          then let using it move it up.
+        -->
+        <activity-alias
+            android:name=".ShareTarget"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/share_target_label"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
+
+            <!--
+              */* rather than image/*, and that is deliberate. The sheet is filled from the
+              *sender's* declared type, and senders disagree: the system gallery declares image/*,
+              while QQ and the like hand files over as application/octet-stream or a bare */*. A
+              narrower filter made moemo visible exactly where it was least needed and invisible
+              everywhere else. Type filtering lives in the import path instead, where a non-picture
+              answers 该文件不是图片.
+
+              ACTION_SEND is one file, ACTION_SEND_MULTIPLE a batch (the multi-select share of a
+              gallery). Both land here because the import is the same work either way; the difference
+              is only how the payload is packed into the intent.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
+            <!--
+              Senders that declare no type at all (a plain text share is the common one) match a
+              filter that constrains no data, not the typed one above: Android treats "no type" and
+              "any type" as different requests. This one is what makes those shares reach the app
+              too, so they are answered with 该文件不是图片 instead of opening onto a silent library.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
+        <service
+            android:name=".overlay.OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_window" />
+        </service>
+
+        <service
+            android:name=".accessibility.InputCaptureService"
+            android:exported="false"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_input_capture" />
+        </service>
+
+        <service
+            android:name=".tile.MoemoTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+    </application>
+
+</manifest>
