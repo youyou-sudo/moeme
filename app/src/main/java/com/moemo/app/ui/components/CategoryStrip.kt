@@ -35,7 +35,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -168,50 +167,28 @@ val COMPACT_STRIP_METRICS = CategoryStripMetrics(
     height = 44.dp,
 )
 
-/** How much of itself an unselected tab keeps. The selected one stands out by plate, size and tone. */
-internal const val TAB_UNSELECTED_SCALE = 0.9f
-internal const val TAB_UNSELECTED_ALPHA = 0.6f
-
 /**
- * The scale a tab draws at, from [rest] when it is out to 1 when it is selected.
+ * How strongly the plate of an unselected glyph tab is painted; the selected one is full tone.
  *
- * [rest] is 1 where the strip is asked not to scale at all (see [CategoryStrip.scaleAndFade]): the
- * tab is then drawn at full size in both states, and the plate alone answers the selection.
- *
- * Not clamped at 1: the progress is a spring value and geometry is allowed to carry whatever
- * landing it produced. The distance it moves is a tenth of the chip, so the visible result stays
- * within a fraction of a dp either way.
+ * Nothing about a tab's size or its artwork's opacity answers the selection: the plate is the whole
+ * answer, and this is the one tone it takes while the tab is out.
  */
-internal fun categoryTabScale(
-    progress: Float,
-    rest: Float = TAB_UNSELECTED_SCALE,
-): Float = rest + (1f - rest) * progress
-
-/**
- * The opacity a tab draws at. Clamped at both ends, because only geometry may overshoot: an opacity
- * above 1 is not a colour, and an overshooting fade reads as a glitch.
- *
- * [rest] is 1 where the strip is asked not to fade at all, which keeps every tab fully opaque.
- */
-internal fun categoryTabAlpha(
-    progress: Float,
-    rest: Float = TAB_UNSELECTED_ALPHA,
-): Float = rest + (1f - rest) * progress.coerceIn(0f, 1f)
+internal const val GLYPH_PLATE_REST_ALPHA = 0.6f
 
 /** How strongly the selection plate is drawn: 0 absent, 1 the fully selected tone. */
 internal fun categoryTabPlate(progress: Float): Float = progress.coerceIn(0f, 1f)
 
 /**
- * The opacity a glyph tab's plate is painted at, from [rest] when it is out to 1 when selected.
+ * The opacity a glyph tab's plate is painted at, from [GLYPH_PLATE_REST_ALPHA] when it is out to 1
+ * when it is selected.
  *
- * A glyph tab paints its plate itself and the plate is always the selection's tone — at rest that is
- * a disc the size of the glyph's box. Where the whole tab fades ([rest] = 1) the group's own alpha
- * dims that disc, so the plate needs no say in it. Where the tab must not fade, the plate has to
- * carry the dimming instead: painted at full strength it would be the same fill as the selected
- * chip, and a strip of unselected tabs would read as a strip of selected ones.
+ * A glyph tab paints its plate itself, and the plate is always the selection's tone — at rest that
+ * is a disc the size of the glyph's box. Painted at full strength there it would be the same fill
+ * as the selected chip, and a strip of unselected tabs would read as a strip of selected ones; the
+ * disc's tone is therefore the one thing a selection still moves.
  */
-internal fun categoryGlyphPlateAlpha(progress: Float, rest: Float): Float =
-    rest + (1f - rest) * categoryTabPlate(progress)
+internal fun categoryGlyphPlateAlpha(progress: Float): Float =
+    GLYPH_PLATE_REST_ALPHA + (1f - GLYPH_PLATE_REST_ALPHA) * categoryTabPlate(progress)
 
 /**
  * How far a glyph tab's plate is inset from the plate box, in dp: the plate's own padding at rest,
@@ -242,9 +219,14 @@ internal fun categoryGlyphPlateCorner(progress: Float, metrics: CategoryStripMet
  * the grid (its bottom bar): one strip, two placements, the same icons and the same behavior — sized
  * by [metrics], so the window can wear a smaller one than a full screen does.
  *
- * A tap is answered by the tab itself: selecting it moves the plate, the artwork's size and its
- * tone, and no Material ripple is drawn over them. The two together read as two competing answers
- * to one tap — the ripple's wash sits exactly where the plate is about to appear.
+ * A tap is answered by the tab itself: selecting it moves the plate and its tone, and no Material
+ * ripple is drawn over it — the ripple's wash sits exactly where the plate is about to appear, so
+ * the two would read as competing answers to one tap.
+ *
+ * A tab never shrinks and never turns half-transparent when it is not the chosen one. The strip is
+ * a row of controls before it is a selection indicator, and a shrunk, faded tab reads as disabled
+ * instead of as merely unselected — twice over on the floating window's small bottom bar. The plate
+ * alone says which tab the grid below is showing.
  */
 @Composable
 fun CategoryStrip(
@@ -255,14 +237,6 @@ fun CategoryStrip(
     modifier: Modifier = Modifier,
     metrics: CategoryStripMetrics = CATEGORY_STRIP_METRICS,
     divider: StripDivider = StripDivider.NONE,
-    /**
-     * Whether an unselected tab is drawn smaller and fainter than the selected one. On where the
-     * strip is one element among many; off in the floating window, where the tabs are small and
-     * the only way to change scope, and a shrunk, half-transparent tab reads as a disabled control
-     * rather than as one that is merely not chosen. The selection plate still marks the current tab
-     * either way.
-     */
-    scaleAndFade: Boolean = true,
 ) {
     val listState = rememberLazyListState()
 
@@ -300,7 +274,6 @@ fun CategoryStrip(
                     selected = tab.id == selectedId,
                     imageStore = imageStore,
                     metrics = metrics,
-                    scaleAndFade = scaleAndFade,
                     onClick = { onSelect(tab.id) },
                 )
             }
@@ -315,25 +288,20 @@ private fun StripDividerLine() {
 }
 
 /**
- * One tab. The selection is a single [progress]: the plate's tone, the artwork's size and its
- * opacity are three views of one answer to one tap, so they ride one spring and arrive together.
+ * One tab. The selection is a single [progress], and the plate is the only thing drawn from it: a
+ * glyph tab's plate is one shape that grows out of the disc the glyph rests on (see
+ * [categoryGlyphPlateInset]) and fills in, while a tab with artwork brings its own colour and only
+ * gets a plate behind it.
  *
- * A glyph tab's plate is drawn as one shape too — see [categoryGlyphPlateInset] — so it grows out
- * of the disc the glyph rests on instead of a second, same-coloured plate fading over it.
+ * The tab's own size and opacity are deliberately absent from that list. They used to ride the same
+ * spring, so an unselected tab sat at nine tenths and six tenths — which on the floating window's
+ * small strip made every tab but one look disabled. Size and tone are now fixed, and the plate says
+ * which tab is current.
  *
- * Driving them separately is what made the transition feel unsmooth. The plate faded in on the
- * *effects* spring while the icon grew on the *default spatial* one — and the effects spring is
- * much the stiffer of the two, so the tone arrived well before the size did and the tab visibly
- * tinted before it had finished growing. The plate's colour was also read during composition when
- * the size and opacity were already read inside `graphicsLayer`, so the strip recomposed on every
- * frame of the change just to re-tint one background — on the floating window that is while the
- * grid below is rebuilding itself for the new scope, which is exactly when a dropped frame shows.
- *
- * The value is therefore read only inside `graphicsLayer` and `drawBehind`: a selection re-draws
- * two chips instead of recomposing them. The animation also starts at its target —
- * `animateFloatAsState` takes the initial target as the first value — so a tab that composes
- * already selected appears at rest instead of springing up from unselected, which is the pop the
- * old snap-then-animate dance existed to prevent.
+ * The value is read inside `drawBehind` only, so a selection re-draws two chips instead of
+ * recomposing them. The animation also starts at its target — `animateFloatAsState` takes the
+ * initial target as the first value — so a tab that composes already selected appears at rest
+ * instead of springing up from unselected.
  */
 @Composable
 private fun CategoryTabItem(
@@ -341,27 +309,17 @@ private fun CategoryTabItem(
     selected: Boolean,
     imageStore: ImageStore,
     metrics: CategoryStripMetrics,
-    scaleAndFade: Boolean,
     onClick: () -> Unit,
 ) {
     val progress = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        // The host's default spatial spring: the strip used it for the size before this change, so
-        // the tempo the eye already knows is kept and only the clock count drops. `spatial` already
-        // collapses to a jump when the platform asks for reduced motion.
+        // The host's default spatial spring: the strip used it for the plate's growth before this
+        // change, so the tempo the eye already knows is kept. `spatial` already collapses to a jump
+        // when the platform asks for reduced motion.
         animationSpec = spatial<Float>(),
         label = "categoryTabSelection",
     )
     val plateColor = MaterialTheme.colorScheme.secondaryContainer
-
-    // What an unselected tab is drawn at. 1 on both means no shrunk and no half-transparent tab:
-    // the plate alone still tells the selected one apart.
-    val restScale = if (scaleAndFade) TAB_UNSELECTED_SCALE else 1f
-    val restAlpha = if (scaleAndFade) TAB_UNSELECTED_ALPHA else 1f
-    // The glyph plate's own resting strength. 1 where the group fades, because the group's alpha
-    // already dims the disc; the unselected alpha where it does not, so the disc keeps exactly the
-    // faint tone it has always had rather than becoming the selected chip's fill.
-    val plateRest = if (scaleAndFade) 1f else TAB_UNSELECTED_ALPHA
 
     // Whether this tab shows a still of one of its stickers or the plain glyph. The same file test
     // `CategoryAvatar` makes, so the two never disagree about which mark is on screen.
@@ -384,7 +342,7 @@ private fun CategoryTabItem(
             val progressNow = progress.value
             val inset = categoryGlyphPlateInset(progressNow, metrics).toPx()
             drawRoundRect(
-                color = plateColor.copy(alpha = categoryGlyphPlateAlpha(progressNow, plateRest)),
+                color = plateColor.copy(alpha = categoryGlyphPlateAlpha(progressNow)),
                 topLeft = Offset(inset, inset),
                 size = Size(size.width - inset * 2f, size.height - inset * 2f),
                 cornerRadius = CornerRadius(categoryGlyphPlateCorner(progressNow, metrics).toPx()),
@@ -397,10 +355,10 @@ private fun CategoryTabItem(
             .size(metrics.slot)
             .selectable(
                 selected = selected,
-                // No ripple: the plate, scale and tone already answer the tap, and a ripple over
-                // the same spot reads as a second answer to it. The indication has to be null as
-                // well as the source: a null source alone would let the framework create one and
-                // draw the indication anyway.
+                // No ripple: the plate already answers the tap, and a ripple over the same spot
+                // reads as a second answer to it. The indication has to be null as well as the
+                // source: a null source alone would let the framework create one and draw the
+                // indication anyway.
                 interactionSource = null,
                 indication = null,
                 role = Role.Tab,
@@ -411,12 +369,6 @@ private fun CategoryTabItem(
         Box(
             modifier = Modifier
                 .size(metrics.plate)
-                .graphicsLayer {
-                    val scale = categoryTabScale(progress.value, restScale)
-                    scaleX = scale
-                    scaleY = scale
-                    alpha = categoryTabAlpha(progress.value, restAlpha)
-                }
                 .then(plateModifier),
             contentAlignment = Alignment.Center,
         ) {

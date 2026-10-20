@@ -30,9 +30,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -65,7 +62,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -100,10 +96,10 @@ import com.moemo.app.ui.components.COMPACT_STRIP_METRICS
 import com.moemo.app.ui.components.CategoryStrip
 import com.moemo.app.ui.components.COMPACT_SEARCH_FIELD_HEIGHT
 import com.moemo.app.ui.components.SearchField
+import com.moemo.app.ui.components.LongPressTimeout
 import com.moemo.app.ui.components.StripDivider
-import com.moemo.app.ui.components.StickerTile
+import com.moemo.app.ui.components.StickerGrid
 import com.moemo.app.ui.components.categoryTabs
-import com.moemo.app.ui.components.rememberPinchedColumns
 import com.moemo.app.ui.components.observeScope
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
 import com.moemo.app.ui.theme.EmphasizedAccelerateEasing
@@ -352,15 +348,6 @@ fun OverlayWindowContent(
     var formatMenuOpen by remember { mutableStateOf(false) }
     val selection = windowState.selection
     val gridState = windowState.gridState
-    // The small window shares the one column count with the rest of the app: a pinch here is the
-    // same choice as the appearance slider, and a layout the user picked in the window is the one
-    // the full-screen library opens with.
-    val pinch = rememberPinchedColumns(
-        stored = grid.columns,
-        enabled = !selection.selecting,
-        onColumnsChange = { columns -> scope.launch { container.settings.setGridColumns(columns) } },
-    )
-
     // The search field tucks itself away while the grid is pulled up — the list travelling further
     // down — and slides back the moment it is pulled down, the way a phone's own toolbar behaves.
     // It never hides out from under a focused caret: the keyboard is up and the query is in use.
@@ -484,7 +471,6 @@ fun OverlayWindowContent(
     val stripHeightPx = with(density) {
         if (tabs.size > 1) COMPACT_STRIP_METRICS.height.toPx() else 0f
     }
-    val gridGap = with(density) { GRID_GAP_PX.toDp() }
     // The room the floating search bar takes from the grid: the field plus the air around it.
     val searchBand = COMPACT_SEARCH_FIELD_HEIGHT + (SEARCH_BAND_PADDING_DP * 2).dp
     // A few dp of vertical travel makes the enter/exit feel like the window is being lifted in
@@ -616,41 +602,35 @@ fun OverlayWindowContent(
                         // the caption row, which it slides away behind.
                         .clipToBounds(),
                 ) {
-                    LazyVerticalGrid(
-                        state = gridState,
-                        // The count is the saved one — or the pinch's, while it is in flight — and
-                        // the tiles scale with the window width instead of the grid gaining columns
-                        // by itself: the window is resized by dragging a border, and tiles that
-                        // re-columned themselves as it moved would make the window's size the only
-                        // way to reach a layout, with no way back to it.
-                        columns = GridCells.Fixed(pinch.columns),
-                        horizontalArrangement = Arrangement.spacedBy(gridGap),
-                        verticalArrangement = Arrangement.spacedBy(gridGap),
-                        // The bar's band, always reserved so hiding the bar moves nothing. Scrolled
-                        // tiles pass under it like any other floating header.
-                        contentPadding = PaddingValues(top = searchBand),
-                        modifier = Modifier.fillMaxSize().then(pinch.modifier),
-                    ) {
-                        items(stickers, key = { it.id }) { sticker ->
-                            StickerTile(
-                                sticker = sticker,
-                                imageStore = container.images,
-                                // The window is a wall of stickers, not a card list: square corners
-                                // and a hairline between tiles.
-                                shape = RectangleShape,
-                                selected = sticker.id in selection.selectedIds,
-                                animate = !selection.selecting,
-                                saved = sticker.id in savedIds,
-                                onClick = {
-                                    if (selection.selecting) {
-                                        selection.toggle(sticker.id)
-                                    } else {
-                                        save(listOf(sticker), SaveMode.LOAD)
-                                    }
-                                },
-                                onLongPress = { selection.select(sticker.id) },
-                            )
-                        }
+                    // The same list the home screen draws: the shared StickerGrid, so the window
+                    // gets the library's tiles, gaps, motion, poster prefetch and pinch instead of a
+                    // second copy of them. The count is the one saved for the whole app — a pinch
+                    // here is the same choice as the appearance slider, and a layout picked in the
+                    // window is the one the full-screen library opens with.
+                    LongPressTimeout {
+                        StickerGrid(
+                            stickers = stickers,
+                            imageStore = container.images,
+                            selection = selection,
+                            savedIds = savedIds,
+                            onTap = { sticker ->
+                                if (selection.selecting) {
+                                    selection.toggle(sticker.id)
+                                } else {
+                                    save(listOf(sticker), SaveMode.LOAD)
+                                }
+                            },
+                            onLongPress = { sticker -> selection.select(sticker.id) },
+                            columns = grid.columns,
+                            onColumnsChange = { columns ->
+                                scope.launch { container.settings.setGridColumns(columns) }
+                            },
+                            // The floating search bar's band, always reserved so hiding the bar
+                            // moves nothing. Scrolled tiles pass under it like any other floating
+                            // header.
+                            contentPadding = PaddingValues(top = searchBand),
+                            state = gridState,
+                        )
                     }
 
                     SearchBarOverlay(
@@ -719,10 +699,6 @@ fun OverlayWindowContent(
                         imageStore = container.images,
                         metrics = COMPACT_STRIP_METRICS,
                         divider = StripDivider.TOP,
-                        // The window's tabs are small, and the strip is the only way to change
-                        // scope: a shrunk, half-transparent tab here reads as disabled rather than
-                        // as merely unselected, so the plate carries the whole selection.
-                        scaleAndFade = false,
                     )
                 }
             }
@@ -1069,13 +1045,6 @@ private const val HEADER_PADDING_DP = 4
 /** Air above and below the floating search field, so it neither crowds the bar nor the first row. */
 private const val SEARCH_BAND_PADDING_DP = 4
 
-/**
- * The seam between tiles, in physical pixels: the window is a wall of stickers, and the gutter a
- * card grid leaves between cards is not wanted here. One pixel is the thinnest line that still
- * shows where one tile ends and the next begins, at any screen density.
- */
-internal const val GRID_GAP_PX = 1
-
 /** How long the search field takes to roll up or down. */
 private const val SEARCH_TOGGLE_MS = 180
 
@@ -1165,3 +1134,5 @@ private fun Modifier.resizeGestures(
 /** Screen-space position of a pointer: the raw MotionEvent coordinate, or the local one as a fallback. */
 private fun rawScreen(event: android.view.MotionEvent?, local: Offset): Offset =
     if (event != null) Offset(event.rawX, event.rawY) else local
+
+// I have nothing but my burger and I want nothing more
