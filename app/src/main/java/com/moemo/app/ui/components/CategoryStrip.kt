@@ -173,24 +173,45 @@ internal const val TAB_UNSELECTED_SCALE = 0.9f
 internal const val TAB_UNSELECTED_ALPHA = 0.6f
 
 /**
- * The scale a tab draws at, from [TAB_UNSELECTED_SCALE] when it is out to 1 when it is selected.
+ * The scale a tab draws at, from [rest] when it is out to 1 when it is selected.
+ *
+ * [rest] is 1 where the strip is asked not to scale at all (see [CategoryStrip.scaleAndFade]): the
+ * tab is then drawn at full size in both states, and the plate alone answers the selection.
  *
  * Not clamped at 1: the progress is a spring value and geometry is allowed to carry whatever
  * landing it produced. The distance it moves is a tenth of the chip, so the visible result stays
  * within a fraction of a dp either way.
  */
-internal fun categoryTabScale(progress: Float): Float =
-    TAB_UNSELECTED_SCALE + (1f - TAB_UNSELECTED_SCALE) * progress
+internal fun categoryTabScale(
+    progress: Float,
+    rest: Float = TAB_UNSELECTED_SCALE,
+): Float = rest + (1f - rest) * progress
 
 /**
  * The opacity a tab draws at. Clamped at both ends, because only geometry may overshoot: an opacity
  * above 1 is not a colour, and an overshooting fade reads as a glitch.
+ *
+ * [rest] is 1 where the strip is asked not to fade at all, which keeps every tab fully opaque.
  */
-internal fun categoryTabAlpha(progress: Float): Float =
-    TAB_UNSELECTED_ALPHA + (1f - TAB_UNSELECTED_ALPHA) * progress.coerceIn(0f, 1f)
+internal fun categoryTabAlpha(
+    progress: Float,
+    rest: Float = TAB_UNSELECTED_ALPHA,
+): Float = rest + (1f - rest) * progress.coerceIn(0f, 1f)
 
 /** How strongly the selection plate is drawn: 0 absent, 1 the fully selected tone. */
 internal fun categoryTabPlate(progress: Float): Float = progress.coerceIn(0f, 1f)
+
+/**
+ * The opacity a glyph tab's plate is painted at, from [rest] when it is out to 1 when selected.
+ *
+ * A glyph tab paints its plate itself and the plate is always the selection's tone — at rest that is
+ * a disc the size of the glyph's box. Where the whole tab fades ([rest] = 1) the group's own alpha
+ * dims that disc, so the plate needs no say in it. Where the tab must not fade, the plate has to
+ * carry the dimming instead: painted at full strength it would be the same fill as the selected
+ * chip, and a strip of unselected tabs would read as a strip of selected ones.
+ */
+internal fun categoryGlyphPlateAlpha(progress: Float, rest: Float): Float =
+    rest + (1f - rest) * categoryTabPlate(progress)
 
 /**
  * How far a glyph tab's plate is inset from the plate box, in dp: the plate's own padding at rest,
@@ -234,6 +255,14 @@ fun CategoryStrip(
     modifier: Modifier = Modifier,
     metrics: CategoryStripMetrics = CATEGORY_STRIP_METRICS,
     divider: StripDivider = StripDivider.NONE,
+    /**
+     * Whether an unselected tab is drawn smaller and fainter than the selected one. On where the
+     * strip is one element among many; off in the floating window, where the tabs are small and
+     * the only way to change scope, and a shrunk, half-transparent tab reads as a disabled control
+     * rather than as one that is merely not chosen. The selection plate still marks the current tab
+     * either way.
+     */
+    scaleAndFade: Boolean = true,
 ) {
     val listState = rememberLazyListState()
 
@@ -271,6 +300,7 @@ fun CategoryStrip(
                     selected = tab.id == selectedId,
                     imageStore = imageStore,
                     metrics = metrics,
+                    scaleAndFade = scaleAndFade,
                     onClick = { onSelect(tab.id) },
                 )
             }
@@ -311,6 +341,7 @@ private fun CategoryTabItem(
     selected: Boolean,
     imageStore: ImageStore,
     metrics: CategoryStripMetrics,
+    scaleAndFade: Boolean,
     onClick: () -> Unit,
 ) {
     val progress = animateFloatAsState(
@@ -322,6 +353,15 @@ private fun CategoryTabItem(
         label = "categoryTabSelection",
     )
     val plateColor = MaterialTheme.colorScheme.secondaryContainer
+
+    // What an unselected tab is drawn at. 1 on both means no shrunk and no half-transparent tab:
+    // the plate alone still tells the selected one apart.
+    val restScale = if (scaleAndFade) TAB_UNSELECTED_SCALE else 1f
+    val restAlpha = if (scaleAndFade) TAB_UNSELECTED_ALPHA else 1f
+    // The glyph plate's own resting strength. 1 where the group fades, because the group's alpha
+    // already dims the disc; the unselected alpha where it does not, so the disc keeps exactly the
+    // faint tone it has always had rather than becoming the selected chip's fill.
+    val plateRest = if (scaleAndFade) 1f else TAB_UNSELECTED_ALPHA
 
     // Whether this tab shows a still of one of its stickers or the plain glyph. The same file test
     // `CategoryAvatar` makes, so the two never disagree about which mark is on screen.
@@ -344,7 +384,7 @@ private fun CategoryTabItem(
             val progressNow = progress.value
             val inset = categoryGlyphPlateInset(progressNow, metrics).toPx()
             drawRoundRect(
-                color = plateColor,
+                color = plateColor.copy(alpha = categoryGlyphPlateAlpha(progressNow, plateRest)),
                 topLeft = Offset(inset, inset),
                 size = Size(size.width - inset * 2f, size.height - inset * 2f),
                 cornerRadius = CornerRadius(categoryGlyphPlateCorner(progressNow, metrics).toPx()),
@@ -372,11 +412,10 @@ private fun CategoryTabItem(
             modifier = Modifier
                 .size(metrics.plate)
                 .graphicsLayer {
-                    val value = progress.value
-                    val scale = categoryTabScale(value)
+                    val scale = categoryTabScale(progress.value, restScale)
                     scaleX = scale
                     scaleY = scale
-                    alpha = categoryTabAlpha(value)
+                    alpha = categoryTabAlpha(progress.value, restAlpha)
                 }
                 .then(plateModifier),
             contentAlignment = Alignment.Center,
@@ -570,3 +609,5 @@ private fun CategoryAvatarGlyph(
         )
     }
 }
+
+// I have nothing but my burger and I want nothing more

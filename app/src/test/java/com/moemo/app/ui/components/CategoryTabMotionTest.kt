@@ -37,6 +37,39 @@ class CategoryTabMotionTest {
     }
 
     /**
+     * The floating window's strip asks for no scale and no fade. Its tabs are small and are the only
+     * way to change scope, so a tab that shrinks and turns half-transparent when it is not chosen
+     * reads as a disabled control. Both effects must then be the identity at rest — and stay the
+     * identity all the way to selected — while the plate alone still marks the current tab.
+     */
+    @Test
+    fun `a strip asked to neither scale nor fade draws every tab at full size and opacity`() {
+        listOf(0f, 0.5f, 1f).forEach { progress ->
+            assertEquals(1f, categoryTabScale(progress, rest = 1f), 0f)
+            assertEquals(1f, categoryTabAlpha(progress, rest = 1f), 0f)
+        }
+        // The plate is what is left to answer the selection.
+        assertEquals(0f, categoryTabPlate(0f), 0f)
+        assertEquals(1f, categoryTabPlate(1f), 0f)
+    }
+
+    /**
+     * A glyph tab paints its own plate, so when the group stops fading that disc must not come up
+     * to the selected chip's strength: it takes the dimming over, and an unselected glyph tab keeps
+     * exactly the faint tone it had before. Where the group does fade, the plate stays at full
+     * strength and the group's alpha does the dimming — the tone must not be dimmed twice.
+     */
+    @Test
+    fun `a glyph plate carries the fade only when its strip does not`() {
+        assertEquals(TAB_UNSELECTED_ALPHA, categoryGlyphPlateAlpha(0f, rest = TAB_UNSELECTED_ALPHA), 0f)
+        assertEquals(1f, categoryGlyphPlateAlpha(1f, rest = TAB_UNSELECTED_ALPHA), 0f)
+
+        // The strip that still fades: the plate is painted full and the group dims it.
+        assertEquals(1f, categoryGlyphPlateAlpha(0f, rest = 1f), 0f)
+        assertEquals(1f, categoryGlyphPlateAlpha(1f, rest = 1f), 0f)
+    }
+
+    /**
      * The spatial spring lands with about a percent of overshoot. The chip may dip past full size -
      * that is the press - but the fade and the plate must stop at their ends instead of carrying the
      * spring's out-of-range value into the frame.

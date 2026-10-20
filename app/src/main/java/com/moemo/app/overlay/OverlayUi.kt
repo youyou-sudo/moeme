@@ -719,6 +719,10 @@ fun OverlayWindowContent(
                         imageStore = container.images,
                         metrics = COMPACT_STRIP_METRICS,
                         divider = StripDivider.TOP,
+                        // The window's tabs are small, and the strip is the only way to change
+                        // scope: a shrunk, half-transparent tab here reads as disabled rather than
+                        // as merely unselected, so the plate carries the whole selection.
+                        scaleAndFade = false,
                     )
                 }
             }
