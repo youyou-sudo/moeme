@@ -135,6 +135,7 @@ class OverlayService : LifecycleService() {
         ballControl = null
         bubbleControl = null
         previewControl = null
+        container.stickerPreview.visible = false
         windowVisible = false
         bubbleVisible = false
         pendingHideAction = null
@@ -312,8 +313,9 @@ class OverlayService : LifecycleService() {
      * is what lets "open the app" wait for the window to leave the screen first.
      */
     private fun hideWindow(onHidden: (() -> Unit)? = null) {
-        // A peek belongs to the window's grid: when the window goes, so does the layer over it.
-        hidePreview()
+        // A peek belongs to the window's grid: when the window goes, so does the layer over it,
+        // without waiting for an exit animation.
+        hidePreviewNow()
         if (!windowVisible) {
             onHidden?.invoke()
             return
@@ -357,14 +359,14 @@ class OverlayService : LifecycleService() {
      * full-screen layer above everything the overlay owns — the way a chat app enlarges a sticker
      * you press and hold.
      *
-     * The layer is display-only ([FxGesture.DisplayOnly] is touchable=false): the finger that opened
-     * it is still holding the window's grid, and that same gesture is what closes it on release.
-     * The layer is installed once and then only shown/hidden, so the second peek costs no window
-     * setup.
+     * The gesture that opened it is still held by the window's grid, and that same gesture is what
+     * closes it on release ([hidePreview]). The layer is installed once and then only shown/hidden,
+     * so the second peek costs no window setup.
      */
     private fun showPreview(sticker: StickerEntity) {
         container.stickerPreview.sticker = sticker
         installPreview()
+        container.stickerPreview.visible = true
         previewControl?.show()
     }
 
@@ -379,7 +381,11 @@ class OverlayService : LifecycleService() {
         previewControl = FloatingX.install(TAG_PREVIEW) {
             compose {
                 OverlayTheme(container) {
-                    StickerPreviewContent(container = container, state = container.stickerPreview)
+                    StickerPreviewContent(
+                        container = container,
+                        state = container.stickerPreview,
+                        onExitFinished = ::completeHidePreview,
+                    )
                 }
             }
             safeArea = false
@@ -411,7 +417,22 @@ class OverlayService : LifecycleService() {
         previewControl?.hide()
     }
 
+    /**
+     * Starts the preview's exit. The window is not hidden here: the content fades and shrinks first
+     * and calls [completeHidePreview], so the peek leaves the screen instead of blinking out.
+     */
     private fun hidePreview() {
+        container.stickerPreview.visible = false
+    }
+
+    /** The content's exit animation has played: hide the window, unless a new peek already reopened it. */
+    private fun completeHidePreview() {
+        if (!container.stickerPreview.visible) previewControl?.hide()
+    }
+
+    /** Hides the preview without its exit animation, for teardown where the window is going anyway. */
+    private fun hidePreviewNow() {
+        container.stickerPreview.visible = false
         previewControl?.hide()
     }
 
@@ -527,6 +548,7 @@ class OverlayService : LifecycleService() {
         ballControl = null
         bubbleControl = null
         previewControl = null
+        container.stickerPreview.visible = false
         windowVisible = false
         bubbleVisible = false
         pendingHideAction = null
