@@ -1,5 +1,6 @@
 package com.moemo.app.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -97,6 +98,8 @@ fun StickerGrid(
     savedIds: Set<String>,
     onTap: (StickerEntity) -> Unit,
     onLongPress: (StickerEntity) -> Unit,
+    onPreviewStart: ((StickerEntity) -> Unit)? = null,
+    onPreviewEnd: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     columns: Int = GridSettings.DEFAULT_COLUMNS,
     onColumnsChange: ((Int) -> Unit)? = null,
@@ -132,6 +135,10 @@ fun StickerGrid(
     )
 
     val latestStickers = rememberUpdatedState(stickers)
+    // The preview callbacks can change between recompositions while the finger stays down, so the
+    // gesture reads them through updated state instead of the values it was built with.
+    val latestPreviewStart = rememberUpdatedState(onPreviewStart)
+    val latestPreviewEnd = rememberUpdatedState(onPreviewEnd)
 
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         StickerGridLayer(
@@ -154,6 +161,13 @@ fun StickerGrid(
                     gridState = state,
                     selection = selection,
                     idsProvider = { latestStickers.value.map { it.id } },
+                )
+                .previewOnHold(
+                    enabled = onPreviewStart != null,
+                    gridState = state,
+                    stickerAt = { index -> latestStickers.value.getOrNull(index) },
+                    onStart = { sticker -> latestPreviewStart.value?.invoke(sticker) },
+                    onEnd = { latestPreviewEnd.value?.invoke() },
                 ),
             onTap = onTap,
             onLongPress = onLongPress,
@@ -375,6 +389,69 @@ private fun PrefetchStickerPosters(
                     }
                 }
             }
+    }
+}
+
+/**
+ * How often a still finger is re-checked against the long-press timeout, in milliseconds. A resting
+ * finger sends no pointer events, so the timeout cannot be read from events alone.
+ */
+private const val PREVIEW_TICK_MS = 16L
+
+/**
+ * Hold-to-preview: a press that stays put on a tile for the long-press timeout reports [onStart],
+ * and [onEnd] when the finger lifts. It only observes — nothing here is consumed — so a tap still
+ * fills and a drag still scrolls. The tile's own long-press detector consumes the press once the
+ * timeout passes, which is also what keeps the grid from scrolling away under the preview.
+ */
+private fun Modifier.previewOnHold(
+    enabled: Boolean,
+    gridState: LazyGridState,
+    stickerAt: (Int) -> StickerEntity?,
+    onStart: (StickerEntity) -> Unit,
+    onEnd: () -> Unit,
+): Modifier = this.pointerInput(enabled, gridState) {
+    if (!enabled) return@pointerInput
+    val longPressMs = viewConfiguration.longPressTimeoutMillis
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val index = gridState.indexAt(down.position) ?: return@awaitEachGesture
+        if (stickerAt(index) == null) return@awaitEachGesture
+        var previewing = false
+        try {
+            while (true) {
+                // Once the preview is up there is nothing left to time: wait for the finger to lift.
+                val event = if (previewing) {
+                    awaitPointerEvent()
+                } else {
+                    withTimeoutOrNull(PREVIEW_TICK_MS) { awaitPointerEvent() }
+                }
+                if (event == null) {
+                    // A quiet tick: the finger is resting, so this is where the timeout is noticed.
+                    if (!previewing && SystemClock.uptimeMillis() - down.uptimeMillis >= longPressMs) {
+                        val sticker = stickerAt(index) ?: break
+                        previewing = true
+                        onStart(sticker)
+                    }
+                    continue
+                }
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                if (!previewing) {
+                    // Past the touch slop this is a scroll, not a hold: the grid keeps the gesture.
+                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    if (change.uptimeMillis - down.uptimeMillis >= longPressMs) {
+                        val sticker = stickerAt(index) ?: break
+                        previewing = true
+                        onStart(sticker)
+                    }
+                }
+            }
+        } finally {
+            // The window can be torn down while a peek is up (minimised, service stopped): the layer
+            // must not be left on screen with nothing tracking the finger.
+            if (previewing) onEnd()
+        }
     }
 }
 

@@ -35,12 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.Deselect
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,7 +57,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -226,6 +220,8 @@ fun OverlayWindowContent(
     onSizeCommitted: (WindowBounds) -> Unit,
     onClose: () -> Unit,
     onOpenApp: () -> Unit,
+    onPreviewStart: (StickerEntity) -> Unit,
+    onPreviewEnd: () -> Unit,
     onExitFinished: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -343,10 +339,8 @@ fun OverlayWindowContent(
     var message by remember { mutableStateOf<OverlayMessage?>(null) }
     var messageVisible by remember { mutableStateOf(false) }
     var savedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // Whether the little format list under the caption button is open. It is window chrome, so it
-    // closes the moment the selection bar replaces the caption row.
+    // Whether the little format list under the caption button is open. It is window chrome.
     var formatMenuOpen by remember { mutableStateOf(false) }
-    val selection = windowState.selection
     val gridState = windowState.gridState
     // The search field tucks itself away while the grid is pulled up — the list travelling further
     // down — and slides back the moment it is pulled down, the way a phone's own toolbar behaves.
@@ -399,18 +393,6 @@ fun OverlayWindowContent(
         messageVisible = false
     }
 
-    // Drop selected ids that a search made invisible. Skipped while nothing is selected: the map
-    // and set would be built on the main thread on every tab switch and every database emission,
-    // for a selection that has nothing to drop.
-    LaunchedEffect(stickers) {
-        if (selection.count > 0) selection.retain(stickers.map { it.id }.toSet())
-    }
-
-    // The caption row gives way to the selection bar; its dropdown must not be left floating over it.
-    LaunchedEffect(selection.selecting) {
-        if (selection.selecting) formatMenuOpen = false
-    }
-
     // A tab whose category was deleted disappears; the grid must not stay filtered by a tab the
     // strip no longer offers.
     LaunchedEffect(tabs) {
@@ -461,7 +443,6 @@ fun OverlayWindowContent(
                 }
             }
             showMessage(text, kind)
-            selection.clear()
         }
     }
 
@@ -507,88 +488,41 @@ fun OverlayWindowContent(
         ) {
             Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                if (selection.selecting) {
-                    // Same height as the normal caption bar. The window's grid must not jump down
-                    // when a long press switches the header into selection mode.
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(HEADER_HEIGHT_DP.dp)
-                            .padding(horizontal = HEADER_PADDING_DP.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SelectionActionButton(
-                            icon = Icons.Filled.Close,
-                            contentDescription = "退出多选",
-                            onClick = { selection.clear() },
-                        )
-                        Text(
-                            text = "已选 ${selection.count} 张",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        val allSelected = stickers.isNotEmpty() && selection.selectedIds.containsAll(stickers.map { it.id })
-                        SelectionActionButton(
-                            icon = if (allSelected) Icons.Outlined.Deselect else Icons.Outlined.CheckBox,
-                            contentDescription = if (allSelected) "取消全选" else "全选",
-                            onClick = {
-                                if (allSelected) selection.clear() else selection.setAll(stickers.map { it.id })
-                            },
-                        )
-                        SelectionActionButton(
-                            icon = Icons.Filled.PlayArrow,
-                            contentDescription = "装填所选（" + saveSettings.fillFormat.label + "）",
-                            onClick = {
-                                save(stickers.filter { it.id in selection.selectedIds }, SaveMode.LOAD)
-                            },
-                        )
-                        SelectionActionButton(
-                            icon = Icons.Filled.Download,
-                            contentDescription = "下载所选",
-                            onClick = {
-                                save(stickers.filter { it.id in selection.selectedIds }, SaveMode.DOWNLOAD)
-                            },
-                        )
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(HEADER_HEIGHT_DP.dp)
-                            .padding(horizontal = HEADER_PADDING_DP.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        // Left action: "maximize" — open the full app. It collapses the floating
-                        // window first so the app is not left with the small window on top of it.
-                        WindowCaptionButton(
-                            glyph = WindowGlyph.MAXIMIZE,
-                            contentDescription = "打开主界面",
-                            onClick = {
-                                formatMenuOpen = false
-                                onOpenApp()
-                            },
-                        )
-                        Spacer(Modifier.weight(1f))
-                        // Middle action: choose the format a fill writes. The button itself is the
-                        // mode readout, so the bar does not need a label.
-                        FillFormatButton(
-                            format = saveSettings.fillFormat,
-                            expanded = formatMenuOpen,
-                            onClick = { formatMenuOpen = !formatMenuOpen },
-                        )
-                        Spacer(Modifier.weight(1f))
-                        // Right action: "minimize" — collapse the window back into the floating ball.
-                        WindowCaptionButton(
-                            glyph = WindowGlyph.MINIMIZE,
-                            contentDescription = "最小化悬浮窗",
-                            onClick = {
-                                formatMenuOpen = false
-                                onClose()
-                            },
-                        )
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(HEADER_HEIGHT_DP.dp)
+                        .padding(horizontal = HEADER_PADDING_DP.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Left action: "maximize" — open the full app. It collapses the floating
+                    // window first so the app is not left with the small window on top of it.
+                    WindowCaptionButton(
+                        glyph = WindowGlyph.MAXIMIZE,
+                        contentDescription = "打开主界面",
+                        onClick = {
+                            formatMenuOpen = false
+                            onOpenApp()
+                        },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    // Middle action: choose the format a fill writes. The button itself is the
+                    // mode readout, so the bar does not need a label.
+                    FillFormatButton(
+                        format = saveSettings.fillFormat,
+                        expanded = formatMenuOpen,
+                        onClick = { formatMenuOpen = !formatMenuOpen },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    // Right action: "minimize" — collapse the window back into the floating ball.
+                    WindowCaptionButton(
+                        glyph = WindowGlyph.MINIMIZE,
+                        contentDescription = "最小化悬浮窗",
+                        onClick = {
+                            formatMenuOpen = false
+                            onClose()
+                        },
+                    )
                 }
 
                 // The search bar floats in this box rather than taking a row of the column: a bar
@@ -611,16 +545,16 @@ fun OverlayWindowContent(
                         StickerGrid(
                             stickers = stickers,
                             imageStore = container.images,
-                            selection = selection,
+                            // The window has no multi-select: a press-and-hold is a preview, and a
+                            // release must never also fill the sticker that was just previewed.
+                            selection = null,
                             savedIds = savedIds,
-                            onTap = { sticker ->
-                                if (selection.selecting) {
-                                    selection.toggle(sticker.id)
-                                } else {
-                                    save(listOf(sticker), SaveMode.LOAD)
-                                }
-                            },
-                            onLongPress = { sticker -> selection.select(sticker.id) },
+                            onTap = { sticker -> save(listOf(sticker), SaveMode.LOAD) },
+                            // Non-null on purpose: the tile's own long press then consumes the
+                            // gesture until the finger lifts, so the peek cannot fall through to a tap.
+                            onLongPress = {},
+                            onPreviewStart = onPreviewStart,
+                            onPreviewEnd = onPreviewEnd,
                             columns = grid.columns,
                             onColumnsChange = { columns ->
                                 scope.launch { container.settings.setGridColumns(columns) }
@@ -804,33 +738,6 @@ private fun WindowCaptionButton(
                 )
             }
         }
-    }
-}
-
-/**
- * A compact icon action for the multi-select header. It is exactly as tall as the caption buttons
- * and the caption bar's own 40dp row, which keeps the window's content from shifting when a
- * long press switches the header into selection mode.
- */
-@Composable
-private fun SelectionActionButton(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .size(HEADER_HEIGHT_DP.dp)
-            .clip(RoundedCornerShape(CAPTION_BUTTON_CORNER_DP))
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp),
-        )
     }
 }
 

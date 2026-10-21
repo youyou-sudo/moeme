@@ -36,6 +36,7 @@ import com.petterp.floatingx.core.FxControl
 import com.petterp.floatingx.core.FxListener
 import com.petterp.floatingx.core.gesture.FxChildPriority
 import com.petterp.floatingx.core.gesture.FxDrag
+import com.petterp.floatingx.core.gesture.FxGesture
 import com.petterp.floatingx.core.gesture.FxRegion
 import com.petterp.floatingx.core.layout.FxGravity
 import com.petterp.floatingx.core.storage.FxSpStorage
@@ -58,6 +59,7 @@ class OverlayService : LifecycleService() {
     private var ballControl: FxControl? = null
     private var windowControl: FxControl? = null
     private var bubbleControl: FxControl? = null
+    private var previewControl: FxControl? = null
 
     private var settings = OverlaySettings()
     private var windowVisible = false
@@ -127,10 +129,12 @@ class OverlayService : LifecycleService() {
         Log.i(TAG, "service destroyed")
         FloatingX.uninstall(TAG_WINDOW)
         FloatingX.uninstall(TAG_BUBBLE)
+        FloatingX.uninstall(TAG_PREVIEW)
         FloatingX.uninstall(TAG_BALL)
         windowControl = null
         ballControl = null
         bubbleControl = null
+        previewControl = null
         windowVisible = false
         bubbleVisible = false
         pendingHideAction = null
@@ -246,6 +250,8 @@ class OverlayService : LifecycleService() {
                             onSizeCommitted = ::persistWindowSize,
                             onClose = { hideWindow() },
                             onOpenApp = ::openApp,
+                            onPreviewStart = ::showPreview,
+                            onPreviewEnd = ::hidePreview,
                             onExitFinished = ::completeHide,
                         )
                     }
@@ -271,7 +277,7 @@ class OverlayService : LifecycleService() {
                     // The library fires a LONG_PRESS haptic on its own long-press, and its
                     // move-cancel never runs once Compose takes over the gesture — so any scroll
                     // longer than the long-press timeout would buzz. This window does not use the
-                    // library's long-press (the grid handles long-press-to-select in Compose).
+                    // library's long-press (the grid answers a hold with a preview in Compose).
                     longPress = false
                 }
                 persist(FxSpStorage(applicationContext))
@@ -282,6 +288,9 @@ class OverlayService : LifecycleService() {
                 }
             }
         }
+        // The preview layer comes up with the window, hidden, so a peek never has to add a window
+        // while a finger is already down on the grid.
+        installPreview()
         windowVisible = true
         windowControl?.show()
         if (settings.hideBallOnWindowOpen) ballControl?.hide()
@@ -302,6 +311,8 @@ class OverlayService : LifecycleService() {
      * is what lets "open the app" wait for the window to leave the screen first.
      */
     private fun hideWindow(onHidden: (() -> Unit)? = null) {
+        // A peek belongs to the window's grid: when the window goes, so does the layer over it.
+        hidePreview()
         if (!windowVisible) {
             onHidden?.invoke()
             return
@@ -334,6 +345,54 @@ class OverlayService : LifecycleService() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             runCatching { startActivity(intent) }
         }
+    }
+
+    // endregion
+
+    // region preview
+
+    /**
+     * Shows the long-press preview: the sticker under the finger, drawn large in a transparent
+     * full-screen layer above everything the overlay owns — the way a chat app enlarges a sticker
+     * you press and hold.
+     *
+     * The layer is display-only ([FxGesture.DisplayOnly] is touchable=false): the finger that opened
+     * it is still holding the window's grid, and that same gesture is what closes it on release. It
+     * is installed once and then only shown/hidden, so the second peek costs no window setup.
+     */
+    private fun showPreview(sticker: StickerEntity) {
+        container.stickerPreview.sticker = sticker
+        installPreview()
+        previewControl?.show()
+    }
+
+    /** Creates the preview layer hidden. Separate from [showPreview] so it can run before a touch. */
+    private fun installPreview() {
+        if (previewControl != null) return
+        previewControl = FloatingX.install(TAG_PREVIEW) {
+            compose {
+                OverlayTheme(container) {
+                    StickerPreviewContent(container = container, state = container.stickerPreview)
+                }
+            }
+            safeArea = false
+            gesture(FxGesture.DisplayOnly)
+            anchor(FxGravity.TOP_START, dx = 0f, dy = 0f)
+            systemHost(applicationContext) {
+                layoutParams { params ->
+                    params.width = ViewGroup.LayoutParams.MATCH_PARENT
+                    params.height = ViewGroup.LayoutParams.MATCH_PARENT
+                    params.hardwareAccelerated()
+                }
+                permission(FxPermissionStrategy.skip())
+            }
+        }
+        // showPreview is what makes it visible; until then the layer only exists.
+        previewControl?.hide()
+    }
+
+    private fun hidePreview() {
+        previewControl?.hide()
     }
 
     // endregion
@@ -442,10 +501,12 @@ class OverlayService : LifecycleService() {
         persistEnabled(false)
         FloatingX.uninstall(TAG_WINDOW)
         FloatingX.uninstall(TAG_BUBBLE)
+        FloatingX.uninstall(TAG_PREVIEW)
         FloatingX.uninstall(TAG_BALL)
         windowControl = null
         ballControl = null
         bubbleControl = null
+        previewControl = null
         windowVisible = false
         bubbleVisible = false
         pendingHideAction = null
@@ -541,6 +602,7 @@ class OverlayService : LifecycleService() {
         private const val TAG_BALL = "moemo-ball"
         private const val TAG_WINDOW = "moemo-window"
         private const val TAG_BUBBLE = "moemo-bubble"
+        private const val TAG_PREVIEW = "moemo-preview"
 
         @Volatile
         var isRunning: Boolean = false

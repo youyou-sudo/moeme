@@ -25,6 +25,7 @@ import com.moemo.app.media.ocr.OcrModelStore
 import com.moemo.app.overlay.OverlayManager
 import com.moemo.app.overlay.OverlayWindowState
 import com.moemo.app.overlay.RecommendBubbleState
+import com.moemo.app.overlay.StickerPreviewState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -132,6 +133,12 @@ class AppContainer(context: Context) {
      * (search query, selection, grid scroll). Creating the window fresh every time would drop it.
      */
     val overlayWindow: OverlayWindowState = OverlayWindowState()
+
+    /**
+     * The sticker the long-press preview layer is showing. Owned here because the layer is a window
+     * of its own, installed by the service and re-pointed from the window's content.
+     */
+    val stickerPreview: StickerPreviewState = StickerPreviewState()
 
     /**
      * State of the long-press recommendation bubble: the captured input and the ball's screen rect.
