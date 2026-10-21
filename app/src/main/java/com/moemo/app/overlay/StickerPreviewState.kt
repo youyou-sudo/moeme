@@ -7,7 +7,8 @@ import com.moemo.app.data.db.StickerEntity
 
 /**
  * What the long-press preview is showing. Owned by the app container so the preview layer — installed
- * once and hidden again on release — can be re-pointed at a different sticker on every long press.
+ * once and hidden again on release — can be re-pointed at a different sticker on every long press,
+ * and at every sticker the held finger drags onto.
  *
  * The sticker is not cleared when the layer hides: the content keeps drawing the last one for the
  * frame between "finger lifted" and "window hidden", which is what keeps the release from flashing

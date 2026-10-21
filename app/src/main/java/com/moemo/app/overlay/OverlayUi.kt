@@ -221,6 +221,7 @@ fun OverlayWindowContent(
     onClose: () -> Unit,
     onOpenApp: () -> Unit,
     onPreviewStart: (StickerEntity) -> Unit,
+    onPreviewChange: (StickerEntity) -> Unit,
     onPreviewEnd: () -> Unit,
     onExitFinished: () -> Unit,
 ) {
@@ -554,6 +555,7 @@ fun OverlayWindowContent(
                             // gesture until the finger lifts, so the peek cannot fall through to a tap.
                             onLongPress = {},
                             onPreviewStart = onPreviewStart,
+                            onPreviewChange = onPreviewChange,
                             onPreviewEnd = onPreviewEnd,
                             columns = grid.columns,
                             onColumnsChange = { columns ->

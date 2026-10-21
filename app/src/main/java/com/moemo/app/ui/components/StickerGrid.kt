@@ -15,11 +15,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -44,9 +44,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import com.moemo.app.data.db.StickerEntity
@@ -98,7 +101,13 @@ fun StickerGrid(
     savedIds: Set<String>,
     onTap: (StickerEntity) -> Unit,
     onLongPress: (StickerEntity) -> Unit,
+    /**
+     * Hold-to-preview: [onPreviewStart] for the sticker under the finger when the hold begins,
+     * [onPreviewChange] when dragging moves the finger onto a different sticker (the preview swaps
+     * its artwork instead of travelling), and [onPreviewEnd] when the finger lifts.
+     */
     onPreviewStart: ((StickerEntity) -> Unit)? = null,
+    onPreviewChange: ((StickerEntity) -> Unit)? = null,
     onPreviewEnd: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     columns: Int = GridSettings.DEFAULT_COLUMNS,
@@ -138,7 +147,16 @@ fun StickerGrid(
     // The preview callbacks can change between recompositions while the finger stays down, so the
     // gesture reads them through updated state instead of the values it was built with.
     val latestPreviewStart = rememberUpdatedState(onPreviewStart)
+    val latestPreviewChange = rememberUpdatedState(onPreviewChange)
     val latestPreviewEnd = rememberUpdatedState(onPreviewEnd)
+
+    // A pointer position is in the grid's own coordinates, but an item's offset is measured from the
+    // content area: the content padding is applied when the item is placed, not baked into its
+    // offset. Hit testing therefore has to step over the padding itself — see [gridIndexAt].
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val startPaddingPx = with(density) { contentPadding.calculateStartPadding(layoutDirection).toPx() }
+    val topPaddingPx = with(density) { contentPadding.calculateTopPadding().toPx() }
 
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         StickerGridLayer(
@@ -161,12 +179,17 @@ fun StickerGrid(
                     gridState = state,
                     selection = selection,
                     idsProvider = { latestStickers.value.map { it.id } },
+                    startPaddingPx = startPaddingPx,
+                    topPaddingPx = topPaddingPx,
                 )
                 .previewOnHold(
                     enabled = onPreviewStart != null,
                     gridState = state,
+                    startPaddingPx = startPaddingPx,
+                    topPaddingPx = topPaddingPx,
                     stickerAt = { index -> latestStickers.value.getOrNull(index) },
                     onStart = { sticker -> latestPreviewStart.value?.invoke(sticker) },
+                    onChange = { sticker -> latestPreviewChange.value?.invoke(sticker) },
                     onEnd = { latestPreviewEnd.value?.invoke() },
                 ),
             onTap = onTap,
@@ -399,25 +422,33 @@ private fun PrefetchStickerPosters(
 private const val PREVIEW_TICK_MS = 16L
 
 /**
- * Hold-to-preview: a press that stays put on a tile for the long-press timeout reports [onStart],
- * and [onEnd] when the finger lifts. It only observes — nothing here is consumed — so a tap still
- * fills and a drag still scrolls. The tile's own long-press detector consumes the press once the
- * timeout passes, which is also what keeps the grid from scrolling away under the preview.
+ * Hold-to-preview: a press that stays put on a tile for the long-press timeout reports [onStart];
+ * dragging the held finger onto another tile reports [onChange] for it, so the preview *switches*
+ * its artwork the way a chat app's sticker preview does; lifting the finger reports [onEnd].
+ *
+ * It only observes — nothing here is consumed — so a tap still fills and a scroll still scrolls.
+ * Once the hold passes, the tile's own long-press detector consumes the gesture, which is also what
+ * keeps the grid from scrolling out from under the finger while it is switching previews.
  */
 private fun Modifier.previewOnHold(
     enabled: Boolean,
     gridState: LazyGridState,
+    startPaddingPx: Float,
+    topPaddingPx: Float,
     stickerAt: (Int) -> StickerEntity?,
     onStart: (StickerEntity) -> Unit,
+    onChange: (StickerEntity) -> Unit,
     onEnd: () -> Unit,
-): Modifier = this.pointerInput(enabled, gridState) {
+): Modifier = this.pointerInput(enabled, gridState, startPaddingPx, topPaddingPx) {
     if (!enabled) return@pointerInput
     val longPressMs = viewConfiguration.longPressTimeoutMillis
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        val index = gridState.indexAt(down.position) ?: return@awaitEachGesture
+        val index = gridState.indexAt(down.position, startPaddingPx, topPaddingPx)
+            ?: return@awaitEachGesture
         if (stickerAt(index) == null) return@awaitEachGesture
         var previewing = false
+        var previewedIndex = index
         try {
             while (true) {
                 // Once the preview is up there is nothing left to time: wait for the finger to lift.
@@ -445,6 +476,17 @@ private fun Modifier.previewOnHold(
                         previewing = true
                         onStart(sticker)
                     }
+                } else {
+                    // Dragging over another tile switches the preview to it. A finger between tiles
+                    // (or off the grid) keeps whatever was previewed last.
+                    val hovered = gridState.indexAt(change.position, startPaddingPx, topPaddingPx)
+                    if (hovered != null && hovered != previewedIndex) {
+                        val sticker = stickerAt(hovered)
+                        if (sticker != null) {
+                            previewedIndex = hovered
+                            onChange(sticker)
+                        }
+                    }
                 }
             }
         } finally {
@@ -465,12 +507,15 @@ private fun Modifier.sweepSelect(
     gridState: LazyGridState,
     selection: SelectionState?,
     idsProvider: () -> List<String>,
-): Modifier = this.pointerInput(enabled, selection) {
+    startPaddingPx: Float,
+    topPaddingPx: Float,
+): Modifier = this.pointerInput(enabled, selection, startPaddingPx, topPaddingPx) {
     if (!enabled || selection == null) return@pointerInput
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        val startIndex = gridState.indexAt(down.position) ?: return@awaitEachGesture
+        val startIndex = gridState.indexAt(down.position, startPaddingPx, topPaddingPx)
+            ?: return@awaitEachGesture
         if (startIndex !in idsProvider().indices) return@awaitEachGesture
 
         val base = selection.selectedIds
@@ -500,7 +545,7 @@ private fun Modifier.sweepSelect(
                 val held = change.uptimeMillis >= holdUntil
                 if (abs(moved.x) > SWEEP_SLOP_PX || held) {
                     armed = true
-                    anchor = gridState.indexAt(down.position) ?: startIndex
+                    anchor = gridState.indexAt(down.position, startPaddingPx, topPaddingPx) ?: startIndex
                     focus = anchor
                     selection.setSelection(rangeOf(base, idsProvider(), anchor, anchor))
                 }
@@ -508,7 +553,7 @@ private fun Modifier.sweepSelect(
 
             if (armed) {
                 event.changes.forEach { it.consume() }
-                val index = gridState.indexAt(change.position)
+                val index = gridState.indexAt(change.position, startPaddingPx, topPaddingPx)
                 if (index != null && index != focus) {
                     focus = index
                     selection.setSelection(rangeOf(base, idsProvider(), anchor, focus))
@@ -538,11 +583,45 @@ private fun rangeOf(base: Set<String>, ids: List<String>, anchor: Int, focus: In
     return base + ids.subList(from, to + 1).toSet()
 }
 
-private fun LazyGridState.indexAt(position: Offset): Int? {
-    val items: List<LazyGridItemInfo> = layoutInfo.visibleItemsInfo
-    val hit = items.firstOrNull { item ->
-        position.x >= item.offset.x && position.x < item.offset.x + item.size.width &&
-            position.y >= item.offset.y && position.y < item.offset.y + item.size.height
-    }
-    return hit?.index
+/** One visible tile as hit testing sees it: its list index and its bounds in the content area. */
+internal data class GridTileBounds(
+    val index: Int,
+    val offset: IntOffset,
+    val size: IntSize,
+)
+
+/**
+ * The tile under [position], or null when the finger is on the padding between tiles.
+ *
+ * [position] arrives in the grid's own coordinates, but an item's offset is measured from the start
+ * of the *content area*: [androidx.compose.foundation.lazy.grid.LazyGridItemInfo.offset] ignores the
+ * content padding, which is applied later, when the item is placed. So the padding has to be
+ * subtracted here. Without it, a press anywhere past the top of the first visible row lands one row
+ * lower (the padding reads like a row of travel), which is the bug this signature exists for.
+ */
+internal fun gridIndexAt(
+    position: Offset,
+    startPaddingPx: Float,
+    topPaddingPx: Float,
+    tiles: List<GridTileBounds>,
+): Int? {
+    val x = position.x - startPaddingPx
+    val y = position.y - topPaddingPx
+    return tiles.firstOrNull { tile ->
+        x >= tile.offset.x && x < tile.offset.x + tile.size.width &&
+            y >= tile.offset.y && y < tile.offset.y + tile.size.height
+    }?.index
 }
+
+private fun LazyGridState.indexAt(
+    position: Offset,
+    startPaddingPx: Float,
+    topPaddingPx: Float,
+): Int? = gridIndexAt(
+    position = position,
+    startPaddingPx = startPaddingPx,
+    topPaddingPx = topPaddingPx,
+    tiles = layoutInfo.visibleItemsInfo.map {
+        GridTileBounds(index = it.index, offset = it.offset, size = it.size)
+    },
+)

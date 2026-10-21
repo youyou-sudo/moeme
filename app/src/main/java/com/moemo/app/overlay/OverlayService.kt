@@ -251,6 +251,7 @@ class OverlayService : LifecycleService() {
                             onClose = { hideWindow() },
                             onOpenApp = ::openApp,
                             onPreviewStart = ::showPreview,
+                            onPreviewChange = ::changePreview,
                             onPreviewEnd = ::hidePreview,
                             onExitFinished = ::completeHide,
                         )
@@ -357,13 +358,19 @@ class OverlayService : LifecycleService() {
      * you press and hold.
      *
      * The layer is display-only ([FxGesture.DisplayOnly] is touchable=false): the finger that opened
-     * it is still holding the window's grid, and that same gesture is what closes it on release. It
-     * is installed once and then only shown/hidden, so the second peek costs no window setup.
+     * it is still holding the window's grid, and that same gesture is what closes it on release.
+     * The layer is installed once and then only shown/hidden, so the second peek costs no window
+     * setup.
      */
     private fun showPreview(sticker: StickerEntity) {
         container.stickerPreview.sticker = sticker
         installPreview()
         previewControl?.show()
+    }
+
+    /** The finger dragged onto another sticker: the same layer just swaps what it draws. */
+    private fun changePreview(sticker: StickerEntity) {
+        container.stickerPreview.sticker = sticker
     }
 
     /** Creates the preview layer hidden. Separate from [showPreview] so it can run before a touch. */
@@ -382,6 +389,11 @@ class OverlayService : LifecycleService() {
                 layoutParams { params ->
                     params.width = ViewGroup.LayoutParams.MATCH_PARENT
                     params.height = ViewGroup.LayoutParams.MATCH_PARENT
+                    // The preview is the sticker and nothing else, so the window must be fully
+                    // opaque: the platform's add animation for a display-only overlay can leave the
+                    // window at a fraction of full alpha, which reads as a translucent sticker.
+                    params.alpha = 1f
+                    params.windowAnimations = 0
                     params.hardwareAccelerated()
                 }
                 permission(FxPermissionStrategy.skip())

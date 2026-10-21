@@ -1,29 +1,28 @@
 package com.moemo.app.overlay
 
 import android.content.Context
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.moemo.app.AppContainer
 import com.moemo.app.data.db.StickerEntity
 import com.moemo.app.media.ImageStore
 import com.moemo.app.media.MimeTypes
+import com.moemo.app.ui.components.stickerStillKey
+import com.moemo.app.ui.components.stickerStillRequest
 import java.io.File
 
 /** The preview takes the width a phone sticker picker gives it: most of it, but not all of it. */
@@ -41,9 +40,6 @@ private val PREVIEW_FALLBACK_DP = 240.dp
  * a single long press allocates.
  */
 private const val PREVIEW_DECODE_MAX = 1024
-
-/** Enter duration. A peek has to be there before the finger's own long press feels answered. */
-private const val PREVIEW_POP_MS = 140
 
 /**
  * The file the preview draws, which is deliberately not the tile's file.
@@ -72,7 +68,11 @@ private fun previewRequest(context: Context, imageStore: ImageStore, key: String
 
 /**
  * The long-press preview: the sticker the finger is holding, drawn large in the middle of the screen
- * over whatever is underneath — the same way a chat app enlarges a sticker you press and hold.
+ * over whatever is underneath — the way a chat app enlarges a sticker you press and hold.
+ *
+ * The preview itself stays put: dragging the held finger does not move it, it *re-points* it at the
+ * sticker under the finger (the container state changes, the artwork swaps). It is drawn at full
+ * opacity and without an entrance fade, so what is on screen is the sticker and nothing else.
  *
  * It lives in a transparent, non-touchable full-screen window of its own (installed by
  * [OverlayService]): the floating window is only as wide as it is, so a preview at this size would
@@ -112,12 +112,14 @@ fun StickerPreviewContent(container: AppContainer, state: StickerPreviewState) {
         key?.let { previewRequest(context, container.images, it) }
     }
 
-    // Every new sticker pops in. The layer itself is only shown while the finger is down, so there is
-    // no exit animation to pair with it: the window disappears on release.
-    val appear = remember { Animatable(0f) }
-    LaunchedEffect(sticker.id) {
-        appear.snapTo(0f)
-        appear.animateTo(1f, tween(PREVIEW_POP_MS))
+    // While the original decodes, the tile's own poster stands in for it. It is already in the image
+    // loader's memory (the tile the finger is on is on screen), so a drag across the grid swaps
+    // pictures without a blank frame between them.
+    val posterKey = remember(sticker.id, sticker.thumbnailKey, sticker.storageKey, container.images) {
+        stickerStillKey(container.images, sticker)
+    }
+    val poster = posterKey?.let {
+        rememberAsyncImagePainter(stickerStillRequest(context, container.images, it))
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -126,14 +128,8 @@ fun StickerPreviewContent(container: AppContainer, state: StickerPreviewState) {
                 model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .size(side)
-                    .graphicsLayer {
-                        alpha = appear.value
-                        val scale = 0.92f + 0.08f * appear.value
-                        scaleX = scale
-                        scaleY = scale
-                    },
+                placeholder = poster,
+                modifier = Modifier.size(side),
             )
         }
     }
