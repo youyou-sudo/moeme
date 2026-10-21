@@ -383,22 +383,25 @@ class OverlayService : LifecycleService() {
                 }
             }
             safeArea = false
-            gesture(FxGesture.DisplayOnly)
+            // Touchable on purpose, even though it answers nothing. This platform composites a
+            // display-only (FLAG_NOT_TOUCHABLE) overlay window at 0.8 alpha — the whole preview, dim
+            // and sticker alike, came out see-through. A window that can take touches is left at
+            // full opacity. The gesture this layer is shown for is already owned by the window
+            // below, so taking touches here cannot steal it back.
+            gesture {
+                click = false
+                longPress = false
+                drag = FxDrag.DISABLED
+                touchable = true
+            }
             anchor(FxGravity.TOP_START, dx = 0f, dy = 0f)
             systemHost(applicationContext) {
                 layoutParams { params ->
                     params.width = ViewGroup.LayoutParams.MATCH_PARENT
                     params.height = ViewGroup.LayoutParams.MATCH_PARENT
-                    // The preview is the sticker and nothing else, so the window must be fully
-                    // opaque: the platform's add animation for a display-only overlay can leave the
-                    // window at a fraction of full alpha, which reads as a translucent sticker.
+                    // The sticker sits at full opacity on top of the scrim, so the window itself
+                    // must never be faded: say so explicitly instead of trusting a default.
                     params.alpha = 1f
-                    params.windowAnimations = 0
-                    // The dim behind the sticker is part of the preview, so it has to reach the
-                    // screen's edges instead of stopping at the status bar's inset.
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        params.fitInsetsTypes = 0
-                    }
                     params.hardwareAccelerated()
                 }
                 permission(FxPermissionStrategy.skip())
