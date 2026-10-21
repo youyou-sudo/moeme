@@ -394,6 +394,11 @@ class OverlayService : LifecycleService() {
                     // window at a fraction of full alpha, which reads as a translucent sticker.
                     params.alpha = 1f
                     params.windowAnimations = 0
+                    // The dim behind the sticker is part of the preview, so it has to reach the
+                    // screen's edges instead of stopping at the status bar's inset.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        params.fitInsetsTypes = 0
+                    }
                     params.hardwareAccelerated()
                 }
                 permission(FxPermissionStrategy.skip())

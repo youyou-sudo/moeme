@@ -1,6 +1,7 @@
 package com.moemo.app.overlay
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -8,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -33,6 +35,12 @@ private const val PREVIEW_HEIGHT_RATIO = 0.6f
 
 /** Size used until the window has been measured, so the first frame has something to draw. */
 private val PREVIEW_FALLBACK_DP = 240.dp
+
+/**
+ * How dark the app behind the peek goes. The scrim is what separates the sticker from the other
+ * app's content; the sticker itself is then drawn at full opacity on top of it.
+ */
+private const val PREVIEW_SCRIM_ALPHA = 0.5f
 
 /**
  * How big the artwork is decoded. A preview is far larger than a tile, so it takes the original
@@ -71,8 +79,9 @@ private fun previewRequest(context: Context, imageStore: ImageStore, key: String
  * over whatever is underneath — the way a chat app enlarges a sticker you press and hold.
  *
  * The preview itself stays put: dragging the held finger does not move it, it *re-points* it at the
- * sticker under the finger (the container state changes, the artwork swaps). It is drawn at full
- * opacity and without an entrance fade, so what is on screen is the sticker and nothing else.
+ * sticker under the finger (the container state changes, the artwork swaps). The backdrop is black
+ * at half opacity, and the sticker is drawn on top of it at full opacity and without an entrance
+ * fade, so the artwork never looks washed out by the app behind.
  *
  * It lives in a transparent, non-touchable full-screen window of its own (installed by
  * [OverlayService]): the floating window is only as wide as it is, so a preview at this size would
@@ -122,14 +131,19 @@ fun StickerPreviewContent(container: AppContainer, state: StickerPreviewState) {
         rememberAsyncImagePainter(stickerStillRequest(context, container.images, it))
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize()) {
+        // Translucent black over the whole screen: the app underneath is still readable, but it is
+        // no longer competing with the artwork for attention.
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = PREVIEW_SCRIM_ALPHA)))
         if (request != null) {
             AsyncImage(
                 model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 placeholder = poster,
-                modifier = Modifier.size(side),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(side),
             )
         }
     }
