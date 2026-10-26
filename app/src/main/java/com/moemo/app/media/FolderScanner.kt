@@ -18,7 +18,7 @@ class FolderScanner(private val context: Context) {
     suspend fun scan(treeUri: Uri): List<PickedFile> = withContext(Dispatchers.IO) {
         val collected = mutableListOf<PickedFile>()
         val visited = mutableSetOf<String>()
-        walk(treeUri, depth = 0, visited = visited, collected = collected)
+        walk(treeUri, visited, collected)
         collected
     }
 
@@ -50,39 +50,49 @@ class FolderScanner(private val context: Context) {
     private fun treeDocumentId(treeUri: Uri): String? =
         runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
 
-    private fun walk(treeUri: Uri, depth: Int, visited: MutableSet<String>, collected: MutableList<PickedFile>) {
-        if (depth > MAX_DEPTH) return
-        val resolver = context.contentResolver
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+    private fun walk(treeUri: Uri, visited: MutableSet<String>, collected: MutableList<PickedFile>) {
+        val stack = ArrayDeque<Pair<Uri, Int>>()
+        stack.addLast(treeUri to 0)
+        while (stack.isNotEmpty()) {
+            val (currentUri, depth) = stack.removeLast()
+            if (depth > MAX_DEPTH) continue
+            val resolver = context.contentResolver
+            val childrenUri = runCatching {
+                DocumentsContract.buildChildDocumentsUriUsingTree(currentUri, DocumentsContract.getTreeDocumentId(currentUri))
+            }.getOrNull() ?: continue
 
-        runCatching {
-            resolver.query(
-                childrenUri,
-                arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE,
-                ),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val documentId = cursor.getString(0) ?: continue
-                    val name = cursor.getString(1).orEmpty()
-                    val mimeType = resolveMimeType(name, cursor.getString(2))
-                    if (!visited.add(documentId)) continue
+            runCatching {
+                resolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val dirs = mutableListOf<Pair<Uri, Int>>()
+                    while (cursor.moveToNext()) {
+                        val documentId = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1).orEmpty()
+                        val mimeType = resolveMimeType(name, cursor.getString(2))
+                        if (!visited.add(documentId)) continue
 
-                    if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        val childTreeUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
-                        walk(childTreeUri, depth + 1, visited, collected)
-                    } else if (MimeTypes.isStickerSource(mimeType)) {
-                        collected += PickedFile(
-                            uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId),
-                            name = name,
-                            mimeType = mimeType,
-                        )
+                        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            val childTreeUri = DocumentsContract.buildChildDocumentsUriUsingTree(currentUri, documentId)
+                            dirs += childTreeUri to (depth + 1)
+                        } else if (MimeTypes.isStickerSource(mimeType)) {
+                            collected += PickedFile(
+                                uri = DocumentsContract.buildDocumentUriUsingTree(currentUri, documentId),
+                                name = name,
+                                mimeType = mimeType,
+                            )
+                        }
                     }
+                    // Push directories in reverse so traversal order stays close to recursive.
+                    for (i in dirs.indices.reversed()) stack.addLast(dirs[i])
                 }
             }
         }

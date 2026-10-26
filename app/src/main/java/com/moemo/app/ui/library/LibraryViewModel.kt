@@ -270,6 +270,7 @@ class LibraryViewModel(
                 if (outcome.duplicates > 0) append("，${outcome.duplicates} 个重复已跳过")
                 if (notImages > 0) append("，$notImages 个不是图片或 WebM")
                 if (outcome.failed > 0) append("，${outcome.failed} 个无法读取")
+                if (outcome.errors.isNotEmpty()) append("；" + outcome.errors.first())
             },
         )
         // Recognise the freshly imported images even if the user navigates away: the pass runs on

@@ -18,7 +18,7 @@ class GridSettingsColumnsTest {
     fun `the adjustable range is 1 to 9 and the default sits inside it`() {
         assertEquals(1, GridSettings.MIN_COLUMNS)
         assertEquals(9, GridSettings.MAX_COLUMNS)
-        assertEquals(5, GridSettings.DEFAULT_COLUMNS)
+        assertEquals(4, GridSettings.DEFAULT_COLUMNS)
         assertTrue(
             "default is outside the adjustable range",
             GridSettings.DEFAULT_COLUMNS in GridSettings.MIN_COLUMNS..GridSettings.MAX_COLUMNS,

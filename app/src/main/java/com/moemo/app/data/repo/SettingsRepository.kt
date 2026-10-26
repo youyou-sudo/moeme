@@ -76,7 +76,7 @@ data class GridSettings(
     val columns: Int = DEFAULT_COLUMNS,
 ) {
     companion object {
-        const val DEFAULT_COLUMNS = 5
+        const val DEFAULT_COLUMNS = 4
         const val MIN_COLUMNS = 1
         const val MAX_COLUMNS = 9
 

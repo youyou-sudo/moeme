@@ -48,6 +48,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -284,6 +286,7 @@ fun StickerTile(
             .then(press)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .semantics { if (selected) stateDescription = "已选中" }
             .then(
                 if (enabled) {
                     Modifier.combinedClickable(
@@ -408,6 +411,7 @@ private fun PrefetchStickerPosters(
                         val sticker = items.getOrNull(index) ?: continue
                         val key = stickerStillKey(imageStore, sticker) ?: continue
                         if (!warmed.add(key)) continue
+                        if (warmed.size > 500) warmed.clear()
                         imageLoader.enqueue(stickerStillRequest(context, imageStore, key))
                     }
                 }

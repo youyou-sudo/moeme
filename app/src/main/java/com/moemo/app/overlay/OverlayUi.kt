@@ -92,6 +92,7 @@ import com.moemo.app.ui.components.COMPACT_SEARCH_FIELD_HEIGHT
 import com.moemo.app.ui.components.SearchField
 import com.moemo.app.ui.components.LongPressTimeout
 import com.moemo.app.ui.components.StripDivider
+import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.StickerGrid
 import com.moemo.app.ui.components.categoryTabs
 import com.moemo.app.ui.components.observeScope
@@ -106,6 +107,7 @@ import com.petterp.floatingx.core.layout.FxHorizontal
 import com.petterp.floatingx.core.layout.FxVertical
 import com.petterp.floatingx.core.update
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
@@ -324,6 +326,11 @@ fun OverlayWindowContent(
     var scopeId by windowState.scopeState
     val flow = remember(query, scopeId) { container.stickers.observeScope(query, scopeId) }
     val stickers by flow.collectAsStateWithLifecycle(initialValue = emptyList())
+    var ready by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        flow.first()
+        ready = true
+    }
     val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
     val saveSettings by container.settings.save.collectAsStateWithLifecycle(initialValue = SaveSettings())
     val categories by container.categories.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -543,7 +550,10 @@ fun OverlayWindowContent(
                     // here is the same choice as the appearance slider, and a layout picked in the
                     // window is the one the full-screen library opens with.
                     LongPressTimeout {
-                        StickerGrid(
+                            if (!ready) {
+                                SkeletonGrid(columns = grid.columns)
+                            } else {
+                                StickerGrid(
                             stickers = stickers,
                             imageStore = container.images,
                             // The window has no multi-select: a press-and-hold is a preview, and a
@@ -567,6 +577,7 @@ fun OverlayWindowContent(
                             contentPadding = PaddingValues(top = searchBand),
                             state = gridState,
                         )
+                            }
                     }
 
                     SearchBarOverlay(
@@ -617,7 +628,7 @@ fun OverlayWindowContent(
                 // The bottom bar: the strip the home screen hangs under its app name, here along the
                 // window's lower edge — the one place a thumb already rests, which is what a window
                 // floating over another app is for. Each tab is a picture of the category it opens.
-                if (tabs.size > 1) {
+                AnimatedVisibility(visible = tabs.size > 1) {
                     CategoryStrip(
                         tabs = tabs,
                         selectedId = scopeId,
@@ -637,7 +648,7 @@ fun OverlayWindowContent(
                         divider = StripDivider.TOP,
                     )
                 }
-            }
+                }
 
             if (formatMenuOpen) {
                 // A dismiss layer under the menu: tapping the wall of stickers should close the

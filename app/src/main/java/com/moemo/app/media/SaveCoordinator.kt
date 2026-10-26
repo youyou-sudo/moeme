@@ -32,6 +32,9 @@ class SaveCoordinator(
         if (mode == SaveMode.LOAD) {
             val previous = settings.lastLoadRefs.first()
             if (previous.isNotEmpty()) exporter.delete(previous)
+            // The previous slot is gone either way; clearing the record keeps a stale reference
+            // from being deleted a second time on the next load.
+            settings.setLastLoadRefs(emptyList())
         }
 
         var saved = 0

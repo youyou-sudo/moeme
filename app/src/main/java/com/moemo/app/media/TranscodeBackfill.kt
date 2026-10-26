@@ -7,6 +7,8 @@ import com.moemo.app.data.db.StickerEntity
 import com.moemo.app.data.repo.SettingsRepository
 import com.moemo.app.data.repo.StickerRepository
 import kotlinx.coroutines.CancellationException
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -34,6 +36,7 @@ class TranscodeBackfill(
         invalidateIfNeeded()
         if (!AnimatedTranscoder.isSupported()) return
         while (true) {
+            coroutineContext.ensureActive()
             delay(INTERVAL_MS)
             if (!foreground.isForeground) continue
             if (interactions.idleMs() < QUIET_MS) continue

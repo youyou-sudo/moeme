@@ -289,7 +289,10 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
                 ) { body ->
                     when (body) {
                         LibraryBody.Loading -> SkeletonGrid(columns = grid.columns)
-                        LibraryBody.Empty -> LibraryEmptyState(searching = query.isNotBlank())
+                        LibraryBody.Empty -> LibraryEmptyState(
+                            searching = query.isNotBlank(),
+                            onAdd = { importSheetOpen = true },
+                        )
                         LibraryBody.Content -> LongPressTimeout {
                             StickerGrid(
                                 stickers = stickers,
