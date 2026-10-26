@@ -5,6 +5,7 @@ import android.os.Build
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -175,9 +176,19 @@ fun OverlayTheme(container: AppContainer, content: @Composable () -> Unit) {
 fun OverlayBallContent(container: AppContainer) {
     val settings by container.settings.overlay.collectAsStateWithLifecycle(initialValue = OverlaySettings())
     val shape = RoundedCornerShape(settings.ballCornerRadiusDp.dp)
+    // A docked ball is drawn fainter so the sliver on screen reads as "put away" rather than as a
+    // ball somebody left half off the edge. The fade shares the dock's timing instead of blinking.
+    val collapsed = container.overlayBall.collapsed
+    val reduceMotion = LocalReduceMotion.current
+    val ballAlpha by animateFloatAsState(
+        targetValue = if (collapsed) BALL_HALF_HIDDEN_ALPHA else 1f,
+        animationSpec = tween(if (reduceMotion) 0 else BALL_FADE_MS),
+        label = "ballAlpha",
+    )
     Box(
         modifier = Modifier
             .size(settings.ballSizeDp.dp)
+            .graphicsLayer { alpha = ballAlpha }
             .clip(shape),
     ) {
         val imagePath = settings.ballImagePath
@@ -939,6 +950,12 @@ private fun OverlayMessagePill(message: OverlayMessage) {
         }
     }
 }
+
+/** Opacity of the ball while it is docked half off a screen edge. */
+private const val BALL_HALF_HIDDEN_ALPHA = 0.7f
+
+/** How long the ball takes to fade between full and docked opacity. */
+private const val BALL_FADE_MS = 160
 
 /** How far below its resting place the window starts (and returns to) while entering/exiting, in dp. */
 private const val WINDOW_ENTER_LIFT_DP = 10
