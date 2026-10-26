@@ -47,6 +47,8 @@ data class WindowBounds(val x: Int, val y: Int, val width: Int, val height: Int)
 data class OverlaySettings(
     val enabled: Boolean = false,
     val hideBallOnWindowOpen: Boolean = true,
+    /** 贴边时把悬浮球收成一半露在屏幕外，悬浮窗关闭并且悬浮球闲置两秒后自动收起。 */
+    val edgeHalfHide: Boolean = true,
     val ballSizeDp: Int = DEFAULT_BALL_SIZE_DP,
     val ballCornerRadiusDp: Int = DEFAULT_BALL_CORNER_DP,
     val ballImagePath: String? = null,
@@ -126,6 +128,7 @@ class SettingsRepository(private val context: Context) {
 
         val OVERLAY_ENABLED = booleanPreferencesKey("overlay.enabled")
         val OVERLAY_HIDE_BALL = booleanPreferencesKey("overlay.hideBallOnWindowOpen")
+        val OVERLAY_EDGE_HALF_HIDE = booleanPreferencesKey("overlay.edgeHalfHide")
         val OVERLAY_BALL_SIZE = intPreferencesKey("overlay.ballSizeDp")
         val OVERLAY_BALL_CORNER = intPreferencesKey("overlay.ballCornerRadiusDp")
         val OVERLAY_BALL_IMAGE = stringPreferencesKey("overlay.ballImagePath")
@@ -288,6 +291,7 @@ class SettingsRepository(private val context: Context) {
         OverlaySettings(
             enabled = prefs[Keys.OVERLAY_ENABLED] ?: false,
             hideBallOnWindowOpen = prefs[Keys.OVERLAY_HIDE_BALL] ?: true,
+            edgeHalfHide = prefs[Keys.OVERLAY_EDGE_HALF_HIDE] ?: true,
             ballSizeDp = OverlaySettings.clampBallSize(prefs[Keys.OVERLAY_BALL_SIZE] ?: OverlaySettings.DEFAULT_BALL_SIZE_DP),
             ballCornerRadiusDp = OverlaySettings.clampBallCorner(
                 prefs[Keys.OVERLAY_BALL_CORNER] ?: OverlaySettings.DEFAULT_BALL_CORNER_DP,
@@ -302,6 +306,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setHideBallOnWindowOpen(hide: Boolean) =
         context.settingsDataStore.edit { it[Keys.OVERLAY_HIDE_BALL] = hide }
+
+    suspend fun setEdgeHalfHide(enabled: Boolean) =
+        context.settingsDataStore.edit { it[Keys.OVERLAY_EDGE_HALF_HIDE] = enabled }
 
     suspend fun setBallSizeDp(dp: Int) =
         context.settingsDataStore.edit { it[Keys.OVERLAY_BALL_SIZE] = OverlaySettings.clampBallSize(dp) }

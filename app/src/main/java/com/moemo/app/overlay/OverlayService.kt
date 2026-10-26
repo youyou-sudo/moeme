@@ -38,10 +38,15 @@ import com.petterp.floatingx.core.gesture.FxChildPriority
 import com.petterp.floatingx.core.gesture.FxDrag
 import com.petterp.floatingx.core.gesture.FxGesture
 import com.petterp.floatingx.core.gesture.FxRegion
+import com.petterp.floatingx.core.layout.FxAdsorb
 import com.petterp.floatingx.core.layout.FxGravity
+import com.petterp.floatingx.core.layout.FxRect
 import com.petterp.floatingx.core.storage.FxSpStorage
+import com.petterp.floatingx.core.update
 import com.petterp.floatingx.system.permission.FxPermissionStrategy
 import com.petterp.floatingx.system.systemHost
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -65,6 +70,12 @@ class OverlayService : LifecycleService() {
     private var windowVisible = false
     private var bubbleVisible = false
 
+    /** True while the ball is docked half off a screen edge and drawn at reduced opacity. */
+    private var ballCollapsed = false
+
+    /** The "window closed and ball untouched" countdown that docks the ball. */
+    private var ballDockJob: Job? = null
+
     /**
      * Work to run once the window has finished its exit animation. The minimize path passes null;
      * "open the app" passes the activity launch so the window is not still on screen when it starts.
@@ -84,8 +95,9 @@ class OverlayService : LifecycleService() {
             container.settings.overlay.collect { update ->
                 // Only appearance is taken from settings: starting and stopping is driven by
                 // explicit actions, so a stale first read can never tear the overlay down.
+                val previous = settings
                 settings = update
-                applySettings()
+                applySettings(previous)
             }
         }
     }
@@ -139,6 +151,9 @@ class OverlayService : LifecycleService() {
         windowVisible = false
         bubbleVisible = false
         pendingHideAction = null
+        cancelBallDock()
+        ballCollapsed = false
+        container.overlayBall.collapsed = false
         container.overlayWindow.open.value = false
         notifyTileState(this)
         super.onDestroy()
@@ -166,12 +181,25 @@ class OverlayService : LifecycleService() {
 
     private fun ballSizePx(): Int = (settings.ballSizeDp * resources.displayMetrics.density).roundToInt()
 
+    /**
+     * The ball's current width in pixels, taken from the window's content — the thing the library
+     * actually positions. The setting is only a fallback for the first moments before measurement.
+     */
+    private fun ballWidthPx(): Float =
+        ballControl?.contentView?.width?.toFloat()?.takeIf { it > 0f } ?: ballSizePx().toFloat()
+
+    private fun edgeTolerancePx(): Float = BALL_EDGE_TOLERANCE_DP * resources.displayMetrics.density
+
+    private fun screenArea(): FxRect? =
+        ballControl?.host?.bounds()?.rect?.takeIf { it.width > 0f && it.height > 0f }
+
     /** The ball appears top-end by default; later drags are restored from the library's storage. */
     private fun showBall() {
         if (ballControl == null) {
             val metrics = resources.displayMetrics
             val size = ballSizePx()
             val margin = (16 * metrics.density).roundToInt()
+            val edgeHalfHide = settings.edgeHalfHide
             ballControl = FloatingX.install(TAG_BALL) {
                 compose { _ ->
                     OverlayTheme(container) { OverlayBallContent(container = container) }
@@ -179,6 +207,13 @@ class OverlayService : LifecycleService() {
                 // The library clamps against the usable area; disabling the safe area keeps the whole
                 // screen reachable, matching how the ball behaved before.
                 safeArea = false
+                // Docking leaves half the ball outside the screen, which is only a legal position if
+                // the library lets the left and right edges overflow. With edge docking off, the old
+                // clamped-to-the-screen positioning is restored.
+                overflow(left = edgeHalfHide, right = edgeHalfHide)
+                // A drag always finishes flush against the nearer side, so the idle timer has a
+                // stable edge to dock to instead of a ball parked somewhere in the middle.
+                adsorb(if (edgeHalfHide) FxAdsorb.horizontal() else FxAdsorb.none())
                 anchor(
                     FxGravity.TOP_START,
                     dx = (metrics.widthPixels - size - margin).toFloat(),
@@ -193,7 +228,10 @@ class OverlayService : LifecycleService() {
                 }
             }.also { control ->
                 control.addListener(object : FxListener {
-                    override fun onClick(c: FxControl, view: View) {
+                    override fun onClick(control: FxControl, view: View) {
+                        // Tapping a docked ball first brings it fully back on screen; the tap
+                        // otherwise does exactly what it did before.
+                        expandBall(animate = true)
                         if (bubbleVisible) {
                             hideBubble()
                         } else if (windowVisible) {
@@ -203,17 +241,122 @@ class OverlayService : LifecycleService() {
                         }
                     }
 
-                    override fun onLongClick(c: FxControl, view: View) {
+                    override fun onLongClick(control: FxControl, view: View) {
                         vibrate()
+                        // Expand without animating first: the bubble is anchored to the ball's
+                        // position right now, so a move still in flight would point it at the old
+                        // half-hidden spot.
+                        expandBall(animate = false)
                         // Long press recommends stickers for the current input, in a bubble beside the
                         // ball. Pressing again (or tapping elsewhere) dismisses it.
-                        if (bubbleVisible) hideBubble() else showBubble(c)
+                        if (bubbleVisible) hideBubble() else showBubble(control)
+                    }
+
+                    override fun onDragStart(control: FxControl) {
+                        cancelBallDock()
+                        // A finger on the ball is an interaction: reveal it for the duration of the
+                        // drag. If it is released near a side, onDragEnd starts the countdown again.
+                        ballCollapsed = false
+                        container.overlayBall.collapsed = false
+                    }
+
+                    override fun onDragEnd(control: FxControl, x: Float, y: Float) {
+                        armBallDock()
                     }
                 })
             }
         }
+        normalizeBallAnchor()
         ballControl?.show()
-        if (windowVisible && settings.hideBallOnWindowOpen) ballControl?.hide()
+        if (windowVisible) {
+            cancelBallDock()
+            if (settings.hideBallOnWindowOpen) ballControl?.hide() else expandBall(animate = false)
+        } else {
+            armBallDock()
+        }
+    }
+
+    /**
+     * A ball that was docked when the service went away left an anchor half a ball outside the
+     * screen. It has to come back fully visible — and dock again on its own countdown — instead of
+     * starting life half hidden.
+     */
+    private fun normalizeBallAnchor() {
+        val ball = ballControl ?: return
+        val current = ball.anchor
+        if (current.dx < 0f) ball.update { anchor(current.gravity, dx = 0f, dy = current.dy) }
+        ballCollapsed = false
+        container.overlayBall.collapsed = false
+    }
+
+    /**
+     * Restarts the countdown that docks the ball. It only ever runs while the window is closed and
+     * no bubble is open: an overlay in use is never being "put away".
+     */
+    private fun armBallDock() {
+        cancelBallDock()
+        if (!settings.edgeHalfHide || windowVisible || bubbleVisible) return
+        ballDockJob = lifecycleScope.launch {
+            delay(BALL_DOCK_DELAY_MS)
+            dockBallToEdge()
+        }
+    }
+
+    private fun cancelBallDock() {
+        ballDockJob?.cancel()
+        ballDockJob = null
+    }
+
+    /**
+     * Docks the ball half off the side it is resting against. Re-checks everything at fire time:
+     * the two seconds may have been interrupted by the switch, by opening the floating window, or by
+     * a drag that carried the ball away from the edge.
+     */
+    private fun dockBallToEdge() {
+        ballDockJob = null
+        if (!settings.edgeHalfHide || windowVisible || bubbleVisible) return
+        val ball = ballControl ?: return
+        if (!ball.isShowing) return
+        val area = screenArea() ?: return
+        val width = ballWidthPx()
+        val edge = ballEdgeAt(ball.position.x, width, area.left, area.right, edgeTolerancePx()) ?: return
+        ballCollapsed = true
+        container.overlayBall.collapsed = true
+        ball.moveTo(
+            halfHiddenBallLeft(edge, width, area.left, area.right),
+            ball.position.y,
+            animate = true,
+        )
+    }
+
+    /** Brings a docked ball back on screen, flush against the edge it was hanging off. */
+    private fun expandBall(animate: Boolean) {
+        val ball = ballControl
+        ballCollapsed = false
+        container.overlayBall.collapsed = false
+        ball ?: return
+        val area = screenArea() ?: return
+        val width = ballWidthPx()
+        val position = ball.position
+        val offLeft = position.x < area.left - BALL_EDGE_EPSILON_PX
+        val offRight = position.x + width > area.right + BALL_EDGE_EPSILON_PX
+        if (!offLeft && !offRight) return
+        val edge = if (offLeft) BallEdge.LEFT else BallEdge.RIGHT
+        ball.moveTo(
+            fullyVisibleBallLeft(edge, width, area.left, area.right),
+            position.y,
+            animate = animate,
+        )
+    }
+
+    /** Applies the edge-docking switch to the ball window itself, beyond the timer's own checks. */
+    private fun applyBallEdgeConfig() {
+        val ball = ballControl ?: return
+        val enabled = settings.edgeHalfHide
+        ball.update {
+            overflow(left = enabled, right = enabled)
+            adsorb(if (enabled) FxAdsorb.horizontal() else FxAdsorb.none())
+        }
     }
 
     // endregion
@@ -294,6 +437,9 @@ class OverlayService : LifecycleService() {
         // while a finger is already down on the grid.
         installPreview()
         windowVisible = true
+        // An open window is not the "closed and idle" state a docked ball represents.
+        cancelBallDock()
+        expandBall(animate = true)
         windowControl?.show()
         if (settings.hideBallOnWindowOpen) ballControl?.hide()
     }
@@ -331,6 +477,9 @@ class OverlayService : LifecycleService() {
         if (container.overlayWindow.open.value) return
         windowControl?.hide()
         ballControl?.show()
+        // The window has just closed: the countdown to tuck the ball into the edge starts now.
+        expandBall(animate = true)
+        armBallDock()
         val action = pendingHideAction
         pendingHideAction = null
         action?.invoke()
@@ -446,6 +595,8 @@ class OverlayService : LifecycleService() {
      * created once and only re-anchored on later long-presses, so it opens instantly.
      */
     private fun showBubble(ball: FxControl) {
+        // A bubble is being read, not the window: do not tuck the ball away underneath it.
+        cancelBallDock()
         val metrics = resources.displayMetrics
         val size = ballSizePx()
         val position = ball.position
@@ -504,6 +655,7 @@ class OverlayService : LifecycleService() {
     private fun hideBubble() {
         bubbleControl?.hide()
         bubbleVisible = false
+        armBallDock()
     }
 
     /** Loads a recommended sticker through the same path as tapping an image on the main page. */
@@ -527,14 +679,32 @@ class OverlayService : LifecycleService() {
 
     // endregion
 
-    private fun applySettings() {
+    private fun applySettings(previous: OverlaySettings = settings) {
         val ball = ballControl ?: return
+        if (previous.edgeHalfHide != settings.edgeHalfHide) {
+            // Switching edge docking off gives the ball back its old behaviour: fully on screen,
+            // no snapping, no countdown. Switching it on only arms the countdown; the ball docks
+            // when it next stands still against an edge.
+            if (!settings.edgeHalfHide) {
+                cancelBallDock()
+                expandBall(animate = false)
+            }
+            applyBallEdgeConfig()
+            if (settings.edgeHalfHide) armBallDock()
+        }
         if (windowVisible && settings.hideBallOnWindowOpen) {
             ball.hide()
+            cancelBallDock()
         } else {
             // The content reads its own size from settings; a changed size relayouts through the
             // container's layout listener, so only visibility needs driving here.
             ball.show()
+            // A resized ball must not keep the old half-width hidden. Reveal it now and let the
+            // countdown dock it again at the size it actually has.
+            if (ballCollapsed && previous.ballSizeDp != settings.ballSizeDp) {
+                expandBall(animate = true)
+                armBallDock()
+            }
         }
     }
 
@@ -552,6 +722,9 @@ class OverlayService : LifecycleService() {
         windowVisible = false
         bubbleVisible = false
         pendingHideAction = null
+        cancelBallDock()
+        ballCollapsed = false
+        container.overlayBall.collapsed = false
         container.overlayWindow.open.value = false
         // Flip the flag before asking the tile to repaint: requestListeningState binds the tile
         // service straight away, and it would otherwise still read the overlay as running while

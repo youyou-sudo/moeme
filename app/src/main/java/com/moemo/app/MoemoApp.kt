@@ -22,6 +22,7 @@ import com.moemo.app.media.TranscodeBackfill
 import com.moemo.app.media.ocr.OcrBackfill
 import com.moemo.app.media.ocr.OcrEngineProvider
 import com.moemo.app.media.ocr.OcrModelStore
+import com.moemo.app.overlay.OverlayBallState
 import com.moemo.app.overlay.OverlayManager
 import com.moemo.app.overlay.OverlayWindowState
 import com.moemo.app.overlay.RecommendBubbleState
@@ -133,6 +134,12 @@ class AppContainer(context: Context) {
      * (search query, selection, grid scroll). Creating the window fresh every time would drop it.
      */
     val overlayWindow: OverlayWindowState = OverlayWindowState()
+
+    /**
+     * Whether the floating ball is docked half off a screen edge. Written by the overlay service,
+     * read by the ball's Compose content to fade it while docked.
+     */
+    val overlayBall: OverlayBallState = OverlayBallState()
 
     /**
      * The sticker the long-press preview layer is showing. Owned here because the layer is a window

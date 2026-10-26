@@ -119,6 +119,21 @@ fun FloatingBallScreen(
                     )
                 },
             )
+
+            HorizontalDivider()
+
+            SettingsRow(
+                title = "贴边半隐藏",
+                subtitle = "贴边后只露一半，点一下恢复；悬浮窗关闭 2 秒后自动收起",
+                action = {
+                    Switch(
+                        checked = overlay.edgeHalfHide,
+                        onCheckedChange = { enabled ->
+                            scope.launch { container.settings.setEdgeHalfHide(enabled) }
+                        },
+                    )
+                },
+            )
         }
 
         SettingsSection("样式") {
