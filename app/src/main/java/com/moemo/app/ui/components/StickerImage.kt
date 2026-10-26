@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
@@ -206,13 +207,9 @@ fun StickerImage(
                 painter = stillPainter,
                 contentDescription = null,
                 contentScale = contentScale,
-                // Hidden instead of removed once the animation is ready. The poster and the
-                // animated layer must stay the same call sites: an animated decode is never
-                // written to Coil's memory cache, so removing a sibling here would recompose this
-                // subtree, throw the running animation away and decode the file again — a visible
-                // blink on every scroll and every newly bound tile.
-                alpha = if (animatedReady) 0f else 1f,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (animatedReady) 0f else 1f },
             )
         }
         // Drawn over the poster: transparent until it has loaded, and the poster is hidden the

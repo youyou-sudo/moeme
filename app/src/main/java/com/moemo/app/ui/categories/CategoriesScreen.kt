@@ -59,6 +59,7 @@ import com.moemo.app.ui.components.CATEGORY_AVATAR_SIZE
 import com.moemo.app.ui.components.CategoryAvatar
 import com.moemo.app.ui.components.LocalMessages
 import com.moemo.app.ui.components.MoemoTopAppBar
+import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.UNCATEGORIZED_ID
 import com.moemo.app.ui.components.rememberPressFeedback
 import com.moemo.app.ui.theme.effects
@@ -74,6 +75,7 @@ fun CategoriesScreen(
         factory = viewModelFactory { initializer { CategoriesViewModel(container) } },
     )
 
+    val ready by viewModel.ready.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val counts by viewModel.counts.collectAsStateWithLifecycle()
     val previews by viewModel.previews.collectAsStateWithLifecycle()
@@ -98,57 +100,58 @@ fun CategoriesScreen(
         Column(Modifier.fillMaxSize()) {
             MoemoTopAppBar(title = "分类")
 
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                item(key = "uncategorized") {
-                    CategoryRow(
-                        name = "未分类",
-                        count = uncategorized,
-                        imageStore = container.images,
-                        // 未分类不是一个分类，它的「第一张」也没有意义，所以一直用文件夹图标。
-                        avatar = null,
-                        isDragging = false,
-                        draggableHandle = null,
-                        onClick = { onOpenCategory(UNCATEGORIZED_ID) },
-                        onEdit = null,
-                    )
-                }
-                itemsIndexed(categories, key = { _, category -> category.id }) { _, category ->
-                    ReorderableItem(reorderableState, key = category.id) { isDragging ->
+            if (!ready) {
+                SkeletonGrid(modifier = Modifier.fillMaxSize())
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item(key = "uncategorized") {
                         CategoryRow(
-                            name = category.name,
-                            count = counts[category.id] ?: 0,
+                            name = "未分类",
+                            count = uncategorized,
                             imageStore = container.images,
-                            avatar = previews[category.id],
-                            isDragging = isDragging,
-                            // Dragging works from the grip, and from anywhere on the row after a
-                            // long press, which is what people try first.
-                            modifier = Modifier.longPressDraggableHandle(
-                                onDragStarted = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                                },
-                            ),
-                            draggableHandle = {
-                                IconButton(
-                                    onClick = {},
-                                    modifier = Modifier.draggableHandle(
-                                        onDragStarted = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                                        },
-                                    ),
-                                ) {
-                                    Icon(Icons.Filled.DragHandle, contentDescription = "拖动排序")
-                                }
-                            },
-                            onClick = { onOpenCategory(category.id) },
-                            onEdit = {
-                                editing = category
-                                nameInput = category.name
-                            },
+                            avatar = null,
+                            isDragging = false,
+                            draggableHandle = null,
+                            onClick = { onOpenCategory(UNCATEGORIZED_ID) },
+                            onEdit = null,
                         )
+                    }
+                    itemsIndexed(categories, key = { _, category -> category.id }) { _, category ->
+                        ReorderableItem(reorderableState, key = category.id) { isDragging ->
+                            CategoryRow(
+                                name = category.name,
+                                count = counts[category.id] ?: 0,
+                                imageStore = container.images,
+                                avatar = previews[category.id],
+                                isDragging = isDragging,
+                                modifier = Modifier.longPressDraggableHandle(
+                                    onDragStarted = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                    },
+                                ),
+                                draggableHandle = {
+                                    IconButton(
+                                        onClick = {},
+                                        modifier = Modifier.draggableHandle(
+                                            onDragStarted = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                            },
+                                        ),
+                                    ) {
+                                        Icon(Icons.Filled.DragHandle, contentDescription = "拖动排序")
+                                    }
+                                },
+                                onClick = { onOpenCategory(category.id) },
+                                onEdit = {
+                                    editing = category
+                                    nameInput = category.name
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -324,7 +327,7 @@ private fun CategoryRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
+            }
         if (onEdit != null) {
             IconButton(onClick = onEdit) {
                 Icon(Icons.Filled.Edit, contentDescription = "编辑")

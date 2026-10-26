@@ -208,7 +208,7 @@ fun CategoryDetailScreen(
                 ) { body ->
                     when (body) {
                         CategoryBody.Loading -> SkeletonGrid(columns = grid.columns)
-                        CategoryBody.Empty -> CategoryEmptyState()
+                        CategoryBody.Empty -> CategoryEmptyState(onAdd = { importSheetOpen = true })
                         CategoryBody.Content -> LongPressTimeout {
                             StickerGrid(
                                 stickers = stickers,

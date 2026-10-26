@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.material.icons.Icons
@@ -62,21 +64,25 @@ fun SkeletonGrid(modifier: Modifier = Modifier, columns: Int = GridSettings.DEFA
 }
 
 @Composable
-fun LibraryEmptyState(searching: Boolean, modifier: Modifier = Modifier) {
+fun LibraryEmptyState(searching: Boolean, modifier: Modifier = Modifier, onAdd: (() -> Unit)? = null) {
     EmptyState(
         icon = if (searching) Icons.Outlined.SearchOff else Icons.Outlined.AddPhotoAlternate,
         title = if (searching) "没有匹配的表情" else "还没有表情",
         body = if (searching) "换个关键词试试" else "点右下角「添加表情」从相册或文件夹导入",
+        action = if (searching || onAdd == null) null else "添加表情",
+        onAction = onAdd,
         modifier = modifier,
     )
 }
 
 @Composable
-fun CategoryEmptyState(modifier: Modifier = Modifier) {
+fun CategoryEmptyState(modifier: Modifier = Modifier, onAdd: (() -> Unit)? = null) {
     EmptyState(
         icon = Icons.Outlined.FolderOpen,
         title = "这里还是空的",
         body = "点右下角「添加表情」导入到这里，也可在首页多选表情后归类",
+        action = onAdd?.let { "添加表情" },
+        onAction = onAdd,
         modifier = modifier,
     )
 }
@@ -92,6 +98,8 @@ private fun EmptyState(
     title: String,
     body: String,
     modifier: Modifier = Modifier,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -113,5 +121,9 @@ private fun EmptyState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+        if (action != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            androidx.compose.material3.Button(onClick = onAction) { androidx.compose.material3.Text(action) }
+        }
     }
 }

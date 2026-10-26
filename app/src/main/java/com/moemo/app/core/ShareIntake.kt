@@ -23,7 +23,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
  */
 class ShareIntake {
 
-    private val queued = Channel<List<Uri>>(Channel.UNLIMITED)
+    private val queued = Channel<List<Uri>>(capacity = 16)
 
     /** Shared files in arrival order, each one delivered to the single collector. */
     val shared: Flow<List<Uri>> = queued.receiveAsFlow()

@@ -2,6 +2,7 @@ package com.moemo.app.ui.theme
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +43,7 @@ fun rememberAnimatedColorScheme(target: ColorScheme): ColorScheme {
         if (target === from) return@LaunchedEffect
         from = lerpColorScheme(from, target, progress.value)
         progress.snapTo(0f)
-        progress.animateTo(1f, if (reduceMotion) snap() else expressiveEffectsSpring())
+        progress.animateTo(1f, if (reduceMotion) snap() else tween(durationMillis = 300, easing = EmphasizedDecelerateEasing))
     }
 
     val fraction = progress.value

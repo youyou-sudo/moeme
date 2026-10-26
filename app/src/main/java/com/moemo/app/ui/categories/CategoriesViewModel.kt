@@ -22,6 +22,9 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
     private val _categories = MutableStateFlow<List<CategoryEntity>>(emptyList())
     val categories: StateFlow<List<CategoryEntity>> = _categories.asStateFlow()
 
+    private val _ready = MutableStateFlow(false)
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
     val counts: StateFlow<Map<String?, Int>> = container.stickers.observeCategoryCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
@@ -41,6 +44,7 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.categories.observeAll().collect { list ->
                 if (!writeInFlight) _categories.value = list
+                if (!_ready.value) _ready.value = true
             }
         }
     }

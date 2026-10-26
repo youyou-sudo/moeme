@@ -28,6 +28,8 @@ data class ImportOutcome(
     val failed: Int,
     /** Ids of the stickers that were newly inserted, so follow-up passes can target just them. */
     val addedIds: List<String> = emptyList(),
+    /** Per-file failure reasons, in import order, for diagnostics and user-facing detail. */
+    val errors: List<String> = emptyList(),
 )
 
 /**
@@ -85,6 +87,7 @@ class ImportEngine(
         val baseTime = System.currentTimeMillis()
         val counters = Counters()
         val addedIds = mutableListOf<String>()
+        val errors = mutableListOf<String>()
         val batch = mutableListOf<StickerEntity>()
         val batchMutex = Mutex()
         val semaphore = Semaphore(CONCURRENCY)
@@ -94,7 +97,7 @@ class ImportEngine(
                 async {
                     semaphore.withPermit {
                         val result = runCatching { importOne(file, baseTime + index, categoryId) }
-                            .getOrElse { OneResult.Failed }
+                            .getOrElse { OneResult.Failed(it.message ?: "无法读取文件") }
                         batchMutex.withLock {
                             when (result) {
                                 is OneResult.Imported -> {
@@ -109,7 +112,10 @@ class ImportEngine(
                                 }
 
                                 OneResult.Duplicate -> counters.duplicates++
-                                OneResult.Failed -> counters.failed++
+                                is OneResult.Failed -> {
+                                    counters.failed++
+                                    errors += result.reason
+                                }
                             }
                             _progress.value = ImportProgress(counters.done.inc(), files.size, running = true)
                         }
@@ -130,6 +136,7 @@ class ImportEngine(
             duplicates = counters.duplicates,
             failed = counters.failed,
             addedIds = addedIds,
+            errors = errors,
         )
     }
 
@@ -142,7 +149,7 @@ class ImportEngine(
 
         val copy = runCatching { copyAndHash(file, temp) }.getOrElse {
             temp.delete()
-            return OneResult.Failed
+            return OneResult.Failed("无法复制文件")
         }
 
         val hash = copy.sha256
@@ -164,7 +171,7 @@ class ImportEngine(
             val destination = images.file(storageKey)
             runCatching { stored.writeTo(destination) }.getOrElse {
                 destination.delete()
-                return OneResult.Failed
+                return OneResult.Failed("无法写入文件")
             }
 
             val title = file.name.substringBeforeLast('.').ifBlank { "未命名" }
@@ -246,7 +253,7 @@ class ImportEngine(
     private sealed interface OneResult {
         data class Imported(val entity: StickerEntity) : OneResult
         data object Duplicate : OneResult
-        data object Failed : OneResult
+        data class Failed(val reason: String) : OneResult
     }
 
     private data class CopyResult(val size: Long, val sha256: String?)

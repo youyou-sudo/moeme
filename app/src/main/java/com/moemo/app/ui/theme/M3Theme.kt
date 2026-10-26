@@ -203,12 +203,12 @@ private fun ColorScheme.pressedTowardBlack(): ColorScheme = copy(
     surface = AMOLED_BLACK,
     surfaceDim = AMOLED_BLACK,
     surfaceContainerLowest = AMOLED_BLACK,
-    surfaceContainerLow = surfaceContainerLow.towardBlack(0.18f),
-    surfaceContainer = surfaceContainer.towardBlack(0.26f),
-    surfaceContainerHigh = surfaceContainerHigh.towardBlack(0.36f),
-    surfaceContainerHighest = surfaceContainerHighest.towardBlack(0.46f),
-    surfaceBright = surfaceBright.towardBlack(0.55f),
-    surfaceVariant = surfaceVariant.towardBlack(0.30f),
+        surfaceContainerLow = surfaceContainerLow.towardBlack(0.12f),
+        surfaceContainer = surfaceContainer.towardBlack(0.20f),
+        surfaceContainerHigh = surfaceContainerHigh.towardBlack(0.30f),
+        surfaceContainerHighest = surfaceContainerHighest.towardBlack(0.40f),
+        surfaceBright = surfaceBright.towardBlack(0.50f),
+        surfaceVariant = surfaceVariant.towardBlack(0.24f),
 )
 
 /** [fraction] of this colour over black: 0 is off, 1 is unchanged. */

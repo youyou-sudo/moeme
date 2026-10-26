@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -22,6 +25,12 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +48,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -163,8 +174,8 @@ val CATEGORY_STRIP_METRICS = CategoryStripMetrics(
 val COMPACT_STRIP_METRICS = CategoryStripMetrics(
     plate = 32.dp,
     corner = 10.dp,
-    slot = 44.dp,
-    height = 44.dp,
+    slot = 48.dp,
+    height = 48.dp,
 )
 
 /**
@@ -303,6 +314,7 @@ private fun StripDividerLine() {
  * initial target as the first value — so a tab that composes already selected appears at rest
  * instead of springing up from unselected.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CategoryTabItem(
     tab: CategoryTab,
@@ -320,6 +332,8 @@ private fun CategoryTabItem(
         label = "categoryTabSelection",
     )
     val plateColor = MaterialTheme.colorScheme.secondaryContainer
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
 
     // Whether this tab shows a still of one of its stickers or the plain glyph. The same file test
     // `CategoryAvatar` makes, so the two never disagree about which mark is on screen.
@@ -350,16 +364,23 @@ private fun CategoryTabItem(
         }
     }
 
+@OptIn(ExperimentalMaterial3Api::class)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(tab.name) } },
+        state = rememberTooltipState(),
+    ) {
     Box(
         modifier = Modifier
             .size(metrics.slot)
+            .semantics { contentDescription = tab.name }
             .selectable(
                 selected = selected,
                 // No ripple: the plate already answers the tap, and a ripple over the same spot
                 // reads as a second answer to it. The indication has to be null as well as the
                 // source: a null source alone would let the framework create one and draw the
                 // indication anyway.
-                interactionSource = null,
+                interactionSource = interaction,
                 indication = null,
                 role = Role.Tab,
                 onClick = onClick,
@@ -369,7 +390,8 @@ private fun CategoryTabItem(
         Box(
             modifier = Modifier
                 .size(metrics.plate)
-                .then(plateModifier),
+                .then(plateModifier)
+                .graphicsLayer { scaleX = if (pressed) 0.96f else 1f; scaleY = if (pressed) 0.96f else 1f },
             contentAlignment = Alignment.Center,
         ) {
             CategoryAvatar(
@@ -385,6 +407,7 @@ private fun CategoryTabItem(
             )
         }
     }
+}
 }
 
 /**
@@ -496,8 +519,9 @@ fun CategoryAvatar(
             // Hidden rather than removed once the animation is ready: the poster is the animation's
             // first frame, so leaving it visible would show through every transparent pixel. The
             // same reason, and the same fix, as the grid tile.
-            alpha = if (animatedReady) 0f else 1f,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (animatedReady) 0f else 1f },
         )
         AsyncImage(
             model = animatedRequest,
