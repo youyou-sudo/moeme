@@ -193,8 +193,11 @@ fun StickerPreviewContent(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black)
-                .graphicsLayer { alpha = PREVIEW_SCRIM_ALPHA * fade.value },
+                // The layer must wrap the background: modifiers earlier in the chain draw outside
+                // it, so `.background(...).graphicsLayer {...}` would leave the black at full
+                // opacity and never fade.
+                .graphicsLayer { alpha = PREVIEW_SCRIM_ALPHA * fade.value }
+                .background(Color.Black),
         )
         if (request != null) {
             AsyncImage(
