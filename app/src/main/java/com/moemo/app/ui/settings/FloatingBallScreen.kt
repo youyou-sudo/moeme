@@ -6,9 +6,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -80,8 +85,9 @@ fun FloatingBallScreen(
                 title = "开启悬浮球",
                 subtitle = "在其他应用上快速取表情",
                 action = {
-                    Switch(
-                        checked = overlay.enabled && container.overlay.isRunning(),
+                    val ballRunning = overlay.enabled && container.overlay.isRunning()
+                    StateSwitch(
+                        checked = ballRunning,
                         onCheckedChange = { checked ->
                             if (checked) {
                                 if (container.overlay.canDrawOverlays()) {
@@ -105,7 +111,7 @@ fun FloatingBallScreen(
             SettingsRow(
                 title = "窗口打开时隐藏悬浮球",
                 action = {
-                    Switch(
+                    StateSwitch(
                         checked = overlay.hideBallOnWindowOpen,
                         onCheckedChange = { hide ->
                             scope.launch { container.settings.setHideBallOnWindowOpen(hide) }
@@ -202,4 +208,31 @@ fun FloatingBallScreen(
             )
         }
     }
+}
+
+/**
+ * The app's binary setting control.
+ *
+ * A Material switch already separates its states by thumb position, size and track tone. The
+ * checked thumb also carries the check mark supported by Material 3, so the state remains obvious
+ * in greyscale and when colour perception is limited.
+ */
+@Composable
+private fun StateSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        thumbContent = {
+            if (checked) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                )
+            }
+        },
+    )
 }

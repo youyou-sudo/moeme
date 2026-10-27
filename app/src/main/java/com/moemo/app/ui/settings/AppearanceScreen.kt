@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +34,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,10 +100,19 @@ fun AppearanceScreen(
     val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
     val scope = rememberCoroutineScope()
     var pickingColour by remember { mutableStateOf(false) }
+    var confirmingReset by remember { mutableStateOf(false) }
     val presetSeeds = remember { SEED_PRESETS.map { it.seed } }
     val swatchSeeds = remember(settings.customSeeds) { presetSeeds + settings.customSeeds }
 
-    SettingsSubPage(title = "主题", onBack = onBack) {
+    SettingsSubPage(
+        title = "主题",
+        onBack = onBack,
+        actions = {
+            TextButton(onClick = { confirmingReset = true }) {
+                Text("恢复默认")
+            }
+        },
+    ) {
         // The result of everything below, live.
         Box(
             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -121,7 +132,7 @@ fun AppearanceScreen(
                         selected = settings.colorMode == mode,
                         onClick = { theme.setColorMode(mode) },
                     ) {
-                        ThemeModePreview(systemFollows = mode == ColorMode.SYSTEM)
+                        ThemeModePreview(mode = mode)
                     }
                 }
             }
@@ -287,6 +298,31 @@ fun AppearanceScreen(
         }
 
         Spacer(Modifier.size(24.dp))
+    }
+
+    if (confirmingReset) {
+        AlertDialog(
+            onDismissRequest = { confirmingReset = false },
+            title = { Text("恢复默认设置？") },
+            text = {
+                Text("主题模式、配色、底栏、动效、字体、文本缩放和每行图片数量将恢复为默认值。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingReset = false
+                        scope.launch { container.settings.resetAppearanceSettings() }
+                    },
+                ) {
+                    Text("恢复默认")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingReset = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     if (pickingColour) {
