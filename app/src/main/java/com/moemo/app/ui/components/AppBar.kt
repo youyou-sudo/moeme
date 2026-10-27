@@ -1,8 +1,10 @@
 package com.moemo.app.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -30,6 +32,16 @@ fun MoemoTopAppBar(
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    // TopAppBar animates its own container colour. The app already animates the whole colour
+    // scheme, so that second animation makes the bar trail the page during a theme change. Draw
+    // the container outside TopAppBar and keep the component background transparent so both
+    // surfaces follow the same scheme value on the same frame.
+    val barColor = if (containerColor == Color.Unspecified) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        containerColor
+    }
+
     TopAppBar(
         title = {
             Text(
@@ -38,14 +50,13 @@ fun MoemoTopAppBar(
                 overflow = TextOverflow.Ellipsis,
             )
         },
-        modifier = modifier,
+        modifier = modifier.background(barColor),
         navigationIcon = navigationIcon,
         actions = actions,
         windowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
-        colors = if (containerColor == Color.Unspecified) {
-            TopAppBarDefaults.topAppBarColors()
-        } else {
-            TopAppBarDefaults.topAppBarColors(containerColor = containerColor)
-        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.Transparent,
+            scrolledContainerColor = Color.Transparent,
+        ),
     )
 }

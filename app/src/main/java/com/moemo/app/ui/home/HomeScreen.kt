@@ -5,7 +5,6 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -74,7 +73,6 @@ import com.moemo.app.ui.library.LibraryViewModel
 import com.moemo.app.ui.nav.ChromeSlot
 import com.moemo.app.ui.nav.LocalChrome
 import com.moemo.app.ui.nav.SelectionActions
-import com.moemo.app.ui.theme.effects
 import kotlinx.coroutines.launch
 
 /**
@@ -201,17 +199,13 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
     val bodyTransform = fadeThroughTransform()
     val cornerTransform = cornerActionTransform()
 
-    // The header's tone follows the scroll rather than snapping: it is the same surface changing
-    // state, and a step change would read as the header being replaced by a different one.
-    val headerColor by animateColorAsState(
-        targetValue = if (scrolled) {
-            MaterialTheme.colorScheme.surfaceContainer
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-        animationSpec = effects<Color>(),
-        label = "homeHeaderColor",
-    )
+    // Read the current scheme directly. Animating this colour on top of the app-wide scheme
+    // animation would make the home header trail the rest of the page during a theme change.
+    val headerColor = if (scrolled) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {

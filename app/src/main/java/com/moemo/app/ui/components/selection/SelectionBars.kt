@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -31,6 +32,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -50,9 +52,12 @@ fun SelectionHeader(
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val barColor = MaterialTheme.colorScheme.surfaceContainer
+
     TopAppBar(
         title = { Text("已选 $count 张", maxLines = 1) },
-        modifier = modifier,
+        // TopAppBar's own container animation would trail the app-wide scheme animation.
+        modifier = modifier.background(barColor),
         navigationIcon = {
             IconButton(onClick = onClear) {
                 Icon(Icons.Filled.Close, contentDescription = "退出多选")
@@ -73,7 +78,8 @@ fun SelectionHeader(
         // AppRoot's Scaffold already pads the content for the system bars.
         windowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            containerColor = Color.Transparent,
+            scrolledContainerColor = Color.Transparent,
         ),
     )
 }
