@@ -94,14 +94,17 @@ class TabTransitionAlphaTest {
 
     /**
      * The current back-stack entry changes before an outgoing detail has finished leaving. The
-     * persistent tabs must remain hidden until the detail is gone and their own return motion has
-     * finished, otherwise the old page and the new chrome overlap during a back.
+     * persistent tabs must remain hidden until the detail is gone, otherwise the old page and the
+     * new chrome overlap during a back.
+     *
+     * The layer's own travel no longer decides this: the layer is back in place before the return
+     * has finished, and what is on screen by then is the page that is arriving.
      */
     @Test
-    fun `tabs stay covered until the detail and the cover motion are both gone`() {
-        assertFalse(tabsAreCovered(detailPushed = false, detailVisible = false, coverFraction = 0f))
-        assertTrue(tabsAreCovered(detailPushed = true, detailVisible = false, coverFraction = 0f))
-        assertTrue(tabsAreCovered(detailPushed = false, detailVisible = true, coverFraction = 0f))
-        assertTrue(tabsAreCovered(detailPushed = false, detailVisible = false, coverFraction = 0.01f))
+    fun `tabs stay covered until the detail is gone`() {
+        assertFalse(tabsAreCovered(detailPushed = false, detailVisible = false))
+        assertTrue(tabsAreCovered(detailPushed = true, detailVisible = false))
+        assertTrue(tabsAreCovered(detailPushed = false, detailVisible = true))
+        assertTrue(tabsAreCovered(detailPushed = true, detailVisible = true))
     }
 }

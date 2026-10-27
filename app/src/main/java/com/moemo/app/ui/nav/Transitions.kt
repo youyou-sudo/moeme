@@ -9,11 +9,13 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.unit.IntOffset
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigationevent.NavigationEvent
 import com.moemo.app.ui.theme.DURATION_MEDIUM2_MS
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
 import com.moemo.app.ui.theme.EmphasizedAccelerateEasing
@@ -132,10 +134,28 @@ fun AnimatedContentTransitionScope<NavBackStackEntry>.forwardExit(): ExitTransit
     exit(slidesFromRight = true)
 
 fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardEnter(): EnterTransition =
-    enter(slidesFromRight = false)
+    backwardEnter(NavigationEvent.EDGE_NONE)
 
 fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardExit(): ExitTransition =
-    exit(slidesFromRight = false)
+    backwardExit(NavigationEvent.EDGE_NONE)
+
+/**
+ * The backward transition, in the direction the return travels.
+ *
+ * A predictive back gesture says which edge it came from, and the return has to travel the way
+ * that edge implies: a gesture from the right edge drags the page leftwards, so the page leaves
+ * to the left and the screen underneath comes back from the right. The arrow button has no edge,
+ * and travels the way a return always travels.
+ *
+ * The host asks for this twice — once with the edge the gesture came from, and again when the
+ * gesture is released and the transition plays out — and the two have to agree, or the page
+ * changes direction halfway through the return.
+ */
+fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardEnter(edge: Int): EnterTransition =
+    enter(slidesFromRight = returnComesFromRight(edge))
+
+fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardExit(edge: Int): ExitTransition =
+    exit(slidesFromRight = returnComesFromRight(edge))
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.enter(
     slidesFromRight: Boolean,
@@ -195,13 +215,20 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.sharedAxisEnter(
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.sharedAxisExit(
     slidesFromRight: Boolean,
 ): ExitTransition {
-    val slide = if (slidesFromRight) SlideDirection.Left else SlideDirection.Right
-    val sign = if (slidesFromRight) -1 else 1
     val spec = tween<IntOffset>(
         durationMillis = DURATION_SHORT4_MS,
         easing = EmphasizedAccelerateEasing,
     )
-    return slideOutOfContainer(slide, spec) { fullSize -> sign * fullSize / SHARED_AXIS_EXIT_DIVISOR } +
+    // The leaving page gives up a third of its own width, in the direction the move travels.
+    //
+    // The distance is taken from the page that is leaving rather than from the container's idea of
+    // where the page is going. `slideOutOfContainer` measures the full slide against the *arriving*
+    // page, and the destination a return arrives at here is the empty sentinel the tab layer
+    // stands in for — so the distance would come out as nothing, and the page would fade where it
+    // stood while the layer below it travelled a third of the screen. The pair has to travel
+    // together or they read as two movements.
+    val sign = if (slidesFromRight) -1 else 1
+    return slideOutHorizontally(spec) { width -> sign * width / SHARED_AXIS_EXIT_DIVISOR } +
         fadeOut(tween(DURATION_SHORT4_MS, easing = EmphasizedAccelerateEasing))
 }
 

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +55,7 @@ import com.moemo.app.ui.components.LibraryEmptyState
 import com.moemo.app.ui.components.LocalMessages
 import com.moemo.app.ui.components.LongPressTimeout
 import com.moemo.app.ui.components.MoemoTopAppBar
+import com.moemo.app.ui.components.PredictiveBackAlertDialog
 import com.moemo.app.ui.components.SEARCH_FIELD_HEIGHT
 import com.moemo.app.ui.components.SelectionMoreSheet
 import com.moemo.app.ui.components.SearchField
@@ -423,7 +423,7 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
     }
 
     if (confirmDelete) {
-        AlertDialog(
+        PredictiveBackAlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("删除表情") },
             text = { Text("确定删除所选的 ${selection.count} 张表情？此操作不可撤销。") },

@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Wallpaper
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +59,7 @@ import com.moemo.app.data.repo.TabTransition
 import com.moemo.app.data.repo.TextScale
 import com.moemo.app.data.repo.TextScaleMode
 import com.moemo.app.data.repo.ThemeVariant
+import com.moemo.app.ui.components.PredictiveBackAlertDialog
 import com.moemo.app.ui.theme.LocalThemeController
 import com.moemo.app.ui.theme.supportsDynamicColor
 import kotlinx.coroutines.launch
@@ -301,7 +301,7 @@ fun AppearanceScreen(
     }
 
     if (confirmingReset) {
-        AlertDialog(
+        PredictiveBackAlertDialog(
             onDismissRequest = { confirmingReset = false },
             title = { Text("恢复默认设置？") },
             text = {
