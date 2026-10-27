@@ -72,7 +72,18 @@ class LibraryViewModel(
         if (id != _scopeId.value) _scopeId.value = id
     }
 
-    val stickers: StateFlow<List<StickerEntity>> = combine(
+    /**
+     * The slice of the library the grid shows, or **null until the database has answered once**.
+     *
+     * Null is a third state rather than an empty library, because the two want different screens
+     * drawn: a scope with nothing in it shows its empty state, while one whose rows are still on
+     * their way shows the grid's skeleton. They used to be told apart by a separate "ready" flag
+     * that a *second* query set — so it could flip true a frame before this list carried its first
+     * value, and a category holding fourteen stickers painted 「这里还是空的」 for a third of a
+     * second before the grid replaced it. One flow cannot disagree with itself: the list arriving
+     * and the list being loaded are the same event.
+     */
+    val stickers: StateFlow<List<StickerEntity>?> = combine(
         _query
             // Debounce so each keystroke does not re-run the SQL query; empty clears immediately.
             .debounce { if (it.isBlank()) 0L else QUERY_DEBOUNCE_MS }
@@ -82,23 +93,13 @@ class LibraryViewModel(
         .distinctUntilChanged()
         // The pair is the query: the scope flips at once, the keyword arrives debounced.
         .flatMapLatest { (keyword, scope) -> container.stickers.observeScope(keyword, scope) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val importProgress = container.importEngine.progress
 
     /** Sticker count per category (null key = uncategorised), kept live by Room. */
     val categoryCounts: StateFlow<Map<String?, Int>> = container.stickers.observeCategoryCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
-
-    private val _ready = MutableStateFlow(false)
-    val ready: StateFlow<Boolean> = _ready.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            container.stickers.observeScope("", _scopeId.value).first()
-            _ready.value = true
-        }
-    }
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()

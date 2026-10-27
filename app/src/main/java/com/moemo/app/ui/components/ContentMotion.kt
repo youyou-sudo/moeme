@@ -127,7 +127,13 @@ fun Modifier.skeletonPulse(): Modifier {
  * decorative rather than instant.
  *
  * Sizes are not animated between the shapes: every branch of these screens fills the same box, so a
- * size transform would only have the chance to lag behind the frames.
+ * size transform would only have the chance to lag behind the frames. That is not a preference —
+ * `enter togetherWith exit` installs one by default, and it *did* lag: the grid area of a pushed
+ * category is inside the Scaffold, so its height grows while the bottom bar collapses, the size
+ * animation chased that change for ~200ms, and because it places its children against the *animated*
+ * container size they were drawn up to 31px too high and slid into place afterwards. On screen that
+ * is a list that visibly settles as it arrives. Passing `sizeTransform = null` makes the box resize
+ * with the layout it is in, so the content stays where it is drawn.
  */
 @Composable
 fun fadeThroughTransform(): ContentTransform {
@@ -141,7 +147,7 @@ fun fadeThroughTransform(): ContentTransform {
     val exit = fadeOut(
         motionTween<Float>(durationMillis = TOP_LEVEL_EXIT_MS, easing = EmphasizedAccelerateEasing),
     )
-    return enter togetherWith exit
+    return ContentTransform(enter, exit, sizeTransform = null)
 }
 
 /**

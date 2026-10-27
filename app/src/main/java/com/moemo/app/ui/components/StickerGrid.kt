@@ -69,6 +69,18 @@ import kotlin.math.abs
 
 private val GAP = 4.dp
 
+/**
+ * Where a sticker grid's tiles sit: 16dp either side, and room at the bottom for the corner action.
+ *
+ * Exported because the skeleton that stands in for a grid has to wear the *same* padding. It did
+ * not, and the difference — the grid has no top inset where the skeleton had 8dp — moved the whole
+ * list up by 8dp the moment the real tiles replaced the plates.
+ *
+ * A caller argument on both the grid and the skeleton, not a default on either: 分类's list and the
+ * floating window also draw a `SkeletonGrid`, and neither wants a sticker grid's insets.
+ */
+val STICKER_GRID_PADDING: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)
+
 private const val LONG_PRESS_MS = 450L
 private const val SWEEP_HOLD_MS = 110L
 private const val SWEEP_DRIFT_PX = 12f
