@@ -20,8 +20,19 @@ data object HomeRoute
 @Serializable
 data object CategoriesRoute
 
+/**
+ * A category opened from the category list.
+ *
+ * [initiallyEmpty] carries the count that was already known when the row was tapped. It lets an
+ * empty category render its empty state on the first frame instead of showing a loading skeleton
+ * while the detail query catches up. The database result remains authoritative: a category that
+ * gained a sticker after the tap still switches to its content when the query returns.
+ */
 @Serializable
-data class CategoryDetailRoute(val categoryId: String)
+data class CategoryDetailRoute(
+    val categoryId: String,
+    val initiallyEmpty: Boolean = false,
+)
 
 @Serializable
 data object SettingsRoute

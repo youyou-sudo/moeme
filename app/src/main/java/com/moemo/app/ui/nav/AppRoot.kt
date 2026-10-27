@@ -1,9 +1,18 @@
 package com.moemo.app.ui.nav
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -31,6 +40,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,10 +110,10 @@ private val WIDE_DP = 600.dp
  *
  * Everything below the tabs is a different question: a category grid, 外观, 悬浮球, 资源 or 关于 is a
  * *hierarchical* move onto a stack, so those go through the NavHost and keep the shared-axis push. The
- * NavHost's start destination is [TabsRoute], and that destination **is** the tab pager rather than a
- * sentinel beside it. Putting the tabs in the graph is what makes a back gesture the reverse of the
- * push that opened the page: the host animates both ends of the move, so the tabs travel in from the
- * left exactly as the detail travelled out to the right.
+ * NavHost's start destination is the empty [TabsRoute] sentinel; the tab pager is its sibling so it
+ * stays composed for the whole session. The host therefore cannot animate the tab layer itself, so
+ * the tab-cover animation mirrors the host's shared-axis travel. Predictive back uses the same
+ * transition as the explicit back action, keeping the gesture and the arrow visually consistent.
  *
  * A covered detail also takes the bottom bar with it. 首页 / 分类 / 设置 answer "which part of the app
  * am I in", and inside a second- or third-level menu that question has already been answered by the
@@ -159,8 +170,12 @@ fun AppRoot(container: AppContainer) {
     // pushed, the bar follows whichever tab is on screen. A hidden tab keeps its own entry, so
     // switching away and back does not clear it.
     val detailPushed = currentDestination.coversTabs()
-    val selectionActions =
-        if (detailPushed) chrome.actionsFor(ChromeSlot.Detail) else chrome.actionsFor(ChromeSlot.Tab(currentTab))
+    // `currentBackStackEntry` changes as soon as a pop is requested, while the outgoing detail is
+    // still composed and visible until its exit transition finishes. `visibleEntries` includes that
+    // outgoing entry, so it is the state that can tell "the detail has gone" from "the detail is on
+    // its way out".
+    val visibleEntries by navController.visibleEntries.collectAsState()
+    val detailVisible = visibleEntries.any { it.destination.coversTabs() }
 
     // A tap on the bar moves the pager rather than flipping a flag, so the page travels the same
     // distance and with the same motion as a finger-driven swipe.
@@ -204,7 +219,10 @@ fun AppRoot(container: AppContainer) {
     // over a tab layer standing perfectly still: half of every forward transition had no reverse, and
     // a back gesture committed to a slide with nothing to slide back in. Driving this from the same
     // shared-axis distances the host uses gives the pair one motion instead of two.
-    val tabCover = remember { Animatable(1f) }
+    // Start uncovered on a normal launch. The old initial value of 1f made the whole tab layer
+    // slide in from the left on cold start even though no navigation had happened; when the first
+    // state is already a restored detail, start covered instead.
+    val tabCover = remember { Animatable(if (detailPushed) 1f else 0f) }
     // Leaving is short and accelerating, arriving is longer and decelerating — the host's own
     // exit/enter pairing, so the two layers agree on when they move rather than merely on where they
     // end up. Built here because `motionTween` is a composable function and `LaunchedEffect`'s block
@@ -218,26 +236,60 @@ fun AppRoot(container: AppContainer) {
         )
     }
 
+    // Keep the tabs covered until all three parts of a return are complete: the destination is no
+    // longer the detail, the outgoing detail has finished leaving the host, and the tab layer has
+    // finished sliding back. Looking only at `currentBackStackEntry` exposes the old tabs (and the
+    // top-level chrome) while the detail is still on screen.
+    val tabsCovered by remember(detailPushed, detailVisible, tabCover) {
+        derivedStateOf {
+            tabsAreCovered(
+                detailPushed = detailPushed,
+                detailVisible = detailVisible,
+                coverFraction = tabCover.value,
+            )
+        }
+    }
+    val selectionActions =
+        if (tabsCovered) chrome.actionsFor(ChromeSlot.Detail) else chrome.actionsFor(ChromeSlot.Tab(currentTab))
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (!wide) {
-                when {
-                    // Selection comes first: the actions belong to whichever screen is selecting, and
-                    // they are not navigation, so they survive the bar being hidden.
-                    selectionActions != null -> SelectionActionsBar(
-                        onTags = selectionActions.onTags,
-                        onCategory = selectionActions.onCategory,
-                        onLoad = selectionActions.onLoad,
-                        onMore = selectionActions.onMore,
-                    )
+                // The bar's height is part of the Scaffold's content padding. Removing or restoring
+                // it in one frame would resize every grid while the page is moving, so its size and
+                // opacity change together with the hierarchy transition.
+                AnimatedVisibility(
+                    visible = selectionActions != null || !tabsCovered,
+                    enter = expandVertically(
+                        animationSpec = motionTween(DURATION_MEDIUM2_MS),
+                        expandFrom = Alignment.Bottom,
+                    ) + slideInVertically(
+                        animationSpec = motionTween(DURATION_MEDIUM2_MS),
+                    ) { height -> height } + fadeIn(motionTween(DURATION_MEDIUM2_MS)),
+                    exit = shrinkVertically(
+                        animationSpec = motionTween(DURATION_SHORT4_MS),
+                        shrinkTowards = Alignment.Bottom,
+                    ) + slideOutVertically(
+                        animationSpec = motionTween(DURATION_SHORT4_MS),
+                    ) { height -> height } + fadeOut(motionTween(DURATION_SHORT4_MS)),
+                ) {
+                    when {
+                        // Selection comes first: the actions belong to whichever screen is selecting,
+                        // and they are not navigation, so they survive the bar being hidden.
+                        selectionActions != null -> SelectionActionsBar(
+                            onTags = selectionActions.onTags,
+                            onCategory = selectionActions.onCategory,
+                            onLoad = selectionActions.onLoad,
+                            onMore = selectionActions.onMore,
+                        )
 
-                    // Hidden while a detail covers the tabs — see the KDoc above.
-                    !detailPushed -> AppBottomBar(
-                        style = bottomBarStyle,
-                        currentTab = currentTab,
-                        onSelect = selectTab,
-                    )
+                        else -> AppBottomBar(
+                            style = bottomBarStyle,
+                            currentTab = currentTab,
+                            onSelect = selectTab,
+                        )
+                    }
                 }
             }
         },
@@ -246,12 +298,26 @@ fun AppRoot(container: AppContainer) {
             // The rail hides with the bar, on the same reasoning: at 600dp it is the *only* way back to
             // another top-level destination, so leaving it up would be the one layout where a
             // second-level page kept a visible way sideways out of itself.
-            if (wide && !detailPushed) {
-                AppNavigationRail(
-                    style = bottomBarStyle,
-                    currentTab = currentTab,
-                    onSelect = selectTab,
-                )
+            if (wide) {
+                // As with the bottom bar, the rail's width is part of the row's layout. Animating it
+                // prevents the destination from changing width in the middle of a push or pop.
+                AnimatedVisibility(
+                    visible = !tabsCovered,
+                    enter = expandHorizontally(
+                        animationSpec = motionTween(DURATION_MEDIUM2_MS),
+                        expandFrom = Alignment.Start,
+                    ) + fadeIn(motionTween(DURATION_MEDIUM2_MS)),
+                    exit = shrinkHorizontally(
+                        animationSpec = motionTween(DURATION_SHORT4_MS),
+                        shrinkTowards = Alignment.Start,
+                    ) + fadeOut(motionTween(DURATION_SHORT4_MS)),
+                ) {
+                    AppNavigationRail(
+                        style = bottomBarStyle,
+                        currentTab = currentTab,
+                        onSelect = selectTab,
+                    )
+                }
             }
             CompositionLocalProvider(
                 LocalChrome provides chrome,
@@ -282,9 +348,11 @@ fun AppRoot(container: AppContainer) {
                         container = container,
                         pagerState = pagerState,
                         transition = tabTransition,
-                        covered = detailPushed,
+                        covered = tabsCovered,
                         coverFraction = tabCover,
-                        onOpenCategory = { navController.navigate(CategoryDetailRoute(it)) },
+                        onOpenCategory = { categoryId, initiallyEmpty ->
+                            navController.navigate(CategoryDetailRoute(categoryId, initiallyEmpty))
+                        },
                         onOpenAppearance = { navController.navigate(AppearanceRoute) },
                         onOpenFloatingBall = { navController.navigate(FloatingBallRoute) },
                         onOpenResources = { navController.navigate(ResourcesRoute) },
@@ -299,6 +367,12 @@ fun AppRoot(container: AppContainer) {
                         exitTransition = { if (movesForward(isPop = false)) forwardExit() else backwardExit() },
                         popEnterTransition = { if (movesForward(isPop = true)) forwardEnter() else backwardEnter() },
                         popExitTransition = { if (movesForward(isPop = true)) forwardExit() else backwardExit() },
+                        // Without these, Navigation Compose 2.10 uses its default predictive-back
+                        // scale (to 70%). A gesture back would therefore look unlike an arrow back
+                        // and leave the detail shrinking in the middle of the screen. Both gesture
+                        // paths now use the same shared-axis return as the explicit back action.
+                        predictivePopEnterTransition = { backwardEnter() },
+                        predictivePopExitTransition = { backwardExit() },
                     ) {
                         composable<TabsRoute> {
                             // Never drawn: the tabs are a sibling layer (see [SwipeableTabs] for why
@@ -311,6 +385,7 @@ fun AppRoot(container: AppContainer) {
                                 CategoryDetailScreen(
                                     container = container,
                                     categoryId = route.categoryId,
+                                    initiallyEmpty = route.initiallyEmpty,
                                     onBack = { navController.navigateUp() },
                                     chromeSlot = ChromeSlot.Detail,
                                 )
@@ -452,7 +527,7 @@ private fun SwipeableTabs(
     covered: Boolean,
     // How far the covering screen has pushed this layer aside: 0 in place, 1 fully covered.
     coverFraction: Animatable<Float, AnimationVector1D>,
-    onOpenCategory: (String) -> Unit,
+    onOpenCategory: (categoryId: String, initiallyEmpty: Boolean) -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenFloatingBall: () -> Unit,
     onOpenResources: () -> Unit,
@@ -556,6 +631,21 @@ internal fun tabPageAlpha(scrollPosition: Float, page: Int, transition: TabTrans
     val distance = kotlin.math.abs(page - scrollPosition)
     return 1f - distance.coerceIn(0f, 1f)
 }
+
+/**
+ * Whether the persistent tab layer must remain hidden from the user.
+ *
+ * A back request changes the current back-stack entry before the outgoing page has finished its
+ * exit animation. The tabs therefore stay covered until the detail is no longer visible and their
+ * own shared-axis return has reached its resting position.
+ */
+internal fun tabsAreCovered(
+    detailPushed: Boolean,
+    detailVisible: Boolean,
+    coverFraction: Float,
+): Boolean = detailPushed || detailVisible || coverFraction > 0f
+
+// I have nothing but my burger and I want nothing more
 
 // ---------------------------------------------------------------------------------------------
 // 底栏 — floating or fixed.

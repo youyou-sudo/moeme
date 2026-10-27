@@ -28,6 +28,18 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
     val counts: StateFlow<Map<String?, Int>> = container.stickers.observeCategoryCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
+    /**
+     * Whether [counts] has received its first database snapshot.
+     *
+     * A category with no stickers has no row in the grouped count query, so an empty map means
+     * either "there are no stickers" or "the query has not answered yet". The distinction matters
+     * before opening a category: treating the latter as empty would skip the real query and show
+     * the wrong state for a category that does contain stickers.
+     */
+    val countsReady: StateFlow<Boolean> = counts
+        .map { true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
     /** Category id → the sticker drawn as that category's avatar. Missing = no image to show. */
     val previews: StateFlow<Map<String, CategoryPreview>> = container.stickers.observeCategoryPreviews()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
