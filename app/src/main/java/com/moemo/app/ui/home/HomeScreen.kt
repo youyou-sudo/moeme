@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -62,6 +61,7 @@ import com.moemo.app.ui.components.SelectionMoreSheet
 import com.moemo.app.ui.components.SearchField
 import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.StripDivider
+import com.moemo.app.ui.components.STICKER_GRID_PADDING
 import com.moemo.app.ui.components.StickerGrid
 import com.moemo.app.ui.components.categoryTabs
 import com.moemo.app.ui.components.CornerAction
@@ -69,17 +69,13 @@ import com.moemo.app.ui.components.cornerActionTransform
 import com.moemo.app.ui.components.fadeThroughTransform
 import com.moemo.app.ui.components.selection.SelectionHeader
 import com.moemo.app.ui.detail.StickerDetailSheet
+import com.moemo.app.ui.library.LibraryBody
 import com.moemo.app.ui.library.LibraryViewModel
+import com.moemo.app.ui.library.libraryBodyState
 import com.moemo.app.ui.nav.ChromeSlot
 import com.moemo.app.ui.nav.LocalChrome
 import com.moemo.app.ui.nav.SelectionActions
 import kotlinx.coroutines.launch
-
-/**
- * What the library's grid area is showing. The three are mutually exclusive by construction, which
- * is what lets the grid cross-fade between them instead of snapping.
- */
-private enum class LibraryBody { Loading, Empty, Content }
 
 @Composable
 fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
@@ -89,7 +85,10 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
     )
 
     val stickers by viewModel.stickers.collectAsStateWithLifecycle()
-    val ready by viewModel.ready.collectAsStateWithLifecycle()
+    // Null means "the database has not answered yet"; every reader below wants the rows.
+    val rows = stickers.orEmpty()
+    // One id list per emitted page: the header and the retain effect both need it.
+    val visibleIds = remember(rows) { rows.map { it.id } }
     val query by viewModel.query.collectAsStateWithLifecycle()
     val progress by viewModel.importProgress.collectAsStateWithLifecycle()
     val enrichment by container.enrichment.collectAsStateWithLifecycle()
@@ -145,7 +144,7 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
             storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
-    LaunchedEffect(stickers) { viewModel.retainSelection(stickers.map { it.id }) }
+    LaunchedEffect(stickers) { viewModel.retainSelection(visibleIds) }
     // A tab whose category was deleted disappears; the grid must not stay filtered by a tab the
     // strip no longer offers.
     LaunchedEffect(tabs) {
@@ -225,10 +224,10 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
                         if (selecting) {
                             SelectionHeader(
                                 count = selection.count,
-                                allSelected = stickers.isNotEmpty() &&
-                                    stickers.all { it.id in selection.selectedIds },
+                                allSelected = visibleIds.isNotEmpty() &&
+                                    selection.selectedIds.containsAll(visibleIds),
                                 onToggleSelectAll = {
-                                    viewModel.toggleSelectAll(stickers.map { it.id })
+                                    viewModel.toggleSelectAll(visibleIds)
                                 },
                                 onClear = { viewModel.clearSelection() },
                             )
@@ -273,23 +272,24 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
                 // empty state and the library are three shapes of one area, and M3's top level
                 // pattern is the one that swaps an area's content without implying travel.
                 AnimatedContent(
-                    targetState = when {
-                        !ready -> LibraryBody.Loading
-                        stickers.isEmpty() -> LibraryBody.Empty
-                        else -> LibraryBody.Content
-                    },
+                    // Null is "the database has not answered yet" (the skeleton); an empty list is
+                    // an answer (the empty state). The category page makes the same call.
+                    targetState = libraryBodyState(stickers?.size),
                     transitionSpec = { bodyTransform },
                     label = "homeBody",
                 ) { body ->
                     when (body) {
-                        LibraryBody.Loading -> SkeletonGrid(columns = grid.columns)
+                        LibraryBody.Loading -> SkeletonGrid(
+                            columns = grid.columns,
+                            contentPadding = STICKER_GRID_PADDING,
+                        )
                         LibraryBody.Empty -> LibraryEmptyState(
                             searching = query.isNotBlank(),
                             onAdd = { importSheetOpen = true },
                         )
                         LibraryBody.Content -> LongPressTimeout {
                             StickerGrid(
-                                stickers = stickers,
+                                stickers = rows,
                                 imageStore = container.images,
                                 selection = selection,
                                 savedIds = viewModel.savedIds,
@@ -303,7 +303,7 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
                                 onColumnsChange = { columns ->
                                     scope.launch { container.settings.setGridColumns(columns) }
                                 },
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                                contentPadding = STICKER_GRID_PADDING,
                                 importing = progress.running,
                             )
                         }

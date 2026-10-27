@@ -36,7 +36,15 @@ import com.moemo.app.data.repo.GridSettings
  * a change of column count re-lays them out instead of animating each plate to a new slot.
  */
 @Composable
-fun SkeletonGrid(modifier: Modifier = Modifier, columns: Int = GridSettings.DEFAULT_COLUMNS) {
+fun SkeletonGrid(
+    modifier: Modifier = Modifier,
+    columns: Int = GridSettings.DEFAULT_COLUMNS,
+    // The plates must land exactly where the tiles they stand in for will, or the swap from
+    // skeleton to content shifts the list by the difference between the two paddings. A grid screen
+    // therefore passes the grid's own padding; the default stays the skeleton's own, because the
+    // categories list and the floating window also draw skeletons and are not sticker grids.
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+) {
     val columnCount = GridSettings.clampColumns(columns)
     // One pulse for the whole grid rather than one per plate: a layer per placeholder would mean
     // three dozen independent infinite transitions to keep in step, and a frame-rate read for each.
@@ -45,7 +53,7 @@ fun SkeletonGrid(modifier: Modifier = Modifier, columns: Int = GridSettings.DEFA
         columns = GridCells.Fixed(columnCount),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = contentPadding,
         userScrollEnabled = false,
         modifier = modifier
             .fillMaxSize()
@@ -127,3 +135,5 @@ private fun EmptyState(
         }
     }
 }
+
+// I have nothing but my burger and I want nothing more

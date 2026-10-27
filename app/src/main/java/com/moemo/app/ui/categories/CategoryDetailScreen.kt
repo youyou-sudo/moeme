@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -54,39 +53,40 @@ import com.moemo.app.ui.components.LongPressTimeout
 import com.moemo.app.ui.components.MoemoTopAppBar
 import com.moemo.app.ui.components.SelectionMoreSheet
 import com.moemo.app.ui.components.SkeletonGrid
+import com.moemo.app.ui.components.STICKER_GRID_PADDING
 import com.moemo.app.ui.components.StickerGrid
 import com.moemo.app.ui.components.UNCATEGORIZED_ID
 import com.moemo.app.ui.components.cornerActionTransform
 import com.moemo.app.ui.components.fadeThroughTransform
 import com.moemo.app.ui.components.selection.SelectionHeader
 import com.moemo.app.ui.detail.StickerDetailSheet
+import com.moemo.app.ui.library.LibraryBody
 import com.moemo.app.ui.library.LibraryViewModel
+import com.moemo.app.ui.library.libraryBodyState
 import com.moemo.app.ui.nav.ChromeSlot
 import com.moemo.app.ui.nav.LocalChrome
 import com.moemo.app.ui.nav.SelectionActions
 import kotlinx.coroutines.launch
 
 /**
- * What this screen's grid area is showing — the same three shapes as the home screen's library.
- */
-internal enum class CategoryBody { Loading, Empty, Content }
-
-/**
- * Chooses the category body without making an empty category flash its loading skeleton.
+ * Chooses the category body from what is actually known, so no wrong shape is ever painted.
  *
- * [initiallyEmpty] is the count snapshot carried by the navigation entry. It is enough to show the
- * empty state immediately, while actual stickers still win as soon as the database emits them.
+ * [stickerCount] is null until the database has answered for this scope, and that null is
+ * load-bearing: a category whose rows are still on their way shows the grid's skeleton, never its
+ * empty state. Telling those two apart used to take a separate "ready" flag, set by a second
+ * query, so a populated category could paint 「这里还是空的」 for a third of a second and then
+ * jump into its grid. [libraryBodyState] is where that distinction lives now, so the home tab
+ * cannot drift from it.
+ *
+ * [initiallyEmpty] is the count snapshot carried by the navigation entry — enough to draw the empty
+ * state on the very first frame of a category the list page already knew was empty — while actual
+ * stickers still win as soon as the database emits them.
  */
 internal fun categoryBodyState(
-    ready: Boolean,
-    stickerCount: Int,
+    stickerCount: Int?,
     initiallyEmpty: Boolean,
-): CategoryBody = when {
-    stickerCount > 0 -> CategoryBody.Content
-    ready -> CategoryBody.Empty
-    initiallyEmpty -> CategoryBody.Empty
-    else -> CategoryBody.Loading
-}
+): LibraryBody =
+    if (stickerCount == null && initiallyEmpty) LibraryBody.Empty else libraryBodyState(stickerCount)
 
 @Composable
 fun CategoryDetailScreen(
@@ -104,7 +104,10 @@ fun CategoryDetailScreen(
     )
 
     val stickers by viewModel.stickers.collectAsStateWithLifecycle()
-    val ready by viewModel.ready.collectAsStateWithLifecycle()
+    // Null means "the database has not answered yet"; every reader below wants the rows.
+    val rows = stickers.orEmpty()
+    // One id list per emitted page: the header and the retain effect both need it.
+    val visibleIds = remember(rows) { rows.map { it.id } }
     val progress by viewModel.importProgress.collectAsStateWithLifecycle()
     val categories by container.categories.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
@@ -139,7 +142,7 @@ fun CategoryDetailScreen(
     }
 
     LaunchedEffect(viewModel) { viewModel.messages.collect { messages.show(it) } }
-    LaunchedEffect(stickers) { viewModel.retainSelection(stickers.map { it.id }) }
+    LaunchedEffect(stickers) { viewModel.retainSelection(visibleIds) }
 
     val selectionActions = remember(selection.selecting) {
         if (selection.selecting) {
@@ -188,8 +191,9 @@ fun CategoryDetailScreen(
                     if (selecting) {
                         SelectionHeader(
                             count = selection.count,
-                            allSelected = stickers.isNotEmpty() && stickers.all { it.id in selection.selectedIds },
-                            onToggleSelectAll = { viewModel.toggleSelectAll(stickers.map { it.id }) },
+                            allSelected = visibleIds.isNotEmpty() &&
+                                selection.selectedIds.containsAll(visibleIds),
+                            onToggleSelectAll = { viewModel.toggleSelectAll(visibleIds) },
                             onClear = { viewModel.clearSelection() },
                         )
                     } else {
@@ -202,12 +206,16 @@ fun CategoryDetailScreen(
                                 }
                             },
                             actions = {
-                                Text(
-                                    text = "${stickers.size} 张",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(end = 16.dp),
-                                )
+                                // No count until the rows are the database's answer: orEmpty() would
+                                // print 「0 张」 over a category that has fourteen.
+                                stickers?.let { known ->
+                                    Text(
+                                        text = "${known.size} 张",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(end = 16.dp),
+                                    )
+                                }
                             },
                         )
                     }
@@ -217,19 +225,23 @@ fun CategoryDetailScreen(
             Box(Modifier.weight(1f)) {
                 AnimatedContent(
                     targetState = categoryBodyState(
-                        ready = ready,
-                        stickerCount = stickers.size,
+                        stickerCount = stickers?.size,
                         initiallyEmpty = initiallyEmpty,
                     ),
                     transitionSpec = { bodyTransform },
                     label = "categoryBody",
                 ) { body ->
                     when (body) {
-                        CategoryBody.Loading -> SkeletonGrid(columns = grid.columns)
-                        CategoryBody.Empty -> CategoryEmptyState(onAdd = { importSheetOpen = true })
-                        CategoryBody.Content -> LongPressTimeout {
+                        // The skeleton wears the grid's own padding, so the swap from plates to
+                        // tiles is a fade in place rather than a list that shifts under itself.
+                        LibraryBody.Loading -> SkeletonGrid(
+                            columns = grid.columns,
+                            contentPadding = STICKER_GRID_PADDING,
+                        )
+                        LibraryBody.Empty -> CategoryEmptyState(onAdd = { importSheetOpen = true })
+                        LibraryBody.Content -> LongPressTimeout {
                             StickerGrid(
-                                stickers = stickers,
+                                stickers = rows,
                                 imageStore = container.images,
                                 selection = selection,
                                 savedIds = viewModel.savedIds,
@@ -240,7 +252,7 @@ fun CategoryDetailScreen(
                                 onColumnsChange = { columns ->
                                     scope.launch { container.settings.setGridColumns(columns) }
                                 },
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                                contentPadding = STICKER_GRID_PADDING,
                                 importing = progress.running,
                             )
                         }

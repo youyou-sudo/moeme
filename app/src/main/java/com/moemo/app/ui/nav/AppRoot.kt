@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -52,6 +55,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -294,6 +299,37 @@ fun AppRoot(container: AppContainer) {
             }
         },
     ) { innerPadding ->
+        // What a *pushed* page is laid out for: the status bar, plus the system bars at the bottom.
+        //
+        // 首页 / 分类 / 设置 own the bottom bar, so their content is padded by it and that padding
+        // follows the bar as it leaves. A page stacked above them owns no part of the bar — by the
+        // time it has arrived the bar is gone — so padding it against the *animating* value resized
+        // its whole body underneath it while it slid in: the 添加表情 button hangs off the bottom
+        // corner and the empty state is centred in its area, so one travelled the full height of the
+        // bar and the other half of it, and both then came back by the 22dp the bar had overshot by
+        // when its slot collapsed to nothing on its way to the navigation-bar inset. This is the
+        // settled value, so nothing about the arrived page changes — only the frames before it.
+        val systemBottom = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+        // The selection bar is the one piece of chrome that genuinely lies over a pushed page, and
+        // the page does not resize for it either. Making room would mean following a boolean that
+        // flips a frame before the bar's own animation starts: the body would grow the instant the
+        // last sticker was deselected, while the bar was still drawing over it for the length of its
+        // exit. A detail's grid keeps 96dp of bottom content padding (STICKER_GRID_PADDING), so no
+        // tile ends a scroll underneath the bar.
+        val detailPadding = PaddingValues(
+            top = innerPadding.calculateTopPadding(),
+            bottom = systemBottom,
+        )
+        // The tab layer's own padding, floored at the navigation-bar inset. The bar's slot does not
+        // shrink to its resting value when it leaves, it shrinks to *nothing*: the Scaffold only
+        // falls back to the system inset once the leaving bar has been removed altogether, so the
+        // padding dips through 0dp and comes back up to 22dp. Anything hanging off the bottom of a
+        // tab page (分类's 新建分类 button, for one) followed that dip and sprang back. Flooring it
+        // at the inset the bar can never cover leaves at worst a bar-height gap, never a bounce.
+        val tabPadding = PaddingValues(
+            top = innerPadding.calculateTopPadding(),
+            bottom = maxOf(innerPadding.calculateBottomPadding(), systemBottom),
+        )
         Row(Modifier.fillMaxSize()) {
             // The rail hides with the bar, on the same reasoning: at 600dp it is the *only* way back to
             // another top-level destination, so leaving it up would be the one layout where a
@@ -323,11 +359,7 @@ fun AppRoot(container: AppContainer) {
                 LocalChrome provides chrome,
                 LocalMessages provides messages,
             ) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .padding(innerPadding),
-                ) {
+                Box(Modifier.weight(1f)) {
                     // The host is composed unconditionally, and that is a correctness requirement
                     // rather than a style choice: `NavHost` is what installs the graph on the
                     // controller — `setGraph` runs inside its composition — while `navigate()` throws
@@ -357,12 +389,18 @@ fun AppRoot(container: AppContainer) {
                         onOpenFloatingBall = { navController.navigate(FloatingBallRoute) },
                         onOpenResources = { navController.navigate(ResourcesRoute) },
                         onOpenAbout = { navController.navigate(AboutRoute) },
-                        modifier = Modifier.fillMaxSize(),
+                        // The bar's space is this layer's business, because these three are the
+                        // pages the bar belongs to: it is their bottom edge that moves as it leaves.
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(tabPadding),
                     )
                     NavHost(
                         navController = navController,
                         startDestination = TabsRoute,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(detailPadding),
                         enterTransition = { if (movesForward(isPop = false)) forwardEnter() else backwardEnter() },
                         exitTransition = { if (movesForward(isPop = false)) forwardExit() else backwardExit() },
                         popEnterTransition = { if (movesForward(isPop = true)) forwardEnter() else backwardEnter() },
@@ -489,7 +527,25 @@ private fun DetailLayer(content: @Composable () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            // A pushed page covers the tabs, so it has to *be* the page under the finger: it did
+            // not, and Compose only routes pointer input to nodes that ask for it, so a tap on the
+            // blank part of an empty category found no target in this page and travelled through to
+            // the category row behind it, opening a category from under the page covering it.
+            //
+            // This is a hit target, not a consumer — it never touches a change. That is the part
+            // that has to be right: consuming here would make the layer opaque at the cost of every
+            // gesture inside it, because a scroll or a swipe that has already been claimed by the
+            // grid is cancelled the moment another node consumes the same event. Being touched is
+            // enough to stop the search from reaching the layer below, so the page keeps its own
+            // input and the tabs get none.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Final)
+                    }
+                }
+            },
     ) {
         content()
     }
