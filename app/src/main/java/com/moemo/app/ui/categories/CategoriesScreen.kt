@@ -69,7 +69,7 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 @Composable
 fun CategoriesScreen(
     container: AppContainer,
-    onOpenCategory: (String) -> Unit,
+    onOpenCategory: (categoryId: String, initiallyEmpty: Boolean) -> Unit,
 ) {
     val viewModel: CategoriesViewModel = viewModel(
         factory = viewModelFactory { initializer { CategoriesViewModel(container) } },
@@ -78,6 +78,7 @@ fun CategoriesScreen(
     val ready by viewModel.ready.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val counts by viewModel.counts.collectAsStateWithLifecycle()
+    val countsReady by viewModel.countsReady.collectAsStateWithLifecycle()
     val previews by viewModel.previews.collectAsStateWithLifecycle()
     val uncategorized by viewModel.uncategorizedCount.collectAsStateWithLifecycle()
     val messages = LocalMessages.current
@@ -100,7 +101,10 @@ fun CategoriesScreen(
         Column(Modifier.fillMaxSize()) {
             MoemoTopAppBar(title = "分类")
 
-            if (!ready) {
+            // Do not expose a row before the counts have arrived. An empty category has no row in
+            // the grouped count query, so treating the initial empty map as final would label a
+            // populated category as empty before its detail page even opens.
+            if (!ready || !countsReady) {
                 SkeletonGrid(modifier = Modifier.fillMaxSize())
             } else {
                 LazyColumn(
@@ -116,7 +120,7 @@ fun CategoriesScreen(
                             avatar = null,
                             isDragging = false,
                             draggableHandle = null,
-                            onClick = { onOpenCategory(UNCATEGORIZED_ID) },
+                            onClick = { onOpenCategory(UNCATEGORIZED_ID, uncategorized == 0) },
                             onEdit = null,
                         )
                     }
@@ -145,7 +149,12 @@ fun CategoriesScreen(
                                         Icon(Icons.Filled.DragHandle, contentDescription = "拖动排序")
                                     }
                                 },
-                                onClick = { onOpenCategory(category.id) },
+                                onClick = {
+                                    onOpenCategory(
+                                        category.id,
+                                        (counts[category.id] ?: 0) == 0,
+                                    )
+                                },
                                 onEdit = {
                                     editing = category
                                     nameInput = category.name

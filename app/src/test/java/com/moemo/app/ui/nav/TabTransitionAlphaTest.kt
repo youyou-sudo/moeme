@@ -2,6 +2,8 @@ package com.moemo.app.ui.nav
 
 import com.moemo.app.data.repo.TabTransition
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -88,5 +90,18 @@ class TabTransitionAlphaTest {
                 assert(alpha in 0f..1f) { "alpha $alpha at position $position page $page" }
             }
         }
+    }
+
+    /**
+     * The current back-stack entry changes before an outgoing detail has finished leaving. The
+     * persistent tabs must remain hidden until the detail is gone and their own return motion has
+     * finished, otherwise the old page and the new chrome overlap during a back.
+     */
+    @Test
+    fun `tabs stay covered until the detail and the cover motion are both gone`() {
+        assertFalse(tabsAreCovered(detailPushed = false, detailVisible = false, coverFraction = 0f))
+        assertTrue(tabsAreCovered(detailPushed = true, detailVisible = false, coverFraction = 0f))
+        assertTrue(tabsAreCovered(detailPushed = false, detailVisible = true, coverFraction = 0f))
+        assertTrue(tabsAreCovered(detailPushed = false, detailVisible = false, coverFraction = 0.01f))
     }
 }

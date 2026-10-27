@@ -69,12 +69,30 @@ import kotlinx.coroutines.launch
 /**
  * What this screen's grid area is showing — the same three shapes as the home screen's library.
  */
-private enum class CategoryBody { Loading, Empty, Content }
+internal enum class CategoryBody { Loading, Empty, Content }
+
+/**
+ * Chooses the category body without making an empty category flash its loading skeleton.
+ *
+ * [initiallyEmpty] is the count snapshot carried by the navigation entry. It is enough to show the
+ * empty state immediately, while actual stickers still win as soon as the database emits them.
+ */
+internal fun categoryBodyState(
+    ready: Boolean,
+    stickerCount: Int,
+    initiallyEmpty: Boolean,
+): CategoryBody = when {
+    stickerCount > 0 -> CategoryBody.Content
+    ready -> CategoryBody.Empty
+    initiallyEmpty -> CategoryBody.Empty
+    else -> CategoryBody.Loading
+}
 
 @Composable
 fun CategoryDetailScreen(
     container: AppContainer,
     categoryId: String,
+    initiallyEmpty: Boolean,
     onBack: () -> Unit,
     chromeSlot: ChromeSlot,
 ) {
@@ -198,11 +216,11 @@ fun CategoryDetailScreen(
 
             Box(Modifier.weight(1f)) {
                 AnimatedContent(
-                    targetState = when {
-                        !ready -> CategoryBody.Loading
-                        stickers.isEmpty() -> CategoryBody.Empty
-                        else -> CategoryBody.Content
-                    },
+                    targetState = categoryBodyState(
+                        ready = ready,
+                        stickerCount = stickers.size,
+                        initiallyEmpty = initiallyEmpty,
+                    ),
                     transitionSpec = { bodyTransform },
                     label = "categoryBody",
                 ) { body ->
