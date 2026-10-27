@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +58,7 @@ import com.moemo.app.ui.components.CATEGORY_AVATAR_SIZE
 import com.moemo.app.ui.components.CategoryAvatar
 import com.moemo.app.ui.components.LocalMessages
 import com.moemo.app.ui.components.MoemoTopAppBar
+import com.moemo.app.ui.components.PredictiveBackAlertDialog
 import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.UNCATEGORIZED_ID
 import com.moemo.app.ui.components.rememberPressFeedback
@@ -205,7 +205,7 @@ fun CategoriesScreen(
     }
 
     deleting?.let { target ->
-        AlertDialog(
+        PredictiveBackAlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("删除分类") },
             text = { Text("删除「${target.name}」后，里面的表情会变成未分类。") },
@@ -231,7 +231,7 @@ private fun CategoryEditorDialog(
     onDelete: (() -> Unit)?,
     onSave: () -> Unit,
 ) {
-    AlertDialog(
+    PredictiveBackAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

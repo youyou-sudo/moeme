@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -22,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.moemo.app.ui.components.PredictiveBackAlertDialog
 
 /**
  * The picker behind 主题色彩's add tile: pick any colour, save it as a swatch of your own.
@@ -51,7 +51,7 @@ fun ColourPickerDialog(
 
     val current = Color.hsv(hue, saturation, value)
 
-    AlertDialog(
+    PredictiveBackAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("自定义主题色") },
         text = {

@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +50,7 @@ import com.moemo.app.ui.components.ImportSheet
 import com.moemo.app.ui.components.LocalMessages
 import com.moemo.app.ui.components.LongPressTimeout
 import com.moemo.app.ui.components.MoemoTopAppBar
+import com.moemo.app.ui.components.PredictiveBackAlertDialog
 import com.moemo.app.ui.components.SelectionMoreSheet
 import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.STICKER_GRID_PADDING
@@ -366,7 +366,7 @@ fun CategoryDetailScreen(
     }
 
     if (confirmDelete) {
-        AlertDialog(
+        PredictiveBackAlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("删除表情") },
             text = { Text("确定删除所选的 ${selection.count} 张表情？此操作不可撤销。") },
