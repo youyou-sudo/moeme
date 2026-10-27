@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,14 +37,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.moemo.app.data.repo.SEED_PRESETS
 import com.moemo.app.data.repo.ThemeVariant
 import com.moemo.app.ui.theme.colorSchemeFor
 
@@ -163,12 +164,11 @@ fun OptionCard(
             MaterialTheme.colorScheme.surfaceContainerLow
         },
         border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = modifier
-            .semantics {
-                role = Role.RadioButton
-                stateDescription = if (selected) "已选择" else "未选择"
-            }
-            .clickable(role = Role.RadioButton, onClick = onClick),
+        modifier = modifier.selectable(
+            selected = selected,
+            role = Role.RadioButton,
+            onClick = onClick,
+        ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -202,6 +202,7 @@ fun OptionRow(
 ) {
     FlowRow(
         modifier = modifier
+            .selectableGroup()
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -225,6 +226,7 @@ fun OptionRow(
 @Composable
 fun ColourSwatch(
     seed: Long,
+    label: String,
     variant: ThemeVariant,
     selected: Boolean,
     onClick: () -> Unit,
@@ -251,9 +253,10 @@ fun ColourSwatch(
             .padding(if (selected) 3.dp else 0.dp)
             .clip(CircleShape)
             .background(scheme.surface)
-            .clickable(
+            .semantics { contentDescription = label }
+            .selectable(
+                selected = selected,
                 role = Role.RadioButton,
-                onClickLabel = "选择主题色",
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
@@ -305,14 +308,18 @@ fun ColourSwatchGrid(
 ) {
     FlowRow(
         modifier = modifier
+            .selectableGroup()
             .fillMaxWidth()
             .padding(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        seeds.forEach { seed ->
+        seeds.forEachIndexed { index, seed ->
+            val label = SEED_PRESETS.getOrNull(index)?.label
+                ?: "自定义主题色 ${index - SEED_PRESETS.size + 1}"
             ColourSwatch(
                 seed = seed,
+                label = label,
                 variant = variant,
                 selected = seed == selected,
                 onClick = { onSelect(seed) },

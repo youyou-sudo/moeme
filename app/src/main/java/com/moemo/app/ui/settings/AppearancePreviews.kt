@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.moemo.app.data.repo.BottomBarStyle
+import com.moemo.app.data.repo.ColorMode
 import com.moemo.app.data.repo.DarkSurface
 import com.moemo.app.data.repo.ThemeVariant
 import com.moemo.app.data.repo.ThemeSettings
@@ -138,13 +139,14 @@ private fun MiniTileGrid(scheme: ColorScheme, modifier: Modifier = Modifier) {
  * cannot know that. It is drawn as a screen split down the middle instead: half the light
  * palette, half the dark one. That is the honest picture of the mode — both at once — and it is
  * also the one thing a single-tone card could not say.
+ *
+ * LIGHT and DARK each draw their own palette. Keeping that distinction here is what stops the
+ * dark card from quietly showing a light app after the app itself has switched to dark mode.
  */
 @Composable
-fun ThemeModePreview(systemFollows: Boolean, modifier: Modifier = Modifier) {
-    if (!systemFollows) {
-        MiniScreen(scheme = previewScheme(dark = false), modifier = modifier)
-    } else {
-        Row(modifier) {
+fun ThemeModePreview(mode: ColorMode, modifier: Modifier = Modifier) {
+    when (mode.previewDarkness()) {
+        null -> Row(modifier) {
             Box(
                 Modifier
                     .weight(1f)
@@ -158,7 +160,30 @@ fun ThemeModePreview(systemFollows: Boolean, modifier: Modifier = Modifier) {
                     .padding(start = 1.dp),
             ) { MiniScreen(scheme = previewScheme(dark = true), modifier = Modifier.fillMaxSize()) }
         }
+
+        false -> MiniScreen(
+            scheme = previewScheme(dark = false),
+            modifier = modifier,
+        )
+
+        true -> MiniScreen(
+            scheme = previewScheme(dark = true),
+            modifier = modifier,
+        )
     }
+}
+
+/**
+ * The darkness a mode's preview must use, or null when it is the split system preview.
+ *
+ * Keeping LIGHT and DARK as separate outcomes matters because both used to resolve to the light
+ * preview. A mode label alone is not enough to infer the palette; the preview has to carry that
+ * decision explicitly.
+ */
+internal fun ColorMode.previewDarkness(): Boolean? = when (this) {
+    ColorMode.SYSTEM -> null
+    ColorMode.LIGHT -> false
+    ColorMode.DARK -> true
 }
 /**
  * 纯黑模式 — the dark screen as it would really be painted, standard or AMOLED.

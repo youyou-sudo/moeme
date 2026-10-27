@@ -54,7 +54,9 @@ data class OverlaySettings(
 ) {
     companion object {
         const val DEFAULT_BALL_SIZE_DP = 56
-        const val MIN_BALL_SIZE_DP = 40
+
+        /** The ball is the touch target itself, so it must never shrink below 48dp. */
+        const val MIN_BALL_SIZE_DP = 48
         const val MAX_BALL_SIZE_DP = 120
         const val DEFAULT_BALL_CORNER_DP = 0
         const val MIN_BALL_CORNER_DP = 0
@@ -212,6 +214,28 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setTextScale(factor: Float) =
         context.settingsDataStore.edit { it[Keys.TEXT_SCALE] = TextScale.snap(factor) }
+
+    /**
+     * Restores every appearance-related preference to its declared default in one atomic edit.
+     *
+     * Removing the keys is deliberate: the read path already owns the defaults, so a future change
+     * to a default cannot leave this reset action writing an older value. The grid lives in a
+     * separate settings stream but is part of the same 外观 page, so it is included here as well.
+     */
+    suspend fun resetAppearanceSettings() = context.settingsDataStore.edit { prefs ->
+        prefs.remove(Keys.SEED)
+        prefs.remove(Keys.VARIANT)
+        prefs.remove(Keys.COLOR_MODE)
+        prefs.remove(Keys.DYNAMIC_COLOR)
+        prefs.remove(Keys.DARK_SURFACE)
+        prefs.remove(Keys.BOTTOM_BAR_STYLE)
+        prefs.remove(Keys.TAB_TRANSITION)
+        prefs.remove(Keys.FONT)
+        prefs.remove(Keys.TEXT_SCALE_MODE)
+        prefs.remove(Keys.TEXT_SCALE)
+        prefs.remove(Keys.CUSTOM_SEEDS)
+        prefs.remove(Keys.GRID_COLUMNS)
+    }
 
     // endregion
 

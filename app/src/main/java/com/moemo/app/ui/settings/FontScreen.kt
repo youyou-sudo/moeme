@@ -1,12 +1,13 @@
 package com.moemo.app.ui.settings
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
@@ -20,9 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.moemo.app.AppContainer
 import com.moemo.app.data.repo.AppFont
@@ -49,13 +47,15 @@ fun FontScreen(
     val theme = LocalThemeController.current
 
     SettingsSubPage(title = "字体", onBack = onBack) {
-        AppFont.entries.forEachIndexed { index, font ->
-            if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            FontOptionRow(
-                font = font,
-                selected = theme.settings.font == font,
-                onClick = { theme.setFont(font) },
-            )
+        Column(Modifier.selectableGroup()) {
+            AppFont.entries.forEachIndexed { index, font ->
+                if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                FontOptionRow(
+                    font = font,
+                    selected = theme.settings.font == font,
+                    onClick = { theme.setFont(font) },
+                )
+            }
         }
     }
 }
@@ -86,11 +86,11 @@ private fun FontOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .semantics {
-                role = Role.RadioButton
-                stateDescription = if (selected) "已选择" else "未选择"
-            }
-            .clickable(role = Role.RadioButton, onClick = onClick),
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
