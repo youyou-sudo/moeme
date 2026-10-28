@@ -127,6 +127,36 @@ fun AnimatedContentTransitionScope<NavBackStackEntry>.movesForward(isPop: Boolea
  * reading it.
  */
 internal const val SHARED_AXIS_EXIT_DIVISOR = 3
+
+/** The shared-axis enter transition's duration. */
+internal const val SHARED_AXIS_ENTER_DURATION_MS = DURATION_MEDIUM2_MS
+
+/** The shared-axis exit transition's duration. */
+internal const val SHARED_AXIS_EXIT_DURATION_MS = DURATION_SHORT4_MS
+
+/**
+ * The whole shared-axis transition's duration.
+ *
+ * Compose runs the entering and leaving pages on one parent timeline whose duration is the longer
+ * of the two. The shell has to use that same timeline: it is what makes the tab layer, bar and rail
+ * reach the same point at the same time as the page above them.
+ */
+internal const val SHARED_AXIS_TOTAL_DURATION_MS = SHARED_AXIS_ENTER_DURATION_MS
+
+/**
+ * The visible progress of the leaving page at a point on the shared-axis timeline.
+ *
+ * The exit is shorter than the whole transition, so a parent progress of one is already past the
+ * exit's end. Mapping the parent progress through the exit's own duration and easing is what the
+ * host does internally. The shell must make the same conversion instead of treating the parent's
+ * raw progress as the page's visible progress.
+ */
+internal fun sharedAxisExitProgress(transitionProgress: Float): Float {
+    val exitProgress = transitionProgress.coerceIn(0f, 1f) *
+        SHARED_AXIS_TOTAL_DURATION_MS / SHARED_AXIS_EXIT_DURATION_MS
+    return EmphasizedAccelerateEasing.transform(exitProgress.coerceIn(0f, 1f))
+}
+
 fun AnimatedContentTransitionScope<NavBackStackEntry>.forwardEnter(): EnterTransition =
     enter(slidesFromRight = true)
 
@@ -205,18 +235,18 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.sharedAxisEnter(
     // reads as two slow moves rather than one there-and-back. 300ms keeps the asymmetry and loses the
     // drag.
     val spec = tween<IntOffset>(
-        durationMillis = DURATION_MEDIUM2_MS,
+        durationMillis = SHARED_AXIS_ENTER_DURATION_MS,
         easing = EmphasizedDecelerateEasing,
     )
     return slideIntoContainer(slide, spec) +
-        fadeIn(tween(DURATION_MEDIUM2_MS, easing = EmphasizedDecelerateEasing))
+        fadeIn(tween(SHARED_AXIS_ENTER_DURATION_MS, easing = EmphasizedDecelerateEasing))
 }
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.sharedAxisExit(
     slidesFromRight: Boolean,
 ): ExitTransition {
     val spec = tween<IntOffset>(
-        durationMillis = DURATION_SHORT4_MS,
+        durationMillis = SHARED_AXIS_EXIT_DURATION_MS,
         easing = EmphasizedAccelerateEasing,
     )
     // The leaving page gives up a third of its own width, in the direction the move travels.
@@ -229,7 +259,7 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.sharedAxisExit(
     // together or they read as two movements.
     val sign = if (slidesFromRight) -1 else 1
     return slideOutHorizontally(spec) { width -> sign * width / SHARED_AXIS_EXIT_DIVISOR } +
-        fadeOut(tween(DURATION_SHORT4_MS, easing = EmphasizedAccelerateEasing))
+        fadeOut(tween(SHARED_AXIS_EXIT_DURATION_MS, easing = EmphasizedAccelerateEasing))
 }
 
 /**
