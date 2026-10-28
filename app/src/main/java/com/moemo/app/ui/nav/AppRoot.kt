@@ -170,6 +170,12 @@ fun AppRoot(container: AppContainer) {
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val backStack by navController.currentBackStack.collectAsStateWithLifecycle()
+    // A back gesture may return to another detail rather than to the tabs. In that case the tab
+    // shell stays covered throughout; only the detail-to-tabs return may reveal it.
+    val gestureRevealsTabs = !(backStack.getOrNull(backStack.lastIndex - 1)
+        ?.destination
+        ?.coversTabs() ?: false)
 
     // A screen pushed above the tabs is the only one whose selection the bar reports; with nothing
     // pushed, the bar follows whichever tab is on screen. A hidden tab keeps its own entry, so
@@ -224,12 +230,17 @@ fun AppRoot(container: AppContainer) {
     // over a tab layer standing perfectly still: half of every forward transition had no reverse, and
     // a back gesture committed to a slide with nothing to slide back in.
     //
-    // The fraction is the host's own — the one it seeks its transition with — so the pair moves as
-    // one by construction rather than by coincidence. During a predictive back gesture that
-    // fraction is the gesture's own progress, so the layer moves with the finger instead of playing
-    // an animation of its own and jumping when the gesture is released.
+    // The shell reads the host's parent transition timeline and converts it through the same exit
+    // curve the leaving page uses, so the page and the shell have identical visible progress on
+    // every frame. During a predictive back gesture that timeline is the gesture's own progress;
+    // the conversion keeps the shell on the same frame as the page instead of playing a separate
+    // animation that merely happens to run at the same time.
     val backGesture = rememberBackGestureState()
-    val returnMotion = rememberReturnMotion(detailPushed = detailPushed, gesture = backGesture)
+    val returnMotion = rememberReturnMotion(
+        detailPushed = detailPushed,
+        gesture = backGesture,
+        gestureRevealsTabs = gestureRevealsTabs,
+    )
 
     // The tabs stay covered while a detail is on top of them. A back request changes the current
     // back-stack entry before the outgoing page has finished its exit animation, so looking only at

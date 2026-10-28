@@ -79,14 +79,53 @@ class PredictiveBackMotionTest {
     }
 
     /**
-     * The layer travels steadily: half way through the return it is half way back. A layer that
-     * jumped would not read as the reverse of the push that covered it.
+     * The layer follows the page's visible exit progress, not the host timeline's raw progress.
+     *
+     * Compose runs the exit on its own 200ms curve inside a 300ms transition. Treating half of
+     * the parent timeline as half of the visible exit would put the layer and the page in
+     * different places on the same frame.
      */
     @Test
-    fun `the layer is half way back half way through the return`() {
+    fun `the layer follows the host exit curve`() {
         val covered = tabLayerOffsetFraction(0f, NavigationEvent.EDGE_LEFT)
-        val half = tabLayerOffsetFraction(0.5f, NavigationEvent.EDGE_LEFT)
-        assertEquals(covered / 2f, half, 0.001f)
+        val halfExit = tabLayerOffsetFraction(
+            sharedAxisExitProgress(0.5f),
+            NavigationEvent.EDGE_LEFT,
+        )
+        assertTrue(halfExit > covered)
+        assertTrue(halfExit < 0f)
+    }
+
+    /**
+     * The shared-axis exit finishes before the whole transition does.
+     *
+     * The host's parent timeline is 300ms and its leaving page uses a 200ms exit, so the exit is
+     * already complete at two thirds of the parent timeline. The shell has to make the same
+     * conversion rather than treating the parent value as the page's visible value.
+     */
+    @Test
+    fun `the visible exit follows the host exit duration`() {
+        val exitComplete = SHARED_AXIS_EXIT_DURATION_MS.toFloat() / SHARED_AXIS_TOTAL_DURATION_MS
+        assertEquals(0f, sharedAxisExitProgress(0f), 0.001f)
+        assertEquals(1f, sharedAxisExitProgress(exitComplete), 0.001f)
+        assertEquals(1f, sharedAxisExitProgress(1f), 0.001f)
+    }
+
+    /**
+     * A push hides the shell with the page that leaves; a return reveals it with that same page.
+     * The two are opposite directions on one shared exit curve.
+     */
+    @Test
+    fun `push and return use opposite directions on the same exit curve`() {
+        assertEquals(1f, visibleShellProgress(0f, isReturn = false), 0.001f)
+        assertEquals(0f, visibleShellProgress(1f, isReturn = false), 0.001f)
+        assertEquals(0f, visibleShellProgress(0f, isReturn = true), 0.001f)
+        assertEquals(1f, visibleShellProgress(1f, isReturn = true), 0.001f)
+        assertEquals(
+            1f - visibleShellProgress(0.5f, isReturn = true),
+            visibleShellProgress(0.5f, isReturn = false),
+            0.001f,
+        )
     }
 
     /**
