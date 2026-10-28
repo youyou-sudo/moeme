@@ -179,14 +179,27 @@ class OverlayService : LifecycleService() {
 
     // region ball
 
-    private fun ballSizePx(): Int = (settings.ballSizeDp * resources.displayMetrics.density).roundToInt()
+    /** How big the ball is drawn, in pixels. It may be smaller than what the finger has to hit. */
+    private fun ballVisualSizePx(): Float =
+        (settings.ballSizeDp * resources.displayMetrics.density).roundToInt().toFloat()
+
+    /**
+     * The ball window's side in pixels. The window is what takes the touch, so it never shrinks
+     * below Material's 48dp target no matter how small the ball inside it is drawn.
+     */
+    private fun ballTouchTargetPx(): Int =
+        (ballTouchTargetDp(settings.ballSizeDp) * resources.displayMetrics.density).roundToInt()
+
+    /** The transparent ring between the drawn ball and its window, per side, in pixels. */
+    private fun ballInsetPx(windowWidth: Float): Float =
+        ballTouchInsetPx(ballVisualSizePx(), windowWidth)
 
     /**
      * The ball's current width in pixels, taken from the window's content — the thing the library
      * actually positions. The setting is only a fallback for the first moments before measurement.
      */
     private fun ballWidthPx(): Float =
-        ballControl?.contentView?.width?.toFloat()?.takeIf { it > 0f } ?: ballSizePx().toFloat()
+        ballControl?.contentView?.width?.toFloat()?.takeIf { it > 0f } ?: ballTouchTargetPx().toFloat()
 
     private fun edgeTolerancePx(): Float = BALL_EDGE_TOLERANCE_DP * resources.displayMetrics.density
 
@@ -197,7 +210,8 @@ class OverlayService : LifecycleService() {
     private fun showBall() {
         if (ballControl == null) {
             val metrics = resources.displayMetrics
-            val size = ballSizePx()
+            val size = ballTouchTargetPx()
+            val inset = ballInsetPx(size.toFloat())
             val margin = (16 * metrics.density).roundToInt()
             val edgeHalfHide = settings.edgeHalfHide
             ballControl = FloatingX.install(TAG_BALL) {
@@ -214,9 +228,11 @@ class OverlayService : LifecycleService() {
                 // A drag always finishes flush against the nearer side, so the idle timer has a
                 // stable edge to dock to instead of a ball parked somewhere in the middle.
                 adsorb(if (edgeHalfHide) FxAdsorb.horizontal() else FxAdsorb.none())
+                // Anchor the drawn ball 16dp inside the edge, not the window around it: the margin is
+                // what the eye sees, and the window's transparent ring eats into it from behind.
                 anchor(
                     FxGravity.TOP_START,
-                    dx = (metrics.widthPixels - size - margin).toFloat(),
+                    dx = initialBallWindowLeft(metrics.widthPixels, size, inset, margin),
                     dy = (metrics.heightPixels / 6f),
                 )
                 persist(FxSpStorage(applicationContext))
@@ -277,14 +293,20 @@ class OverlayService : LifecycleService() {
     }
 
     /**
-     * A ball that was docked when the service went away left an anchor half a ball outside the
+     * A ball that was docked when the service went away left an anchor half a window outside the
      * screen. It has to come back fully visible — and dock again on its own countdown — instead of
      * starting life half hidden.
+     *
+     * Fully visible is about the drawn ball: a restored flush ball leaves only its transparent ring
+     * past the edge, so anything further out is a dock that outlived the service.
      */
     private fun normalizeBallAnchor() {
         val ball = ballControl ?: return
         val current = ball.anchor
-        if (current.dx < 0f) ball.update { anchor(current.gravity, dx = 0f, dy = current.dy) }
+        val inset = ballInsetPx(ballTouchTargetPx().toFloat())
+        if (current.dx < -inset - BALL_EDGE_EPSILON_PX) {
+            ball.update { anchor(current.gravity, dx = -inset, dy = current.dy) }
+        }
         ballCollapsed = false
         container.overlayBall.collapsed = false
     }
@@ -319,7 +341,16 @@ class OverlayService : LifecycleService() {
         if (!ball.isShowing) return
         val area = screenArea() ?: return
         val width = ballWidthPx()
-        val edge = ballEdgeAt(ball.position.x, width, area.left, area.right, edgeTolerancePx()) ?: return
+        val inset = ballInsetPx(width)
+        // Which edge the ball is near is a question about the drawn ball; the window around it can
+        // reach further than the screen, exactly as a half-hidden ball is meant to.
+        val edge = ballEdgeAt(
+            ball.position.x + inset,
+            width - inset * 2f,
+            area.left,
+            area.right,
+            edgeTolerancePx(),
+        ) ?: return
         ballCollapsed = true
         container.overlayBall.collapsed = true
         ball.moveTo(
@@ -337,13 +368,18 @@ class OverlayService : LifecycleService() {
         ball ?: return
         val area = screenArea() ?: return
         val width = ballWidthPx()
+        val inset = ballInsetPx(width)
+        val ballWidth = width - inset * 2f
         val position = ball.position
-        val offLeft = position.x < area.left - BALL_EDGE_EPSILON_PX
-        val offRight = position.x + width > area.right + BALL_EDGE_EPSILON_PX
+        // Off screen means the drawn ball is off screen. A restored ball sits flush with its edge,
+        // so its window already reaches past the edge; that is the resting state, not an overshoot.
+        val ballLeft = position.x + inset
+        val offLeft = ballLeft < area.left - BALL_EDGE_EPSILON_PX
+        val offRight = ballLeft + ballWidth > area.right + BALL_EDGE_EPSILON_PX
         if (!offLeft && !offRight) return
         val edge = if (offLeft) BallEdge.LEFT else BallEdge.RIGHT
         ball.moveTo(
-            fullyVisibleBallLeft(edge, width, area.left, area.right),
+            fullyVisibleBallLeft(edge, ballWidth, area.left, area.right) - inset,
             position.y,
             animate = animate,
         )
@@ -598,12 +634,15 @@ class OverlayService : LifecycleService() {
         // A bubble is being read, not the window: do not tuck the ball away underneath it.
         cancelBallDock()
         val metrics = resources.displayMetrics
-        val size = ballSizePx()
+        val width = ballWidthPx()
+        val inset = ballInsetPx(width)
+        val size = width - inset * 2f
         val position = ball.position
         val state = container.recommendBubble
-        state.ballLeft = position.x
-        state.ballTop = position.y
-        state.ballSize = size.toFloat()
+        // The bubble points at the drawn ball, not at the transparent ring around it.
+        state.ballLeft = position.x + inset
+        state.ballTop = position.y + inset
+        state.ballSize = size
         state.screenWidth = metrics.widthPixels
         state.screenHeight = metrics.heightPixels
         state.query = CurrentInput.text.value

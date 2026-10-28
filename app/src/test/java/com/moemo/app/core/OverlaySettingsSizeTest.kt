@@ -5,23 +5,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * 悬浮球同时就是它的触摸目标，因此尺寸下限必须是 48dp。
+ * 悬浮球画多大和点多大的事分开了：视觉大小可以缩到 24dp，点击区域由悬浮球窗口保持 48dp
+ * （见 overlay 的 BALL_TOUCH_TARGET_DP），尺寸下限不再承担触控目标。
  *
- * 旧版本允许保存 40–47dp；读取路径必须把这些历史值钳回 48dp，否则升级后仍会留下一个
- * 无法可靠点按的悬浮球。写入路径复用同一个钳制函数，因此新值也不会再次越界。
+ * 旧版本把下限钉在 48dp，并把 40–47dp 的历史值钳回去；现在 24–47dp 本身就是合法设置，
+ * 读取与写入路径都不该再改它们。
  */
 class OverlaySettingsSizeTest {
 
+    /** 下限只决定画面多小：点击区域由窗口兜底，与这个值无关。 */
     @Test
-    fun `ball size never drops below the 48dp touch target`() {
-        assertEquals(48, OverlaySettings.MIN_BALL_SIZE_DP)
-        for (storedSize in 40..47) {
-            assertEquals(
-                "clampBallSize($storedSize)",
-                OverlaySettings.MIN_BALL_SIZE_DP,
-                OverlaySettings.clampBallSize(storedSize),
-            )
-        }
+    fun `the size floor only limits how small the ball is drawn`() {
+        assertEquals(24, OverlaySettings.MIN_BALL_SIZE_DP)
+        assertEquals(
+            "clampBallSize(23)",
+            OverlaySettings.MIN_BALL_SIZE_DP,
+            OverlaySettings.clampBallSize(23),
+        )
     }
 
     @Test

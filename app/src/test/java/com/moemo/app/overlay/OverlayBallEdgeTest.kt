@@ -20,6 +20,11 @@ class OverlayBallEdgeTest {
     private val screenRight = 1080f
     private val ballWidth = 160f
 
+    /** The smallest ball and the 48dp window it sits in, at 3x. */
+    private val smallBall = 72f
+    private val touchWindow = 144f
+    private val smallBallInset get() = ballTouchInsetPx(smallBall, touchWindow)
+
     /** A ball flush against either side is a docking candidate. */
     @Test
     fun `a ball resting flush against either side is docked`() {
@@ -67,9 +72,58 @@ class OverlayBallEdgeTest {
         assertEquals(BallEdge.RIGHT, nearestEdge(x = screenRight - ballWidth - 10f))
     }
 
-    private fun edge(left: Float) = ballEdgeAt(
+    /** The window keeps Material's 48dp touch target; at 48dp and above it is the ball's own size. */
+    @Test
+    fun `the window keeps a 48dp touch target and catches up with the ball at that size`() {
+        assertEquals(48, ballTouchTargetDp(24))
+        assertEquals(48, ballTouchTargetDp(47))
+        assertEquals(48, ballTouchTargetDp(48))
+        assertEquals(72, ballTouchTargetDp(72))
+    }
+
+    /** A smaller ball still hides exactly half of itself when docked: it is centred in the window. */
+    @Test
+    fun `a small ball in a larger window still docks exactly half of itself`() {
+        assertEquals(36f, smallBallInset, 0.01f)
+        for (edge in listOf(BallEdge.LEFT, BallEdge.RIGHT)) {
+            val ballLeft = halfHiddenBallLeft(edge, touchWindow, screenLeft, screenRight) + smallBallInset
+            val hidden = when (edge) {
+                BallEdge.LEFT -> screenLeft - ballLeft
+                BallEdge.RIGHT -> ballLeft + smallBall - screenRight
+            }
+            assertEquals(edge.name, smallBall / 2f, hidden, 0.01f)
+        }
+    }
+
+    /** Tapping restores the drawn ball, not the transparent window around it, flush with the edge. */
+    @Test
+    fun `a restored small ball is flush with its edge`() {
+        val left = fullyVisibleBallLeft(BallEdge.LEFT, smallBall, screenLeft, screenRight) - smallBallInset
+        assertEquals(screenLeft, left + smallBallInset, 0.01f)
+        val right = fullyVisibleBallLeft(BallEdge.RIGHT, smallBall, screenLeft, screenRight) - smallBallInset
+        assertEquals(screenRight, right + smallBallInset + smallBall, 0.01f)
+    }
+
+    /**
+     * A freshly placed small ball still reads as at the edge: the 16dp margin is measured on the
+     * drawn ball, so the idle countdown docks it instead of leaving it outside the 24dp tolerance.
+     */
+    @Test
+    fun `a freshly placed small ball still counts as docked`() {
+        val marginPx = 16 * 3 // 16dp at 3x
+        val windowLeft = initialBallWindowLeft(
+            screenWidthPx = screenRight.toInt(),
+            touchTargetPx = touchWindow.toInt(),
+            insetPx = smallBallInset,
+            marginPx = marginPx,
+        )
+        assertEquals(screenRight - marginPx, windowLeft + touchWindow - smallBallInset, 0.01f)
+        assertEquals(BallEdge.RIGHT, edge(windowLeft + smallBallInset, smallBall))
+    }
+
+    private fun edge(left: Float, width: Float = ballWidth) = ballEdgeAt(
         left = left,
-        width = ballWidth,
+        width = width,
         screenLeft = screenLeft,
         screenRight = screenRight,
         tolerance = BALL_EDGE_TOLERANCE_DP * 3f,

@@ -171,6 +171,10 @@ fun OverlayTheme(container: AppContainer, content: @Composable () -> Unit) {
 /**
  * The floating ball. Tap toggles the window and long press removes the overlay; both are
  * delivered through the control's listener, so this only draws.
+ *
+ * What is drawn and what is touched are two boxes: the window keeps Material's 48dp touch target
+ * while the ball inside it is drawn at the size the slider asks for, and at 48dp and above they are
+ * the same box.
  */
 @Composable
 fun OverlayBallContent(container: AppContainer) {
@@ -186,32 +190,37 @@ fun OverlayBallContent(container: AppContainer) {
         label = "ballAlpha",
     )
     Box(
-        modifier = Modifier
-            .size(settings.ballSizeDp.dp)
-            .graphicsLayer { alpha = ballAlpha }
-            .clip(shape),
+        modifier = Modifier.size(ballTouchTargetDp(settings.ballSizeDp).dp),
+        contentAlignment = Alignment.Center,
     ) {
-        val imagePath = settings.ballImagePath
-        if (imagePath != null && File(imagePath).exists()) {
-            val context = LocalContext.current
-            AsyncImage(
-                model = ImageRequest.Builder(context).data(File(imagePath)).build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "记",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+        Box(
+            modifier = Modifier
+                .size(settings.ballSizeDp.dp)
+                .graphicsLayer { alpha = ballAlpha }
+                .clip(shape),
+        ) {
+            val imagePath = settings.ballImagePath
+            if (imagePath != null && File(imagePath).exists()) {
+                val context = LocalContext.current
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(File(imagePath)).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "记",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
             }
         }
     }

@@ -57,8 +57,11 @@ data class OverlaySettings(
     companion object {
         const val DEFAULT_BALL_SIZE_DP = 56
 
-        /** The ball is the touch target itself, so it must never shrink below 48dp. */
-        const val MIN_BALL_SIZE_DP = 48
+        /**
+         * How small the ball may be drawn. The touch target is the ball's window, which stays at
+         * Material's 48dp minimum on its own (see the overlay's BALL_TOUCH_TARGET_DP).
+         */
+        const val MIN_BALL_SIZE_DP = 24
         const val MAX_BALL_SIZE_DP = 120
         const val DEFAULT_BALL_CORNER_DP = 0
         const val MIN_BALL_CORNER_DP = 0
