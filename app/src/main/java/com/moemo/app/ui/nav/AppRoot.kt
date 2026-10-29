@@ -1,5 +1,6 @@
 package com.moemo.app.ui.nav
 
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,12 +41,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.FloatState
-import androidx.compose.runtime.IntState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +91,7 @@ import com.moemo.app.ui.settings.AppearanceScreen
 import com.moemo.app.ui.settings.FontScreen
 import com.moemo.app.ui.settings.FloatingBallScreen
 import com.moemo.app.ui.settings.SettingsScreen
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -223,24 +225,37 @@ fun AppRoot(container: AppContainer) {
         }
     }
 
-    // The return, as the shell sees it: how far it has come, and which way it travels.
-    //
-    // This is what makes a back gesture the reverse of the push that opened it. The host animates the
-    // two destinations, and the tab layer is not one of them, so on the way back the detail slid out
-    // over a tab layer standing perfectly still: half of every forward transition had no reverse, and
-    // a back gesture committed to a slide with nothing to slide back in.
-    //
-    // The shell reads the host's parent transition timeline and converts it through the same exit
-    // curve the leaving page uses, so the page and the shell have identical visible progress on
-    // every frame. During a predictive back gesture that timeline is the gesture's own progress;
-    // the conversion keeps the shell on the same frame as the page instead of playing a separate
-    // animation that merely happens to run at the same time.
-    val backGesture = rememberBackGestureState()
-    val returnMotion = rememberReturnMotion(
+    // The detail layer's motion, owned by the shell rather than the host — see [DetailMotion] for
+    // why. The bar, the rail and the tab layer all read `reveal` from it, so the four move as one.
+    val detailMotion = rememberDetailMotion(
         detailPushed = detailPushed,
-        gesture = backGesture,
-        gestureRevealsTabs = gestureRevealsTabs,
+        popDetail = { navController.navigateUp() },
     )
+
+    // A push has to be announced before the navigation, so the layer is already a full width away
+    // when the new page is composed into it. A move between two pushed screens stays inside the
+    // host (both endpoints cover the tabs, the layer is at rest), so it does not start one.
+    // Both are remembered against the two objects they act on rather than recreated per
+    // composition: the host builds its graph from the lambdas it is handed, so a new instance here
+    // would rebuild the graph — and with it the back stack — on every recomposition.
+    val pushDetail: (Any) -> Unit = remember(navController, detailMotion) {
+        { route ->
+            // Read the controller rather than a captured flag: a second navigation can be requested
+            // before this composition catches up, and only the first one starts a push.
+            if (navController.currentDestination?.coversTabs() != true) detailMotion.beginPush()
+            navController.navigate(route)
+        }
+    }
+
+    // The back arrow. It takes the same route as the system gesture: a return that reveals the tabs
+    // is the shell's (the pop waits for the layer's exit), while a return to another pushed screen
+    // is the host's own pop.
+    val latestGestureRevealsTabs by rememberUpdatedState(gestureRevealsTabs)
+    val back: () -> Unit = remember(navController, detailMotion) {
+        {
+            if (latestGestureRevealsTabs) detailMotion.requestBack() else navController.navigateUp()
+        }
+    }
 
     // The tabs stay covered while a detail is on top of them. A back request changes the current
     // back-stack entry before the outgoing page has finished its exit animation, so looking only at
@@ -263,11 +278,11 @@ fun AppRoot(container: AppContainer) {
                     currentTab = currentTab,
                     onSelect = selectTab,
                     selectionActions = selectionActions,
-                    reveal = returnMotion.fraction,
+                    reveal = detailMotion.reveal,
                     // The selection bar belongs to the screen that is selecting rather than to the
                     // tabs, so it leaves with that screen: during a gesture it fades out as the
                     // screen goes.
-                    gestureProgress = backGesture?.takeIf { it.active }?.progress,
+                    gestureProgress = detailMotion.gesture,
                 )
             }
         },
@@ -312,7 +327,7 @@ fun AppRoot(container: AppContainer) {
                     style = bottomBarStyle,
                     currentTab = currentTab,
                     onSelect = selectTab,
-                    reveal = returnMotion.fraction,
+                    reveal = detailMotion.reveal,
                 )
             }
             CompositionLocalProvider(
@@ -334,107 +349,130 @@ fun AppRoot(container: AppContainer) {
                     // destination and those mid-transition, so a tab pushed *into* the graph would be
                     // disposed the moment a detail covered it and rebuilt on the way back, losing its
                     // scroll offset and replaying every entrance animation. The price is that the host
-                    // cannot animate it, so [TabCover] does: the same shared-axis travel the empty
+                    // cannot animate it, so the shell does: the same shared-axis travel the empty
                     // [TabsRoute] destination would have had, in both directions.
                     SwipeableTabs(
                         container = container,
                         pagerState = pagerState,
                         transition = tabTransition,
                         covered = tabsCovered,
-                        returnFraction = returnMotion.fraction,
-                        returnEdge = returnMotion.edge,
+                        reveal = detailMotion.reveal,
                         onOpenCategory = { categoryId, initiallyEmpty ->
-                            navController.navigate(CategoryDetailRoute(categoryId, initiallyEmpty))
+                            pushDetail(CategoryDetailRoute(categoryId, initiallyEmpty))
                         },
-                        onOpenAppearance = { navController.navigate(AppearanceRoute) },
-                        onOpenFloatingBall = { navController.navigate(FloatingBallRoute) },
-                        onOpenResources = { navController.navigate(ResourcesRoute) },
-                        onOpenAbout = { navController.navigate(AboutRoute) },
+                        onOpenAppearance = { pushDetail(AppearanceRoute) },
+                        onOpenFloatingBall = { pushDetail(FloatingBallRoute) },
+                        onOpenResources = { pushDetail(ResourcesRoute) },
+                        onOpenAbout = { pushDetail(AboutRoute) },
                         // The bar's space is this layer's business, because these three are the
                         // pages the bar belongs to: it is their bottom edge that moves as it leaves.
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(tabPadding),
                     )
-                    NavHost(
-                        navController = navController,
-                        startDestination = TabsRoute,
-                        modifier = Modifier
+                    // The detail layer: everything the host routes, drawn as one layer the shell
+                    // moves. The host itself no longer transitions the tab-to-detail moves — it
+                    // swaps its content and this Box is what animates, which is what lets a gesture
+                    // that interrupts a push carry on from where the page is instead of finishing
+                    // the push first.
+                    //
+                    // Read inside the layer block so a frame of the motion repaints the layer rather
+                    // than recomposing the whole page.
+                    Box(
+                        Modifier
                             .fillMaxSize()
-                            .padding(detailPadding),
-                        enterTransition = { if (movesForward(isPop = false)) forwardEnter() else backwardEnter() },
-                        exitTransition = { if (movesForward(isPop = false)) forwardExit() else backwardExit() },
-                        // The pop follows the edge the return came from, so a gesture released on the
-                        // right finishes the way it started rather than changing direction half way
-                        // through.
-                        popEnterTransition = {
-                            if (movesForward(isPop = true)) forwardEnter()
-                            else backwardEnter(returnMotion.edge.intValue)
-                        },
-                        popExitTransition = {
-                            if (movesForward(isPop = true)) forwardExit()
-                            else backwardExit(returnMotion.edge.intValue)
-                        },
-                        // Without these, Navigation Compose 2.10 uses its default predictive-back
-                        // scale (to 70%). A gesture back would therefore look unlike an arrow back
-                        // and leave the detail shrinking in the middle of the screen. Both gesture
-                        // paths now use the same shared-axis return as the explicit back action, and
-                        // the edge the gesture came from decides which way it travels.
-                        predictivePopEnterTransition = { swipeEdge -> backwardEnter(swipeEdge) },
-                        predictivePopExitTransition = { swipeEdge -> backwardExit(swipeEdge) },
+                            .graphicsLayer {
+                                translationX = detailMotion.offset.floatValue * size.width
+                                alpha = detailMotion.alpha.floatValue
+                            },
                     ) {
-                        composable<TabsRoute> {
-                            // Never drawn: the tabs are a sibling layer (see [SwipeableTabs] for why
-                            // they cannot be a destination here), and this exists only so the graph has
-                            // somewhere to be "at" for the details to be pushed over and popped to.
-                        }
-                        composable<CategoryDetailRoute> { entry ->
-                            val route = entry.toRoute<CategoryDetailRoute>()
-                            DetailLayer {
-                                CategoryDetailScreen(
-                                    container = container,
-                                    categoryId = route.categoryId,
-                                    initiallyEmpty = route.initiallyEmpty,
-                                    onBack = { navController.navigateUp() },
-                                    chromeSlot = ChromeSlot.Detail,
-                                )
+                        NavHost(
+                            navController = navController,
+                            startDestination = TabsRoute,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(detailPadding),
+                            // The host only animates moves *between* two pushed screens; a move that
+                            // crosses the tab layer is the shell's, and the builders return no
+                            // transition for it so the swap is instant under the layer's motion.
+                            enterTransition = { if (movesForward(isPop = false)) forwardEnter() else backwardEnter() },
+                            exitTransition = { if (movesForward(isPop = false)) forwardExit() else backwardExit() },
+                            popEnterTransition = { if (movesForward(isPop = true)) forwardEnter() else backwardEnter() },
+                            popExitTransition = { if (movesForward(isPop = true)) forwardExit() else backwardExit() },
+                            // Without these, Navigation Compose 2.10 uses its default predictive-back
+                            // scale (to 70%), which would leave the page shrinking in the middle of
+                            // the screen for the one gesture the host still handles: a return to
+                            // another pushed screen.
+                            predictivePopEnterTransition = { backwardEnter() },
+                            predictivePopExitTransition = { backwardExit() },
+                        ) {
+                            composable<TabsRoute> {
+                                // Never drawn: the tabs are a sibling layer (see [SwipeableTabs] for why
+                                // they cannot be a destination here), and this exists only so the graph has
+                                // somewhere to be "at" for the details to be pushed over and popped to.
+                            }
+                            composable<CategoryDetailRoute> { entry ->
+                                val route = entry.toRoute<CategoryDetailRoute>()
+                                DetailLayer {
+                                    CategoryDetailScreen(
+                                        container = container,
+                                        categoryId = route.categoryId,
+                                        initiallyEmpty = route.initiallyEmpty,
+                                        onBack = back,
+                                        chromeSlot = ChromeSlot.Detail,
+                                    )
+                                }
+                            }
+                            composable<AppearanceRoute> {
+                                DetailLayer {
+                                    AppearanceScreen(
+                                        container = container,
+                                        onOpenFont = { pushDetail(FontRoute) },
+                                        onBack = back,
+                                    )
+                                }
+                            }
+                            composable<FontRoute> {
+                                DetailLayer {
+                                    FontScreen(
+                                        container = container,
+                                        onBack = back,
+                                    )
+                                }
+                            }
+                            composable<FloatingBallRoute> {
+                                DetailLayer {
+                                    FloatingBallScreen(
+                                        container = container,
+                                        onBack = back,
+                                    )
+                                }
+                            }
+                            composable<ResourcesRoute> {
+                                DetailLayer {
+                                    ResourcesScreen(
+                                        container = container,
+                                        onBack = back,
+                                    )
+                                }
+                            }
+                            composable<AboutRoute> {
+                                DetailLayer { AboutScreen(onBack = back) }
                             }
                         }
-                        composable<AppearanceRoute> {
-                            DetailLayer {
-                                AppearanceScreen(
-                                    container = container,
-                                    onOpenFont = { navController.navigate(FontRoute) },
-                                    onBack = { navController.navigateUp() },
-                                )
+                        // The system's back gesture, taken before the host sees it so that the pop
+                        // can wait for the layer's exit. Enabled only for a return that reveals the
+                        // tabs: a return to another pushed screen stays the host's, and letting this
+                        // handler take it would animate the wrong layer.
+                        PredictiveBackHandler(enabled = detailPushed && gestureRevealsTabs) { events ->
+                            detailMotion.gestureStarted()
+                            try {
+                                events.collect { event -> detailMotion.gestureProgressed(event.progress) }
+                            } catch (cancellation: CancellationException) {
+                                detailMotion.gestureCancelled()
+                                throw cancellation
                             }
-                        }
-                        composable<FontRoute> {
-                            DetailLayer {
-                                FontScreen(
-                                    container = container,
-                                    onBack = { navController.navigateUp() },
-                                )
-                            }
-                        }
-                        composable<FloatingBallRoute> {
-                            DetailLayer {
-                                FloatingBallScreen(
-                                    container = container,
-                                    onBack = { navController.navigateUp() },
-                                )
-                            }
-                        }
-                        composable<ResourcesRoute> {
-                            DetailLayer {
-                                ResourcesScreen(
-                                    container = container,
-                                    onBack = { navController.navigateUp() },
-                                )
-                            }
-                        }
-                        composable<AboutRoute> {
-                            DetailLayer { AboutScreen(onBack = { navController.navigateUp() }) }
+                            detailMotion.gestureCommitted()
                         }
                     }
                 }
@@ -552,10 +590,8 @@ private fun SwipeableTabs(
     transition: TabTransition,
     // True while a pushed detail is sitting on top of this layer.
     covered: Boolean,
-    // How far the return has come: 0 while a detail covers the tabs, 1 when they are back.
-    returnFraction: FloatState,
-    // Which edge the return travels from.
-    returnEdge: IntState,
+    // How much of the tab shell is visible: 0 while a detail covers it, 1 when it is back.
+    reveal: FloatState,
     onOpenCategory: (categoryId: String, initiallyEmpty: Boolean) -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenFloatingBall: () -> Unit,
@@ -570,16 +606,13 @@ private fun SwipeableTabs(
         modifier = modifier
             // The shared-axis travel, driven from outside because this layer is not one of the two
             // destinations the host animates. It moves the same fraction of its own width that the
-            // host's leaving page gives up, so the pair reads as one motion: the tabs are pushed aside
+            // detail layer gives up, so the pair reads as one motion: the tabs are pushed aside
             // as the detail arrives, and slide back in exactly as far as the detail slides away.
             //
             // Read inside the layer block so a frame of the return repaints the layer rather than
             // recomposing three grids.
             .graphicsLayer {
-                translationX = tabLayerOffsetFraction(
-                    returnFraction.floatValue,
-                    returnEdge.intValue,
-                ) * size.width
+                translationX = tabLayerOffsetFraction(reveal.floatValue) * size.width
             }
             .then(
                 // A covered tab layer is out of the accessibility tree. The crossfade needed this
@@ -721,7 +754,7 @@ private fun AppBottomBarSlot(
     onSelect: (TopLevelDestination) -> Unit,
     selectionActions: SelectionActions?,
     reveal: FloatState,
-    gestureProgress: Float?,
+    gestureProgress: FloatState,
 ) {
     // The actions of the selection that is showing, kept so the bar can finish leaving. The
     // selection is over the moment the actions go, and an exit with nothing left to animate would
@@ -771,7 +804,7 @@ private fun AppBottomBarSlot(
                     onLoad = actions.onLoad,
                     onMore = actions.onMore,
                     modifier = Modifier.graphicsLayer {
-                        alpha = gestureProgress?.let { 1f - it } ?: 1f
+                        alpha = 1f - gestureProgress.floatValue
                     },
                 )
             }

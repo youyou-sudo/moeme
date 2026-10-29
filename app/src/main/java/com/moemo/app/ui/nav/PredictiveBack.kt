@@ -1,6 +1,5 @@
 package com.moemo.app.ui.nav
 
-import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -8,303 +7,371 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.FloatState
-import androidx.compose.runtime.IntState
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.navigationevent.NavigationEvent
-import androidx.navigationevent.NavigationEventDispatcherOwner
-import androidx.navigationevent.NavigationEventTransitionState
+import com.moemo.app.ui.theme.EmphasizedDecelerateEasing
 import com.moemo.app.ui.theme.LocalReduceMotion
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * The system back gesture, as the shell sees it.
+ * The detail layer's motion, owned by the shell.
  *
- * The gesture itself belongs to the window: the platform hands it to the activity, the activity's
- * dispatcher hands it to whichever handler is enabled, and Navigation Compose hands it to the
- * host, which seeks its own transition with the gesture's progress. Everything the host does not
- * own — the tab layer beside it, the bottom bar, the rail — has to be told separately, or it
- * stands still while the page above it follows the finger.
+ * A pushed screen used to be animated by the NavHost: `AnimatedContent` ran the shared-axis
+ * transition, and the shell mirrored it from the host's parent timeline. That held until the
+ * transition was *interrupted* — a back gesture started while the push was still playing. Compose
+ * finishes the transition it interrupted before it runs the next one, so the page slid back into
+ * place (travelling the way the push was travelling) and only then left; and the shell could not
+ * follow it there, because it had no access to the interrupted values. On a right-edge swipe that
+ * first motion is with the finger, which reads as "the direction follows the gesture".
+ *
+ * So the shell owns the detail layer now, and the return is built to read as the push's counterpart:
+ *
+ * - **the same distance** — the page leaves over the full width the push brought it in over, not
+ *   M3's shorter third;
+ * - **the same duration** — a settled return takes the push's whole duration, not a shorter exit
+ *   inside it;
+ * - **the same shape** — the page moves out fast and settles, exactly as it came in fast and
+ *   settled. The curve lives in the animation, not in the geometry, so a gesture can still track the
+ *   finger linearly: dragging is the value the release then decelerates from.
+ *
+ * The direction is the arrow button's and only that: the detail leaves to the right, the shell comes
+ * back from the left, and a gesture does not change it — it only drives the progress.
+ *
+ * @param scope the composition's scope, for the animations this class runs.
+ * @param popDetail the navigation to perform once the detail has finished leaving.
  */
 @Stable
-class BackGestureState internal constructor() {
+class DetailMotion internal constructor(
+    private val scope: CoroutineScope,
+    private val popDetail: () -> Unit,
+) {
 
-    /** How far the gesture has come: 0f when it starts, 1f when the system commits it. */
-    var progress by mutableFloatStateOf(0f)
-        internal set
+    private val offsetState = mutableFloatStateOf(0f)
+    private val alphaState = mutableFloatStateOf(1f)
+    private val revealState = mutableFloatStateOf(0f)
+    private val gestureState = mutableFloatStateOf(0f)
 
-    /** Which edge the gesture came from. */
-    var edge by mutableIntStateOf(NavigationEvent.EDGE_NONE)
-        internal set
-
-    /** Whether a gesture is in flight right now. */
-    var active by mutableStateOf(false)
-        internal set
-}
-
-/**
- * Watches the window for a back gesture in flight.
- *
- * Navigation Compose keeps the gesture's progress to itself: it seeks its own transition with it
- * and hands nothing to the layers it does not own. The shell reads the progress from the same
- * place the host reads it — the dispatcher that owns the window's back events, whose
- * `transitionState` carries the latest event of whichever handler is currently in progress.
- *
- * Returns null when the window has no such dispatcher, which is the case for a preview or a test
- * host without one; the shell then falls back to the ordinary push and pop motion.
- */
-@Composable
-internal fun rememberBackGestureState(): BackGestureState? {
-    val dispatcher = (LocalOnBackPressedDispatcherOwner.current as? NavigationEventDispatcherOwner)
-        ?.navigationEventDispatcher
-    val state = remember { BackGestureState() }
-    LaunchedEffect(dispatcher) {
-        dispatcher?.transitionState?.collect { transition ->
-            val inProgress = transition as? NavigationEventTransitionState.InProgress
-            if (inProgress != null &&
-                inProgress.direction == NavigationEventTransitionState.TRANSITIONING_BACK
-            ) {
-                state.progress = inProgress.latestEvent.progress
-                state.edge = inProgress.latestEvent.swipeEdge
-                state.active = true
-            } else {
-                state.active = false
-            }
-        }
-    }
-    return state
-}
-
-/**
- * The shell's return motion: how far the return has come, and which way it travels.
- *
- * Three things move when the app comes back from a pushed screen: the detail page (the host's own
- * transition), the tab layer underneath it (which the host cannot animate, because the layer is a
- * sibling of the host rather than a destination in it) and the bottom bar and the rail. They have
- * to travel as one, and during a predictive back gesture they have to travel with the finger.
- *
- * The host's half of that is Navigation Compose's: it seeks its own transition with the gesture's
- * progress, so the detail page already follows the finger. This class is the other half — the
- * layers the host does not own, driven from the same parent timeline and converted through the
- * same exit curve, so the two halves have identical visible progress and do not drift apart when
- * the gesture ends.
- */
-@Stable
-class ReturnMotion internal constructor(
     /**
-     * How much of the tab shell is visible: 0f while a detail covers it, 1f when it is back.
+     * How far the detail layer sits to the right, as a fraction of its own width.
      *
-     * This is the leaving page's *visible* progress, not the host timeline's raw progress. The
-     * host runs the exit on its own shorter duration and easing; converting through the same curve
-     * is what keeps the page, tab layer, bar and rail on one frame.
+     * A push starts a full width away and ends in place; a return gives that whole width back.
      */
-    val fraction: FloatState,
-    /** Which edge the return travels from: [NavigationEvent.EDGE_NONE] until a gesture says. */
-    val edge: IntState,
-)
+    val offset: FloatState get() = offsetState
+
+    /** The detail layer's opacity: it fades in on a push and out on a return. */
+    val alpha: FloatState get() = alphaState
+
+    /**
+     * How much of the tab shell is visible: 0f while the detail covers it, 1f when it is back.
+     *
+     * The bar, the rail and the tab layer all read this one value, which is what keeps them on the
+     * same frame as the page — and, during a gesture, on the same frame as the finger.
+     */
+    val reveal: FloatState get() = revealState
+
+    /** How far the back gesture in flight has come: 0f idle, 1f when the system commits it. */
+    val gesture: FloatState get() = gestureState
+
+    private enum class Phase {
+        /** No detail is over the tabs. */
+        Revealed,
+
+        /** The detail is at rest, covering the tabs. */
+        Covered,
+
+        /** A push is playing: the detail is coming in, the shell is leaving. */
+        Pushing,
+
+        /** A return is playing: the detail is leaving, the shell is coming back. */
+        Returning,
+
+        /** A back gesture owns the layer right now. */
+        Gesture,
+    }
+
+    private var phase = Phase.Revealed
+
+    /** The push's timeline: 0f before a push, 1f once the detail has arrived. */
+    private var timeline = 0f
+
+    /** Where the layer was when the return began; the return blends out of it. */
+    private var origin = DetailVisuals(offset = 0f, alpha = 1f, reveal = 0f)
+
+    /** How far the return has come: 0f at [origin], 1f once the page has left. */
+    private var exit = 0f
+
+    /** The timeline when the gesture started, which a cancelled gesture winds back to. */
+    private var gestureTimeline = 1f
+
+    /** Whether the gesture interrupted a push, which a cancel has to finish. */
+    private var gestureInterruptedPush = false
+
+    private var job: Job? = null
+
+    /** Whether the system's animation setting asks for no motion; a snap instead of a tween. */
+    internal var reduceMotion = false
+
+    /** Parks the layer at its resting position for the state the app starts in. */
+    internal fun reset(detailPushed: Boolean) {
+        job?.cancel()
+        timeline = if (detailPushed) 1f else 0f
+        phase = if (detailPushed) Phase.Covered else Phase.Revealed
+        gestureState.floatValue = 0f
+        applyPush()
+    }
+
+    /**
+     * Starts a push. Called *before* the navigation, so the layer is already a full width away when
+     * the new page is composed into it — otherwise the first frame would show the detail in place
+     * and the animation would begin by jumping.
+     */
+    fun beginPush() {
+        job?.cancel()
+        phase = Phase.Pushing
+        timeline = 0f
+        applyPush()
+        job = scope.launch {
+            runPush(0f)
+            phase = Phase.Covered
+        }
+    }
+
+    /**
+     * Starts a return: the page leaves over the width the push gave it, and the pop happens when it
+     * has finished rather than before it.
+     *
+     * The pop is deferred because the layer is the only thing drawing the page now: popping first
+     * would take the content away while the layer was still moving it, which is a cut rather than
+     * an animation.
+     */
+    fun requestBack() {
+        if (phase == Phase.Returning || phase == Phase.Revealed) return
+        job?.cancel()
+        startReturn()
+        job = scope.launch { runReturn(0f) }
+    }
+
+    /**
+     * The system's back gesture started.
+     *
+     * Whatever is on screen — a settled page, or a push that has not finished — becomes the point
+     * the return blends out of. That is the whole point of owning the layer: a gesture that
+     * interrupts a push continues from where the page actually is, in the app's one direction,
+     * instead of finishing the push first.
+     */
+    fun gestureStarted() {
+        if (phase == Phase.Returning || phase == Phase.Revealed) return
+        job?.cancel()
+        // Read the phase before the return takes the layer over.
+        gestureInterruptedPush = phase == Phase.Pushing
+        gestureTimeline = timeline
+        startReturn()
+        phase = Phase.Gesture
+        gestureState.floatValue = 0f
+    }
+
+    /** The gesture moved. The page tracks the finger; the curve is saved for the release. */
+    fun gestureProgressed(progress: Float) {
+        if (phase != Phase.Gesture) return
+        val travelled = progress.coerceIn(0f, 1f)
+        gestureState.floatValue = travelled
+        exit = travelled
+        applyReturn()
+    }
+
+    /** The system committed the gesture: finish the exit, then pop. */
+    fun gestureCommitted() {
+        if (phase != Phase.Gesture) return
+        phase = Phase.Returning
+        job = scope.launch { runReturn(exit) }
+    }
+
+    /**
+     * The system cancelled the gesture: wind the page back to where it started, and finish whatever
+     * it interrupted. A push that was still playing picks up from the timeline it had reached.
+     */
+    fun gestureCancelled() {
+        if (phase != Phase.Gesture) return
+        phase = Phase.Returning
+        job = scope.launch {
+            animateExit(exit, 0f, durationFor(exit * widthLeft()), FastOutSlowInEasing)
+            gestureState.floatValue = 0f
+            if (gestureInterruptedPush) runPush(gestureTimeline)
+            phase = Phase.Covered
+        }
+    }
+
+    /** Captures where the layer is; the return blends out of it. */
+    private fun startReturn() {
+        origin = DetailVisuals(offsetState.floatValue, alphaState.floatValue, revealState.floatValue)
+        exit = 0f
+    }
+
+    /** The share of the width the page still has to travel before it has left. */
+    private fun widthLeft(): Float = 1f - origin.offset
+
+    private fun applyPush() = apply(detailVisuals(timeline))
+
+    private fun applyReturn() = apply(blendReturn(origin, exit))
+
+    private fun apply(visuals: DetailVisuals) {
+        offsetState.floatValue = visuals.offset
+        alphaState.floatValue = visuals.alpha
+        revealState.floatValue = visuals.reveal
+    }
+
+    /** Runs the push's timeline from [from] to its end, on the push's own duration. */
+    private suspend fun runPush(from: Float) {
+        animate(
+            initialValue = from,
+            targetValue = 1f,
+            animationSpec = tween<Float>(
+                durationMillis = duration(settleDurationMillis(1f - from)),
+                easing = LinearEasing,
+            ),
+        ) { value, _ ->
+            timeline = value
+            applyPush()
+        }
+        timeline = 1f
+        applyPush()
+    }
+
+    private suspend fun animateExit(from: Float, to: Float, durationMillis: Int, easing: Easing) {
+        animate(
+            initialValue = from,
+            targetValue = to,
+            animationSpec = tween<Float>(durationMillis = duration(durationMillis), easing = easing),
+        ) { value, _ ->
+            exit = value
+            applyReturn()
+        }
+    }
+
+    /** Runs the rest of a return from [from] and pops once the page has left. */
+    private suspend fun runReturn(from: Float) {
+        animateExit(from, 1f, durationFor((1f - from) * widthLeft()), returnEasing)
+        finishReturn()
+    }
+
+    private fun finishReturn() {
+        popDetail()
+        phase = Phase.Revealed
+        timeline = 0f
+        applyPush()
+        gestureState.floatValue = 0f
+    }
+
+    /** How long the rest of a return takes: the push's duration over the share of it left to travel. */
+    private fun durationFor(remaining: Float): Int =
+        duration(settleDurationMillis(remaining.coerceIn(0f, 1f)))
+
+    private fun duration(millis: Int): Int = if (reduceMotion) 0 else millis
+}
 
 /**
- * Remembers the shell's return motion and keeps it in step with the host's transition.
+ * Where the detail layer is during a push, on the push's timeline: 0f = gone, 1f = covering.
  *
- * @param detailPushed whether a screen is currently pushed over the tabs.
- * @param gesture the gesture in flight, if any.
+ * The page arrives over the full width on the enter curve, fast in and then settling; the shell
+ * leaves on its own shorter exit curve.
+ */
+internal fun detailVisuals(timeline: Float): DetailVisuals {
+    val t = timeline.coerceIn(0f, 1f)
+    val enter = sharedAxisEnterProgress(t)
+    return DetailVisuals(
+        offset = 1f - enter,
+        alpha = enter,
+        reveal = shellReveal(t),
+    )
+}
+
+/**
+ * Places the layer along a return that started from [from] and has come [exit] of the way.
+ *
+ * The target is a full width out, so the return gives back everything the push took. Blending is
+ * what makes an interruption continuous: a settled return starts from rest and a return that
+ * interrupts a push starts wherever that push had reached, and both land in the same place.
+ */
+internal fun blendReturn(from: DetailVisuals, exit: Float): DetailVisuals {
+    val e = exit.coerceIn(0f, 1f)
+    return DetailVisuals(
+        offset = from.offset + e * (1f - from.offset),
+        alpha = from.alpha * (1f - e),
+        reveal = from.reveal + e * (1f - from.reveal),
+    )
+}
+
+/**
+ * The return's curve: the enter's, not its mirror — fast out, then settling.
+ *
+ * It is applied to the return's progress, never to the drag: the finger drives the page linearly,
+ * and this is what the release finishes with.
+ */
+internal val returnEasing: Easing = EmphasizedDecelerateEasing
+
+/** Where the detail layer sits at one moment: how far out, how opaque, and how much shell shows. */
+internal data class DetailVisuals(val offset: Float, val alpha: Float, val reveal: Float)
+
+/**
+ * Remembers the shell's detail motion.
+ *
+ * @param detailPushed whether a screen is pushed over the tabs; only the starting state depends on
+ * it, because everything after that is driven by [DetailMotion] itself.
+ * @param popDetail the navigation to run once the detail has finished leaving.
  */
 @Composable
-internal fun rememberReturnMotion(
+internal fun rememberDetailMotion(
     detailPushed: Boolean,
-    gesture: BackGestureState?,
-    gestureRevealsTabs: Boolean,
-): ReturnMotion {
-    val fraction = remember { mutableFloatStateOf(if (detailPushed) 0f else 1f) }
-    // The host's parent transition progress. The shell converts this through the exit transition's
-    // own duration and easing before using it, exactly as the host does for the leaving page.
-    val transitionProgress = remember { mutableFloatStateOf(if (detailPushed) 0f else 1f) }
-    val edge = remember { mutableIntStateOf(NavigationEvent.EDGE_NONE) }
-    // Whether the last thing that happened was a gesture, which decides how the motion finishes:
-    // a gesture is wound back to where it started, an ordinary pop plays out.
-    var afterGesture by remember { mutableStateOf(false) }
-    var gestureWasActive by remember { mutableStateOf(false) }
-    // A gesture between two details leaves another detail above the tabs. The shell must stay
-    // covered in that case; only a return whose target is the tab layer may move it.
-    var gestureTargetRevealsTabs by remember { mutableStateOf(true) }
-    val latestGestureRevealsTabs by rememberUpdatedState(gestureRevealsTabs)
-    var initialized by remember { mutableStateOf(false) }
+    popDetail: () -> Unit,
+): DetailMotion {
+    val scope = rememberCoroutineScope()
+    val latestPop by rememberUpdatedState(popDetail)
     val reduceMotion = LocalReduceMotion.current
-
-    // The gesture owns the host timeline while it is in flight. The shell then converts that
-    // timeline into the leaving page's visible progress; using the raw gesture value directly
-    // would make the shell arrive before or after the page above it.
-    LaunchedEffect(gesture) {
-        if (gesture == null) return@LaunchedEffect
-        snapshotFlow { gesture.progress to gesture.active }.collect { (progress, active) ->
-            if (active) {
-                if (!gestureWasActive) {
-                    gestureTargetRevealsTabs = latestGestureRevealsTabs
-                    gestureWasActive = true
-                }
-                edge.intValue = gesture.edge
-                transitionProgress.floatValue = progress
-                if (gestureTargetRevealsTabs) {
-                    fraction.floatValue = sharedAxisExitProgress(progress)
-                }
-            } else {
-                gestureWasActive = false
-            }
-        }
+    val motion = remember(scope) {
+        DetailMotion(scope) { latestPop() }.also { it.reset(detailPushed) }
     }
-
-    LaunchedEffect(detailPushed, gesture?.active) {
-        if (!initialized) {
-            // The first composition is a resting state, not a transition to play.
-            initialized = true
-            return@LaunchedEffect
-        }
-        if (gesture?.active == true) {
-            // The gesture is driving the value; this effect only has to remember that the next
-            // change is the end of a gesture rather than an ordinary push or pop.
-            afterGesture = true
-            return@LaunchedEffect
-        }
-        if (afterGesture) {
-            afterGesture = false
-            if (!gestureTargetRevealsTabs) {
-                // The gesture returned to another detail, so the tab shell remains covered whether
-                // the gesture was committed or cancelled.
-                transitionProgress.floatValue = 0f
-                fraction.floatValue = 0f
-                return@LaunchedEffect
-            }
-            val progress = transitionProgress.floatValue
-            if (detailPushed) {
-                // Cancelled. The host winds its transition back to where it started over the same
-                // fraction of the same duration, and the shell winds back with it.
-                animateTransitionProgress(
-                    transitionProgress = transitionProgress,
-                    fraction = fraction,
-                    target = 0f,
-                    durationMillis = settleDurationMillis(progress),
-                    easing = FastOutSlowInEasing,
-                    reduceMotion = reduceMotion,
-                    isReturn = true,
-                )
-            } else {
-                // Committed. The host plays out the rest of its transition linearly, and the shell
-                // finishes on the same line.
-                animateTransitionProgress(
-                    transitionProgress = transitionProgress,
-                    fraction = fraction,
-                    target = 1f,
-                    durationMillis = settleDurationMillis(1f - progress),
-                    easing = LinearEasing,
-                    reduceMotion = reduceMotion,
-                    isReturn = true,
-                )
-            }
-            return@LaunchedEffect
-        }
-        // An ordinary push or pop runs on the host's parent timeline. The shell uses the same
-        // linear timeline and converts it through the exit curve, so the outgoing page and the
-        // shell have identical visible progress.
-        val isReturn = !detailPushed
-        edge.intValue = NavigationEvent.EDGE_NONE
-        transitionProgress.floatValue = 0f
-        fraction.floatValue = visibleShellProgress(0f, isReturn)
-        animateTransitionProgress(
-            transitionProgress = transitionProgress,
-            fraction = fraction,
-            target = 1f,
-            durationMillis = SHARED_AXIS_TOTAL_DURATION_MS,
-            easing = LinearEasing,
-            reduceMotion = reduceMotion,
-            isReturn = isReturn,
-        )
-    }
-
-    return remember(fraction, edge) { ReturnMotion(fraction, edge) }
+    // The setting can change while the app is running; the next animation has to honour it.
+    SideEffect { motion.reduceMotion = reduceMotion }
+    return motion
 }
 
 /**
- * The shell's visible progress on the host's parent transition timeline.
+ * How much of the tab shell is visible at a point on the push's timeline.
  *
- * A return reveals the shell as the page above it leaves. A push hides the shell with that same
- * leaving page. Both therefore use one exit curve; only the direction is opposite.
+ * The shell leaves while the page arrives and comes back while the page leaves, so it reads the
+ * exit curve on the same timeline as the page — which is what keeps the bar, the rail and the tab
+ * layer on the page's frame, in both directions.
  */
-internal fun visibleShellProgress(transitionProgress: Float, isReturn: Boolean): Float {
-    val exitProgress = sharedAxisExitProgress(transitionProgress)
-    return if (isReturn) exitProgress else 1f - exitProgress
-}
+internal fun shellReveal(transitionProgress: Float): Float =
+    1f - sharedAxisExitProgress(transitionProgress)
 
 /**
  * How long the rest of a return takes to finish.
  *
- * The host plays out the fraction it has left over the fraction of the transition's whole
- * duration — a gesture released at a tenth of the way through has a tenth of the transition left,
- * and it plays that tenth over a tenth of the time. The layer has to be given the same number, or
- * it would still be travelling when the page above it has stopped.
+ * The return travels the push's whole width in the push's whole duration, so the share of the
+ * width still to travel is the share of that duration it gets. A gesture released a tenth of the
+ * way out finishes in a tenth of the time.
  */
 internal fun settleDurationMillis(remainingFraction: Float): Int =
     (remainingFraction.coerceIn(0f, 1f) * SHARED_AXIS_TOTAL_DURATION_MS).roundToInt()
 
 /**
- * Whether a return that started at [edge] travels to the right.
- *
- * A gesture from the right edge drags the page leftwards, so the page leaves to the left and the
- * layer underneath sits displaced to the right while it is covered. A gesture from the left edge —
- * and the arrow button, which has no edge at all — is the other way round.
- */
-internal fun returnTravelsRight(edge: Int): Boolean = edge != NavigationEvent.EDGE_RIGHT
-
-/**
- * Whether the screen underneath comes back from the right.
- *
- * A return that travels left leaves the screen underneath to arrive from the right, and the two
- * have to agree: the page that is leaving and the page that is arriving travel together, so one
- * arriving from the left while the other leaves to the left would read as two pages crossing
- * rather than as one movement.
- */
-internal fun returnComesFromRight(edge: Int): Boolean = edge == NavigationEvent.EDGE_RIGHT
-
-/**
  * How far the tab layer is displaced, as a fraction of its own width.
  *
  * The layer is pushed aside when a screen goes over it and comes back when the screen leaves, and
- * it travels the same third of the screen the host's shared-axis transition gives up, so the two
- * read as one movement.
+ * it travels the same third of the screen the detail layer gives up, so the two read as one
+ * movement. The direction is fixed: the page leaves to the right, so the layer sits to the left
+ * while it is covered and slides back from the left, whatever the return was asked for.
  */
-internal fun tabLayerOffsetFraction(returnFraction: Float, edge: Int): Float {
-    val direction = if (returnTravelsRight(edge)) -1f else 1f
-    return direction * (1f - returnFraction.coerceIn(0f, 1f)) / SHARED_AXIS_EXIT_DIVISOR
-}
-
-private suspend fun animateTransitionProgress(
-    transitionProgress: MutableFloatState,
-    fraction: MutableFloatState,
-    target: Float,
-    durationMillis: Int,
-    easing: Easing,
-    reduceMotion: Boolean,
-    isReturn: Boolean,
-) {
-    animate(
-        initialValue = transitionProgress.floatValue,
-        targetValue = target,
-        animationSpec = tween(
-            durationMillis = if (reduceMotion) 0 else durationMillis,
-            easing = easing,
-        ),
-    ) { value, _ ->
-        transitionProgress.floatValue = value
-        fraction.floatValue = visibleShellProgress(value, isReturn)
-    }
-}
+internal fun tabLayerOffsetFraction(reveal: Float): Float =
+    -(1f - reveal.coerceIn(0f, 1f)) / SHARED_AXIS_EXIT_DIVISOR
 
 // I have nothing but my burger and I want nothing more

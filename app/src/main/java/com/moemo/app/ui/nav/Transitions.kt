@@ -15,7 +15,6 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigationevent.NavigationEvent
 import com.moemo.app.ui.theme.DURATION_MEDIUM2_MS
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
 import com.moemo.app.ui.theme.EmphasizedAccelerateEasing
@@ -135,21 +134,19 @@ internal const val SHARED_AXIS_ENTER_DURATION_MS = DURATION_MEDIUM2_MS
 internal const val SHARED_AXIS_EXIT_DURATION_MS = DURATION_SHORT4_MS
 
 /**
- * The whole shared-axis transition's duration.
+ * The whole transition's duration: the longer of the two halves, which is the entering page's.
  *
- * Compose runs the entering and leaving pages on one parent timeline whose duration is the longer
- * of the two. The shell has to use that same timeline: it is what makes the tab layer, bar and rail
- * reach the same point at the same time as the page above them.
+ * The shell runs its motion on a timeline of this length, which is what makes the tab layer, the bar
+ * and the rail reach the same point at the same time as the page above them.
  */
 internal const val SHARED_AXIS_TOTAL_DURATION_MS = SHARED_AXIS_ENTER_DURATION_MS
 
 /**
- * The visible progress of the leaving page at a point on the shared-axis timeline.
+ * The visible progress of the leaving page at a point on the transition's timeline.
  *
- * The exit is shorter than the whole transition, so a parent progress of one is already past the
- * exit's end. Mapping the parent progress through the exit's own duration and easing is what the
- * host does internally. The shell must make the same conversion instead of treating the parent's
- * raw progress as the page's visible progress.
+ * The exit is shorter than the whole transition, so a timeline of one is already past the exit's
+ * end: this converts through the exit's own duration and easing rather than treating the raw value
+ * as the page's visible progress. The shell places the tab layer, the bar and the rail with it.
  */
 internal fun sharedAxisExitProgress(transitionProgress: Float): Float {
     val exitProgress = transitionProgress.coerceIn(0f, 1f) *
@@ -157,35 +154,44 @@ internal fun sharedAxisExitProgress(transitionProgress: Float): Float {
     return EmphasizedAccelerateEasing.transform(exitProgress.coerceIn(0f, 1f))
 }
 
-fun AnimatedContentTransitionScope<NavBackStackEntry>.forwardEnter(): EnterTransition =
-    enter(slidesFromRight = true)
-
-fun AnimatedContentTransitionScope<NavBackStackEntry>.forwardExit(): ExitTransition =
-    exit(slidesFromRight = true)
-
-fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardEnter(): EnterTransition =
-    backwardEnter(NavigationEvent.EDGE_NONE)
-
-fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardExit(): ExitTransition =
-    backwardExit(NavigationEvent.EDGE_NONE)
+/**
+ * The visible progress of the entering page at a point on the transition's timeline.
+ *
+ * The enter runs the whole timeline, so this is its easing applied directly. The shell places the
+ * detail layer with it during a push.
+ */
+internal fun sharedAxisEnterProgress(transitionProgress: Float): Float =
+    EmphasizedDecelerateEasing.transform(transitionProgress.coerceIn(0f, 1f))
 
 /**
- * The backward transition, in the direction the return travels.
+ * True when the move crosses the line between the tab layer and a screen pushed above it.
  *
- * A predictive back gesture says which edge it came from, and the return has to travel the way
- * that edge implies: a gesture from the right edge drags the page leftwards, so the page leaves
- * to the left and the screen underneath comes back from the right. The arrow button has no edge,
- * and travels the way a return always travels.
- *
- * The host asks for this twice — once with the edge the gesture came from, and again when the
- * gesture is released and the transition plays out — and the two have to agree, or the page
- * changes direction halfway through the return.
+ * Those are the moves the shell animates itself: the host swaps its content with no transition of
+ * its own, and [com.moemo.app.ui.nav.DetailMotion] moves the layer the page is drawn on. Moves
+ * *between* two pushed screens stay inside the host — both endpoints cover the tabs, the layer is at
+ * rest, and the shared-axis transition is what carries them. Every builder below asks this, so the
+ * host's side of the rule lives here rather than at each of the six call sites.
  */
-fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardEnter(edge: Int): EnterTransition =
-    enter(slidesFromRight = returnComesFromRight(edge))
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.bridgesTabs(): Boolean =
+    initialState.destination.coversTabs() != targetState.destination.coversTabs()
 
-fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardExit(edge: Int): ExitTransition =
-    exit(slidesFromRight = returnComesFromRight(edge))
+fun AnimatedContentTransitionScope<NavBackStackEntry>.forwardEnter(): EnterTransition =
+    if (bridgesTabs()) EnterTransition.None else enter(slidesFromRight = true)
+
+fun AnimatedContentTransitionScope<NavBackStackEntry>.forwardExit(): ExitTransition =
+    if (bridgesTabs()) ExitTransition.None else exit(slidesFromRight = true)
+
+/**
+ * The backward transition, which travels the app's one way whichever edge the gesture came from.
+ *
+ * The detail gives up its first third to the right and the screen underneath comes back from the
+ * left; a swipe edge used to mirror that, which made one return look like two different moves.
+ */
+fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardEnter(): EnterTransition =
+    if (bridgesTabs()) EnterTransition.None else enter(slidesFromRight = false)
+
+fun AnimatedContentTransitionScope<NavBackStackEntry>.backwardExit(): ExitTransition =
+    if (bridgesTabs()) ExitTransition.None else exit(slidesFromRight = false)
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.enter(
     slidesFromRight: Boolean,
