@@ -772,7 +772,7 @@ private fun AppBottomBarSlot(
         // bar stands in for it.
         Box(
             Modifier
-                .revealHeight(reveal.floatValue)
+                .revealHeight(reveal)
                 .graphicsLayer {
                     alpha = reveal.floatValue * if (selectionActions != null) 0f else 1f
                 },
@@ -832,7 +832,7 @@ private fun AppNavigationRailSlot(
 ) {
     Box(
         Modifier
-            .revealWidth(reveal.floatValue)
+            .revealWidth(reveal)
             .graphicsLayer { alpha = reveal.floatValue },
     ) {
         AppNavigationRail(
@@ -850,14 +850,18 @@ private fun AppNavigationRailSlot(
  * that is on screen and a bar that is not are two different layouts. Revealing the bar by its
  * height as well as its opacity is what lets it arrive *with* the page it belongs to instead of
  * after it — and, during a predictive back gesture, with the finger.
+ *
+ * The fraction is a [FloatState] read inside the layout block, not a Float read in composition:
+ * the value changes every frame of the motion, and reading it here invalidates layout instead of
+ * recomposing this slot — and with it the bar — on each of those frames.
  */
-private fun Modifier.revealHeight(fraction: Float): Modifier = this
+private fun Modifier.revealHeight(fraction: FloatState): Modifier = this
     .clipToBounds()
     .layout { measurable, constraints ->
         val placeable = measurable.measure(
             constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity),
         )
-        val height = (placeable.height * fraction.coerceIn(0f, 1f)).roundToInt()
+        val height = (placeable.height * fraction.floatValue.coerceIn(0f, 1f)).roundToInt()
         layout(placeable.width, height) {
             // The child keeps its own height and hangs off the bottom of the revealed strip, so the
             // bar is uncovered from the bottom up rather than squashed.
@@ -870,12 +874,15 @@ private fun Modifier.revealHeight(fraction: Float): Modifier = this
  *
  * The rail's width is part of the row's layout, so it has to be revealed rather than shown and
  * hidden: the destination beside it changes width as the rail goes.
+ *
+ * As with [revealHeight], the value is read in the layout block so a moving rail does not
+ * recompose its slot on every frame.
  */
-private fun Modifier.revealWidth(fraction: Float): Modifier = this
+private fun Modifier.revealWidth(fraction: FloatState): Modifier = this
     .clipToBounds()
     .layout { measurable, constraints ->
         val placeable = measurable.measure(constraints)
-        val width = (placeable.width * fraction.coerceIn(0f, 1f)).roundToInt()
+        val width = (placeable.width * fraction.floatValue.coerceIn(0f, 1f)).roundToInt()
         layout(width, placeable.height) {
             placeable.place(0, 0)
         }

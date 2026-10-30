@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.moemo.app.data.db.StickerEntity
 import com.moemo.app.media.ImageStore
+import com.moemo.app.ui.components.DETAIL_DECODE_MAX
 import com.moemo.app.ui.components.StickerImage
 import java.util.Locale
 
@@ -121,6 +122,9 @@ private fun Preview(sticker: StickerEntity, imageStore: ImageStore) {
                 animate = true,
                 contentDescription = sticker.title,
                 contentScale = ContentScale.Fit,
+                // The poster is 256px; this is the one screen that draws a single sticker large.
+                decodeMax = DETAIL_DECODE_MAX,
+                preferOriginal = true,
                 modifier = Modifier.fillMaxWidth().aspectRatio(1f),
             )
         }

@@ -9,7 +9,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.MotionDurationScale
 
 // ---------------------------------------------------------------------------------------------
 // Motion tokens.
@@ -119,6 +121,29 @@ internal fun <T> expressiveEffectsSpring(): FiniteAnimationSpec<T> =
 val LocalReduceMotion = staticCompositionLocalOf { false }
 
 /**
+ * The platform's own "remove animations" setting, read live.
+ *
+ * Compose installs a [MotionDurationScale] in the recomposer's context and keeps its scale in step
+ * with the system setting. That scale is snapshot state, so reading it here re-runs this composable
+ * when the user flips the setting — which a one-off `remember`ed sample cannot do. The previous
+ * implementation sampled [android.animation.ValueAnimator.areAnimatorsEnabled] once per composition
+ * root and therefore ignored every change until the app was recreated.
+ */
+@Composable
+internal fun rememberPlatformReduceMotion(): Boolean {
+    val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor
+        ?: if (
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            !android.animation.ValueAnimator.areAnimatorsEnabled()
+        ) {
+            0f
+        } else {
+            1f
+        }
+    return scale == 0f
+}
+
+/**
  * The same spec, collapsed to an instant jump when the platform has animations turned off.
  *
  * Used by every custom component that animates, so honouring the setting is one call at the point of
@@ -177,7 +202,12 @@ fun <T> motionTween(
     delayMillis: Int = 0,
     easing: Easing = EmphasizedDecelerateEasing,
 ): TweenSpec<T> = if (LocalReduceMotion.current) {
-    tween(durationMillis = 0)
+    // A hard cut is not what "reduced motion" asks for: M3's rule is that transitions become a
+    // short, subtle fade. 100ms reads as a crossfade and moves nothing across the screen.
+    tween(durationMillis = REDUCED_MOTION_FADE_MS)
 } else {
     tween(durationMillis = durationMillis, delayMillis = delayMillis, easing = easing)
 }
+
+/** The length of the crossfade that replaces a movement when animation is switched off. */
+private const val REDUCED_MOTION_FADE_MS = 100

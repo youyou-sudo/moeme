@@ -1,8 +1,6 @@
 package com.moemo.app.ui.theme
 
 import android.app.Activity
-import android.animation.ValueAnimator
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -117,12 +115,9 @@ fun MoemoTheme(container: AppContainer, content: @Composable () -> Unit) {
         }
     }
 
-    // The platform's own "remove animations" setting, which may be flipped while the app runs
-    // (Developer options, a reduced-motion shortcut). `areAnimatorsEnabled` needs API 26, so older
-    // devices are treated as animating.
-    val reduceMotion = remember(view) {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()
-    }
+    // The platform's own "remove animations" setting, read through Compose's live duration scale
+    // so flipping it while the app runs is honoured (see [rememberPlatformReduceMotion]).
+    val reduceMotion = rememberPlatformReduceMotion()
 
     // 文本缩放: a multiplier on the platform's own font scale rather than a replacement for it.
     // The user who needs bigger text has almost always already raised the system size — this is the

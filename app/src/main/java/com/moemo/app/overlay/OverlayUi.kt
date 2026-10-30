@@ -1,7 +1,5 @@
 package com.moemo.app.overlay
 
-import android.animation.ValueAnimator
-import android.os.Build
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -38,8 +36,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -102,6 +102,8 @@ import com.moemo.app.ui.theme.EmphasizedAccelerateEasing
 import com.moemo.app.ui.theme.LocalReduceMotion
 import com.moemo.app.ui.theme.colorSchemeFor
 import com.moemo.app.ui.theme.expressiveSpatialSpring
+import com.moemo.app.ui.theme.rememberPlatformReduceMotion
+import com.moemo.app.ui.theme.whenMotionEnabled
 import com.petterp.floatingx.core.FxControl
 import com.petterp.floatingx.core.layout.FxGravity
 import com.petterp.floatingx.core.layout.FxHorizontal
@@ -147,6 +149,7 @@ private class ResizeTracker {
 }
 
 /** The app theme, resolved the same way for overlay content as for the main activity. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun OverlayTheme(container: AppContainer, content: @Composable () -> Unit) {
     val theme by container.settings.theme.collectAsStateWithLifecycle(initialValue = ThemeSettings())
@@ -156,15 +159,17 @@ fun OverlayTheme(container: AppContainer, content: @Composable () -> Unit) {
         colorSchemeFor(context, theme, dark)
     }
     // The theme is entered from a service, not from an Activity, so the app's LocalReduceMotion —
-    // which MoemoTheme provides — never reaches this composition. Read the platform's "remove
-    // animations" flag here instead, or the window's own motion (the strip's selection is the one
-    // thing that animates through the theme) would ignore an accessibility setting the app honours.
-    // Not remembered: this composition outlives hide/show, so a remembered read would keep the
-    // flag the window was first shown with and ignore the setting being flipped while it was hidden.
-    val reduceMotion =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()
+    // which MoemoTheme provides — never reaches this composition. The platform read below is live,
+    // so the window's own motion honours the setting even when it is flipped while the window is
+    // hidden. Without an explicit motion scheme this theme would fall back to standard(), and the
+    // same CategoryStrip would move at a different tempo here than on the home screen.
+    val reduceMotion = rememberPlatformReduceMotion()
     CompositionLocalProvider(LocalReduceMotion provides reduceMotion) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(
+            colorScheme = scheme,
+            motionScheme = MotionScheme.expressive(),
+            content = content,
+        )
     }
 }
 
@@ -397,12 +402,15 @@ fun OverlayWindowContent(
     val open by windowState.open
     val appear = remember { Animatable(0f) }
     var hasOpened by remember { mutableStateOf(false) }
+    // Captured here because the effect body is not a composable scope and so cannot read the
+    // reduced-motion flag itself.
+    val appearSpec = expressiveSpatialSpring<Float>().whenMotionEnabled()
     LaunchedEffect(open) {
         if (open) {
             hasOpened = true
             // Geometry takes the M3 expressive spatial spring and lands with a little bounce,
             // rather than a hand-authored curve.
-            appear.animateTo(1f, expressiveSpatialSpring())
+            appear.animateTo(1f, appearSpec)
         } else if (hasOpened) {
             appear.animateTo(
                 targetValue = 0f,

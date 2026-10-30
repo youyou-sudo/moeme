@@ -40,6 +40,7 @@ import com.moemo.app.AppContainer
 import com.moemo.app.data.db.StickerEntity
 import com.moemo.app.ui.components.StickerTile
 import com.moemo.app.ui.theme.expressiveSpatialSpring
+import com.moemo.app.ui.theme.whenMotionEnabled
 import kotlin.math.roundToInt
 
 private val CARD_WIDTH = 288.dp
@@ -71,12 +72,14 @@ fun RecommendBubbleContent(
         container.stickers.observeRecommendations(state.query, MAX_RECOMMEND)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    // The bubble pops in from the edge that touches the ball.
+    // The bubble pops in from the edge that touches the ball. The spec is built in composition so
+    // the accessibility "remove animations" flag is read there, where it is observable.
     val appear = remember { Animatable(0f) }
+    val appearSpec = expressiveSpatialSpring<Float>().whenMotionEnabled()
     LaunchedEffect(state.query) {
         appear.snapTo(0f)
         // A scale, so it takes the M3 expressive spatial spring.
-        appear.animateTo(1f, expressiveSpatialSpring())
+        appear.animateTo(1f, appearSpec)
     }
 
     // Height is unknown until the card has been measured; once known the card re-centres on the ball.

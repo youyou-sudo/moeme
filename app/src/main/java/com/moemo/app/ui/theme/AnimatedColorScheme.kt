@@ -1,8 +1,6 @@
 package com.moemo.app.ui.theme
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,23 +29,32 @@ import androidx.compose.ui.graphics.lerp
 @Composable
 fun rememberAnimatedColorScheme(target: ColorScheme): ColorScheme {
     val progress = remember { Animatable(1f) }
-    // The scheme the app is easing away from. Re-read on every change so an interrupted transition
-    // resumes from the colours that are on screen rather than snapping back to a whole scheme.
-    var from by remember { mutableStateOf(target) }
-    val reduceMotion = LocalReduceMotion.current
+    // The two ends of the crossing: `start` is where the next crossing begins, `stop` is the
+    // scheme being eased towards.
+    //
+    // Keeping the *previous* stop separately is what makes the animation run at all: writing the
+    // incoming target into the start at the moment the change lands makes both ends the same
+    // scheme, and the spec then interpolates a colour with itself. Re-reading the start from the
+    // current fraction instead lets an interrupted crossing resume from what is on screen.
+    var start by remember { mutableStateOf(target) }
+    var stop by remember { mutableStateOf(target) }
 
-    // Keyed on the target alone, never on the spec: this effect's scope re-executes on every frame
-    // of the crossing (that is what makes the frame), and a spec key would restart the animation on
-    // each of those frames — a spring that is re-launched every 16ms never gets anywhere.
+    // Effects, not spatial: colour never overshoots. Captured before the effect because
+    // `effects()` is composable and the effect body is not.
+    val crossing = effects<Float>(MotionSpeed.Slow)
+
+    // Keyed on the target alone, never on the spec: the effect body runs once per change, and a
+    // spec key would restart the animation whenever the spec object changed identity.
     LaunchedEffect(target) {
-        if (target === from) return@LaunchedEffect
-        from = lerpColorScheme(from, target, progress.value)
+        if (target == stop) return@LaunchedEffect
+        start = lerpColorScheme(start, stop, progress.value)
+        stop = target
         progress.snapTo(0f)
-        progress.animateTo(1f, if (reduceMotion) snap() else tween(durationMillis = 300, easing = EmphasizedDecelerateEasing))
+        progress.animateTo(1f, crossing)
     }
 
     val fraction = progress.value
-    return if (fraction >= 1f) target else lerpColorScheme(from, target, fraction)
+    return if (fraction >= 1f) stop else lerpColorScheme(start, stop, fraction)
 }
 
 /**

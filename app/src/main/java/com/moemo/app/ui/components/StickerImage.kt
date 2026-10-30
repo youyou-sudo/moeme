@@ -34,6 +34,13 @@ import java.io.File
 internal const val STICKER_DECODE_MAX = Thumbnailer.THUMB_MAX
 
 /**
+ * What a surface that draws one sticker large decodes at: the detail sheet, which can be most of a
+ * screen wide. The poster is 256px, so upscaling it there is exactly the softness the long-press
+ * preview already avoids by asking for the original.
+ */
+internal const val DETAIL_DECODE_MAX = 1024
+
+/**
  * The poster file to show for a sticker: the generated thumbnail when it is on disk, otherwise the
  * original as a fallback. The existence check lives here, once per caller, rather than in the
  * composition body where it would stat the filesystem on every recomposition.
@@ -44,8 +51,18 @@ internal fun stillFileKey(root: File, thumbnailKey: String?, storageKey: String?
 }
 
 /** [stillFileKey] for a whole sticker row. */
-internal fun stickerStillKey(imageStore: ImageStore, sticker: StickerEntity): String? =
-    stillFileKey(imageStore.root, sticker.thumbnailKey, sticker.storageKey)
+internal fun stickerStillKey(
+    imageStore: ImageStore,
+    sticker: StickerEntity,
+    preferOriginal: Boolean = false,
+): String? {
+    // The detail sheet wants the original: it draws the sticker large, and the poster is 256px.
+    // WebM is not a still a decoder can read, so an animation keeps its playable file below.
+    if (preferOriginal && sticker.storageKey != null && MimeTypes.isImage(sticker.mimeType)) {
+        return sticker.storageKey
+    }
+    return stillFileKey(imageStore.root, sticker.thumbnailKey, sticker.storageKey)
+}
 
 /**
  * The file a tile plays when [animate] is on: the animated copy recorded on the row, else a copy just
@@ -75,12 +92,19 @@ internal fun stickerAnimatedKey(
  * here, including an explicit memory-cache key, so the prefetch warms exactly the entry the tile
  * then reads instead of decoding the image a second time.
  */
-internal fun stickerStillRequest(context: Context, imageStore: ImageStore, key: String): ImageRequest =
+internal fun stickerStillRequest(
+    context: Context,
+    imageStore: ImageStore,
+    key: String,
+    decodeMax: Int = STICKER_DECODE_MAX,
+): ImageRequest =
     ImageRequest.Builder(context)
         .data(File(imageStore.root, key))
-        .size(STICKER_DECODE_MAX)
+        .size(decodeMax)
         .precision(Precision.INEXACT)
-        .memoryCacheKey("moemo:still:$key")
+        // The size is part of the key: one file is decoded at 256 for a tile and at screen
+        // resolution for the detail sheet, and neither entry may answer the other.
+        .memoryCacheKey("moemo:still:$decodeMax:$key")
         .build()
 
 /** How big a category avatar is decoded, at 4x the 40dp icon so it survives any screen density. */
@@ -142,6 +166,9 @@ fun StickerImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    decodeMax: Int = STICKER_DECODE_MAX,
+    // The detail sheet draws one sticker large, so it wants the original rather than the poster.
+    preferOriginal: Boolean = false,
 ) {
     val context = LocalContext.current
 
@@ -153,8 +180,11 @@ fun StickerImage(
         sticker.storageKey,
         imageStore,
         context,
+        decodeMax,
+        preferOriginal,
     ) {
-        stickerStillKey(imageStore, sticker)?.let { stickerStillRequest(context, imageStore, it) }
+        stickerStillKey(imageStore, sticker, preferOriginal)
+            ?.let { stickerStillRequest(context, imageStore, it, decodeMax) }
     }
     val stillPainter = if (stillRequest != null) {
         rememberAsyncImagePainter(stillRequest)
@@ -173,7 +203,20 @@ fun StickerImage(
         }
     }
 
-    val animatedKey = stickerAnimatedKey(sticker, animate, builtKey)
+    // A large surface prefers the original even for an animation: a GIF or animated WebP can be
+    // played by the image loader directly, and its copy exists to keep grid tiles small. WebM has
+    // no image decoder, so it still goes through the copy.
+    val animatedKey = if (
+        animate &&
+        preferOriginal &&
+        sticker.isAnimated &&
+        sticker.storageKey != null &&
+        MimeTypes.isImage(sticker.mimeType)
+    ) {
+        sticker.storageKey
+    } else {
+        stickerAnimatedKey(sticker, animate, builtKey)
+    }
 
     if (animatedKey == null) {
         if (stillPainter != null) {
@@ -193,9 +236,10 @@ fun StickerImage(
     val animatedRequest = remember(animatedKey, imageStore, context) {
         ImageRequest.Builder(context)
             .data(File(imageStore.root, animatedKey))
-            .size(STICKER_DECODE_MAX)
+            .size(decodeMax)
             .precision(Precision.INEXACT)
-            .memoryCacheKey("moemo:anim:$animatedKey")
+            // Size in the key for the same reason as the poster above.
+            .memoryCacheKey("moemo:anim:$decodeMax:$animatedKey")
             .build()
     }
 
