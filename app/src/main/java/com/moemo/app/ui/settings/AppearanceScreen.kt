@@ -35,7 +35,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,8 +47,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moemo.app.AppContainer
@@ -270,6 +274,11 @@ fun AppearanceScreen(
         // open 外观 to change, and dropping a working setting because a mock-up had no room for it
         // would be an odd way to honour the mock-up.
         ThemeSection(icon = Icons.Outlined.GridView, title = "布局") {
+            // The drag is answered locally; the write happens once, when the finger lifts. Writing
+            // per step would put a DataStore round-trip between the finger and the layout on every
+            // step — the same rule PinchColumns follows for the same setting.
+            var pendingColumns by remember { mutableFloatStateOf(grid.columns.toFloat()) }
+            LaunchedEffect(grid.columns) { pendingColumns = grid.columns.toFloat() }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -277,7 +286,7 @@ fun AppearanceScreen(
                 Text("每行图片数量", style = MaterialTheme.typography.bodyLarge)
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "${grid.columns} 张",
+                    text = "${pendingColumns.roundToInt()} 张",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -285,15 +294,21 @@ fun AppearanceScreen(
             // 1..9 每一档都可选，所以滑杆的范围就是列数本身；steps 是两端之间的档位数，
             // 9 个可选值对应 7 个中间档，落在整数上。
             Slider(
-                value = grid.columns.toFloat(),
-                onValueChange = { value ->
-                    val columns = value.roundToInt()
+                value = pendingColumns,
+                onValueChange = { pendingColumns = it },
+                onValueChangeFinished = {
+                    val columns = pendingColumns.roundToInt()
                         .coerceIn(GridSettings.MIN_COLUMNS, GridSettings.MAX_COLUMNS)
                     scope.launch { container.settings.setGridColumns(columns) }
                 },
                 valueRange = GridSettings.MIN_COLUMNS.toFloat()..GridSettings.MAX_COLUMNS.toFloat(),
                 steps = (GridSettings.MAX_COLUMNS - GridSettings.MIN_COLUMNS - 1).coerceAtLeast(0),
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .semantics {
+                        contentDescription = "每行图片数量"
+                        stateDescription = "${pendingColumns.roundToInt()} 张"
+                    },
             )
         }
 
@@ -412,6 +427,11 @@ private fun FontNavRow(current: String, onClick: () -> Unit, modifier: Modifier 
  */
 @Composable
 private fun TextScaleCard(factor: Float, onChange: (Float) -> Unit, modifier: Modifier = Modifier) {
+    // The sample follows the finger; the rest of the app follows on release. Changing
+    // LocalDensity.fontScale per frame re-measures the whole tree, and the slider is the one control
+    // where that would be felt rather than seen.
+    var local by remember { mutableFloatStateOf(factor) }
+    LaunchedEffect(factor) { local = factor }
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -422,21 +442,26 @@ private fun TextScaleCard(factor: Float, onChange: (Float) -> Unit, modifier: Mo
                 Text(
                     text = "Aa",
                     style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = MaterialTheme.typography.headlineMedium.fontSize * factor,
+                        fontSize = MaterialTheme.typography.headlineMedium.fontSize * local,
                     ),
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "${TextScale.percent(factor)}%",
+                    text = "${TextScale.percent(local)}%",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
             Slider(
-                value = factor,
-                onValueChange = onChange,
+                value = local,
+                onValueChange = { local = it },
+                onValueChangeFinished = { onChange(TextScale.snap(local)) },
                 valueRange = TextScale.MIN_FACTOR..TextScale.MAX_FACTOR,
                 steps = TextScale.STEPS,
+                modifier = Modifier.semantics {
+                    contentDescription = "文本缩放"
+                    stateDescription = "${TextScale.percent(local)}%"
+                },
             )
         }
     }

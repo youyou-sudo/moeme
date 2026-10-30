@@ -172,12 +172,14 @@ fun AppRoot(container: AppContainer) {
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
-    val backStack by navController.currentBackStack.collectAsStateWithLifecycle()
     // A back gesture may return to another detail rather than to the tabs. In that case the tab
     // shell stays covered throughout; only the detail-to-tabs return may reveal it.
-    val gestureRevealsTabs = !(backStack.getOrNull(backStack.lastIndex - 1)
-        ?.destination
-        ?.coversTabs() ?: false)
+    //
+    // Read through `previousBackStackEntry` rather than the restricted `currentBackStack` list: it
+    // is the same entry — the one under the current destination — and it is re-read on the
+    // recomposition that `currentBackStackEntryAsState` schedules when a pop is requested.
+    val gestureRevealsTabs =
+        navController.previousBackStackEntry?.destination?.coversTabs() != true
 
     // A screen pushed above the tabs is the only one whose selection the bar reports; with nothing
     // pushed, the bar follows whichever tab is on screen. A hidden tab keeps its own entry, so
@@ -976,3 +978,6 @@ private fun AppNavigationRail(
         }
     }
 }
+
+// I have nothing but my burger and I want nothing more
+

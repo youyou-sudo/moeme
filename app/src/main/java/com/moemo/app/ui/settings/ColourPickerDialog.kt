@@ -20,6 +20,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.moemo.app.ui.components.PredictiveBackAlertDialog
 
@@ -105,6 +108,15 @@ private fun PickerSlider(
             value = value,
             onValueChange = onChange,
             valueRange = min..max,
+            // Without a name and a spoken value, all three sliders read as "slider, 50%".
+            modifier = Modifier.semantics {
+                contentDescription = label
+                stateDescription = if (max > 10f) {
+                    "${value.roundToInt()}°"
+                } else {
+                    "${(value * 100f).roundToInt()}%"
+                }
+            },
         )
     }
 }

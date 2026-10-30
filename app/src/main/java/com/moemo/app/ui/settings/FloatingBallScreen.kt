@@ -1,5 +1,10 @@
 package com.moemo.app.ui.settings
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,14 +22,20 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,6 +44,7 @@ import com.moemo.app.accessibility.InputCaptureStatus
 import com.moemo.app.data.repo.OverlaySettings
 import com.moemo.app.ui.components.SettingsRow
 import com.moemo.app.ui.components.SettingsSection
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -61,11 +73,29 @@ fun FloatingBallScreen(
     var canDrawOverlays by remember { mutableStateOf(container.overlay.canDrawOverlays()) }
     var inputCaptureEnabled by remember { mutableStateOf(InputCaptureStatus.isEnabled(context)) }
     var pendingOverlayEnable by remember { mutableStateOf(false) }
+    var notificationsEnabled by remember {
+        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+
+    // Android 13+ hides the foreground-service notification without this permission, and that
+    // notification is the only way to stop the overlay from outside the app. Asked once here, where
+    // the user has just asked for the feature; the ball works either way.
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
+    // The sliders answer the drag locally and write once, on release. Writing per step put a
+    // DataStore round-trip between the finger and the overlay on every frame.
+    var ballSize by remember { mutableFloatStateOf(overlay.ballSizeDp.toFloat()) }
+    LaunchedEffect(overlay.ballSizeDp) { ballSize = overlay.ballSizeDp.toFloat() }
+    var ballCorner by remember { mutableFloatStateOf(overlay.ballCornerRadiusDp.toFloat()) }
+    LaunchedEffect(overlay.ballCornerRadiusDp) { ballCorner = overlay.ballCornerRadiusDp.toFloat() }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         canDrawOverlays = container.overlay.canDrawOverlays()
         // Re-read on return from the system accessibility page, where the user enables 输入读取。
         inputCaptureEnabled = InputCaptureStatus.isEnabled(context)
+        notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
         if (pendingOverlayEnable && canDrawOverlays) {
             pendingOverlayEnable = false
             scope.launch { container.settings.setOverlayEnabled(true) }
@@ -90,6 +120,12 @@ fun FloatingBallScreen(
                         checked = ballRunning,
                         onCheckedChange = { checked ->
                             if (checked) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                                    PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
                                 if (container.overlay.canDrawOverlays()) {
                                     scope.launch { container.settings.setOverlayEnabled(true) }
                                     container.overlay.showBall()
@@ -139,15 +175,21 @@ fun FloatingBallScreen(
         SettingsSection("样式") {
             SettingsRow(
                 title = "悬浮球大小",
-                subtitle = "${overlay.ballSizeDp} dp",
+                subtitle = "${ballSize.roundToInt()} dp",
                 action = {
                     Slider(
-                        value = overlay.ballSizeDp.toFloat(),
-                        onValueChange = { value ->
-                            scope.launch { container.settings.setBallSizeDp(value.toInt()) }
+                        value = ballSize,
+                        onValueChange = { ballSize = it },
+                        onValueChangeFinished = {
+                            scope.launch { container.settings.setBallSizeDp(ballSize.roundToInt()) }
                         },
                         valueRange = OverlaySettings.MIN_BALL_SIZE_DP.toFloat()..OverlaySettings.MAX_BALL_SIZE_DP.toFloat(),
-                        modifier = Modifier.fillMaxWidth(0.5f),
+                        modifier = Modifier
+                            .fillMaxWidth(0.5f)
+                            .semantics {
+                                contentDescription = "悬浮球大小"
+                                stateDescription = "${ballSize.roundToInt()} dp"
+                            },
                     )
                 },
             )
@@ -156,15 +198,21 @@ fun FloatingBallScreen(
 
             SettingsRow(
                 title = "图片圆角",
-                subtitle = "${overlay.ballCornerRadiusDp} dp",
+                subtitle = "${ballCorner.roundToInt()} dp",
                 action = {
                     Slider(
-                        value = overlay.ballCornerRadiusDp.toFloat(),
-                        onValueChange = { value ->
-                            scope.launch { container.settings.setBallCornerRadiusDp(value.toInt()) }
+                        value = ballCorner,
+                        onValueChange = { ballCorner = it },
+                        onValueChangeFinished = {
+                            scope.launch { container.settings.setBallCornerRadiusDp(ballCorner.roundToInt()) }
                         },
                         valueRange = OverlaySettings.MIN_BALL_CORNER_DP.toFloat()..OverlaySettings.MAX_BALL_CORNER_DP.toFloat(),
-                        modifier = Modifier.fillMaxWidth(0.5f),
+                        modifier = Modifier
+                            .fillMaxWidth(0.5f)
+                            .semantics {
+                                contentDescription = "图片圆角"
+                                stateDescription = "${ballCorner.roundToInt()} dp"
+                            },
                     )
                 },
             )
@@ -221,6 +269,28 @@ fun FloatingBallScreen(
                     }
                 },
             )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
+                HorizontalDivider()
+                SettingsRow(
+                    title = "通知",
+                    subtitle = "关掉后通知栏看不到悬浮球，也没有「关闭」按钮",
+                    action = {
+                        TextButton(
+                            onClick = {
+                                // The permission dialog only appears before the first decision;
+                                // after a denial this page is the way back on.
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                    )
+                                }
+                            },
+                        ) { Text("去开启") }
+                    },
+                )
+            }
         }
     }
 }

@@ -3,6 +3,8 @@ package com.moemo.app.ui.components
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -113,7 +115,7 @@ private fun CategoryCountLabel(count: Int) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BulkTagSheet(
     onDismiss: () -> Unit,
@@ -150,7 +152,12 @@ fun BulkTagSheet(
                 }
             }
             if (tags.value.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Wraps instead of running off the edge: a Row put the fourth chip past the
+                // sheet's right edge, where it was neither visible nor tappable.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     tags.value.forEach { tag ->
                         InputChip(
                             selected = false,

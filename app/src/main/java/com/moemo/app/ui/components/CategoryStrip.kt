@@ -48,8 +48,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -373,7 +371,8 @@ private fun CategoryTabItem(
     Box(
         modifier = Modifier
             .size(metrics.slot)
-            .semantics { contentDescription = tab.name }
+            // The avatar below already carries the name and `selectable` merges it into this node;
+            // setting it here too made TalkBack read "全部, 全部, 已选中".
             .selectable(
                 selected = selected,
                 // No ripple: the plate already answers the tap, and a ripple over the same spot

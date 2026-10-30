@@ -2,6 +2,7 @@ package com.moemo.app.ui.home
 
 import android.Manifest
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -107,6 +108,10 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val selection = viewModel.selection
+
+    // Back leaves selection before it leaves the app. The selection is the topmost state on this
+    // screen, and finishing the activity instead would drop both it and the grid's scroll position.
+    BackHandler(enabled = selection.selecting) { viewModel.clearSelection() }
 
     val gridState = rememberLazyGridState()
     var importSheetOpen by remember { mutableStateOf(false) }

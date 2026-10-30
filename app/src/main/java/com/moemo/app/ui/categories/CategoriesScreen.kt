@@ -42,6 +42,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -124,7 +128,7 @@ fun CategoriesScreen(
                             onEdit = null,
                         )
                     }
-                    itemsIndexed(categories, key = { _, category -> category.id }) { _, category ->
+                    itemsIndexed(categories, key = { _, category -> category.id }) { index, category ->
                         ReorderableItem(reorderableState, key = category.id) { isDragging ->
                             CategoryRow(
                                 name = category.name,
@@ -138,15 +142,38 @@ fun CategoriesScreen(
                                     },
                                 ),
                                 draggableHandle = {
-                                    IconButton(
-                                        onClick = {},
-                                        modifier = Modifier.draggableHandle(
-                                            onDragStarted = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                    // A pointer-only handle is unreachable with TalkBack or switch
+                                    // access: "double tap to activate" fell through an empty onClick.
+                                    // The drag stays for pointers; the two actions are the same move
+                                    // for everyone who cannot drag.
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .draggableHandle(
+                                                onDragStarted = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                                },
+                                            )
+                                            .semantics {
+                                                contentDescription = "拖动排序"
+                                                customActions = buildList {
+                                                    if (index > 0) add(
+                                                        CustomAccessibilityAction("上移") {
+                                                            viewModel.move(index, index - 1)
+                                                            true
+                                                        },
+                                                    )
+                                                    if (index < categories.lastIndex) add(
+                                                        CustomAccessibilityAction("下移") {
+                                                            viewModel.move(index, index + 1)
+                                                            true
+                                                        },
+                                                    )
+                                                }
                                             },
-                                        ),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Filled.DragHandle, contentDescription = "拖动排序")
+                                        Icon(Icons.Filled.DragHandle, contentDescription = null)
                                     }
                                 },
                                 onClick = {

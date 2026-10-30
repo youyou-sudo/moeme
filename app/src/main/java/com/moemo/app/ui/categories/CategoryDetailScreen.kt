@@ -1,6 +1,7 @@
 package com.moemo.app.ui.categories
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -119,6 +120,9 @@ fun CategoryDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val selection = viewModel.selection
+
+    // Back leaves selection before it leaves the screen — see HomeScreen for the same rule.
+    BackHandler(enabled = selection.selecting) { viewModel.clearSelection() }
 
     val gridState = rememberLazyGridState()
     var importSheetOpen by remember { mutableStateOf(false) }
