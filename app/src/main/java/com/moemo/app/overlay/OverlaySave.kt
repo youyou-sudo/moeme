@@ -29,7 +29,11 @@ suspend fun saveStickers(
             message = "没有存储权限，请先在 moemo 中授权后重试",
         )
     }
-    val outcome = container.saveCoordinator.save(stickers, target, mode)
+    val outcome = container.saveCoordinator.save(
+        stickers = stickers,
+        target = target,
+        mode = mode,
+    )
     container.stickers.recordUse(stickers.map { it.id })
     return outcome
 }

@@ -5,8 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -95,8 +93,13 @@ fun SearchField(
             .onFocusChanged { onFocusChanged?.invoke(it.isFocused) },
         decorationBox = { inner ->
             Row(
+                // Fill the width, but take the height from the field's own minimum and the line it
+                // holds. Filling the height here would hand the field whatever room the caller has
+                // left: on the home screen that is the whole grid, so the search box grew to the
+                // size of the library and pushed the stickers off the screen.
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .heightIn(min = height)
                     .clip(shape)
                     .border(1.dp, MaterialTheme.colorScheme.outline, shape)
                     .padding(start = 12.dp, end = 4.dp),
@@ -125,8 +128,11 @@ fun SearchField(
                     // A clickable node merges its children, so the glyph's description is what the
                     // clear action announces itself as.
                     Box(
+                        // The touch target is the field's own height, not the parent's: a
+                        // fillMaxHeight() here would stretch the field the same way the row above
+                        // used to.
                         modifier = Modifier
-                            .fillMaxHeight()
+                            .heightIn(min = height)
                             .width(CLEAR_TOUCH_WIDTH)
                             .clickable(role = Role.Button) { onQueryChange("") },
                         contentAlignment = Alignment.Center,

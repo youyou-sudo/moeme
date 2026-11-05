@@ -23,13 +23,15 @@ import kotlin.math.roundToInt
  * - header + logical screen descriptor carrying a 256-entry global colour table (taken from the
  *   first frame, so decoders that refuse a local-table-only file still open it);
  * - Netscape 2.0 looping extension once, before the second frame;
- * - per frame: graphics control extension with delay, transparent index and disposal method 2,
- *   an image descriptor with its own local colour table, then GIF LZW data in 255-byte sub-blocks.
+ * - per frame: graphics control extension with delay, transparent index and a disposal method,
+ *   an image descriptor with its own local colour table and offset, then GIF LZW data in 255-byte
+ *   sub-blocks.
  *
  * Transparent pixels become palette index 0, and every opaque colour goes into indices 1..255.
- * GIF only knows binary transparency, so alpha is thresholded at [ALPHA_THRESHOLD]. Frames are
- * treated as fully composited canvases; disposal method 2 clears the previous frame so transparent
- * holes do not show the frame underneath.
+ * GIF only knows binary transparency, so alpha is thresholded at [GIF_ALPHA_THRESHOLD]. Frames are
+ * treated as fully composited canvases, and a frame may be stored as a rectangle of one: the
+ * packing mode ([FramePacking]) decides whether that rectangle is the whole canvas, the box the
+ * artwork occupies, or only the pixels that changed, and which disposal method goes with it.
  *
  * The fill path is a tap in the floating window, so every hot loop here is written for a phone,
  * not for a desktop: primitive hash tables instead of boxed maps, a counting sort in the median
@@ -55,6 +57,41 @@ object GifEncoder {
     }
 
     /**
+     * How a [Writer] stores each frame inside the file.
+     *
+     * The three modes write the same frames at the same delays; they differ in how much of each
+     * canvas a frame has to repeat, which is what the size of an animated GIF really is (the image
+     * data is 99.5% of the bytes, the headers do not matter).
+     *
+     * - [FULL] is the original encoding: the whole canvas, disposal 2, and transparency only for
+     *   the pixels the artwork itself leaves empty. Correct for every picture and the baseline the
+     *   other two are measured against.
+     * - [CONTENT] crops each frame to the box that holds its opaque pixels. Every frame still
+     *   redraws itself and is disposed to background afterwards, so frames never depend on each
+     *   other — which is what keeps transparency exact. A moving sticker only stores the box the
+     *   character occupies, not the empty canvas around it.
+     * - [DELTA] stores only the pixels that changed since the previous frame, with an unchanged
+     *   pixel written as the transparent index and disposal 1 to keep the previous canvas. This is
+     *   the mode the experiments found to be the whole game on screen-recorded material
+     *   (transdiff alone accounts for more than half the file), and it is only valid when the
+     *   source has no transparency at all: a transparent pixel in a delta chain cannot erase what
+     *   the previous frame drew. [Writer] refuses such a frame rather than ghost it, and the caller
+     *   falls back to [CONTENT].
+     */
+    enum class FramePacking { FULL, CONTENT, DELTA }
+
+    /**
+     * The knobs the in-process encoder exposes: how many colours a frame's palette may hold, and
+     * how its pixels are packed. [maxColors] is 255 by default because index 0 is reserved for
+     * transparency. Animated stickers are written by FFmpeg now (see [AnimatedGifConverter]), so
+     * this encoder is what turns a still image into its one-frame GIF.
+     */
+    data class Options(
+        val maxColors: Int = MAX_PALETTE,
+        val packing: FramePacking = FramePacking.FULL,
+    )
+
+    /**
      * Streaming variant: only the current frame and its palette are held while encoding, which
      * matters for animations that can hold hundreds of frames. The quantization buffers are reused
      * from frame to frame, so a long animation does not allocate a histogram per frame.
@@ -69,10 +106,14 @@ object GifEncoder {
         private val height: Int,
         private val loop: Boolean = true,
         threads: Int = 1,
+        private val options: Options = Options(),
     ) : AutoCloseable {
         init {
             require(width > 0 && height > 0) { "GIF dimensions must be positive" }
             require(threads >= 1) { "threads must be positive" }
+            require(options.maxColors in 1..MAX_PALETTE) {
+                "maxColors must be 1.." + MAX_PALETTE + ", got " + options.maxColors
+            }
         }
 
         private val out = ByteArrayOutputStream()
@@ -84,16 +125,16 @@ object GifEncoder {
 
         /** The original synchronous path: one encoder owns this writer's scratch. */
         private val sequentialEncoder: FrameEncoder? =
-            if (threads == 1) FrameEncoder(width, height) else null
+            if (threads == 1) FrameEncoder(options.maxColors) else null
 
         /**
-         * Parallel path state. At most [maxQueued] canvases exist at once, so a 60-frame sticker
-         * never materialises as 60 full-size frames on the heap.
+         * Parallel path state. At most [maxQueued] frame regions exist at once, so a 60-frame
+         * sticker never materialises as 60 full-size frames on the heap.
          */
         private val maxQueued = if (threads == 1) 0 else threads + 1
         private val encoderPool: ArrayBlockingQueue<FrameEncoder>? =
             if (threads == 1) null else ArrayBlockingQueue<FrameEncoder>(threads).apply {
-                repeat(threads) { add(FrameEncoder(width, height)) }
+                repeat(threads) { add(FrameEncoder(options.maxColors)) }
             }
         private val executor: ExecutorService? =
             if (threads == 1) null else Executors.newFixedThreadPool(
@@ -105,44 +146,53 @@ object GifEncoder {
         private val pending = ArrayDeque<PendingFrame>()
         private val buffers = ArrayDeque<IntArray>()
 
+        /**
+         * The frame that has been handed in but not encoded yet.
+         *
+         * One frame is held back on purpose. A frame identical to the one before it is not written
+         * at all — it only lengthens the frame before it — and the delay lives in the graphic
+         * control extension, which is already written by the time the duplicate would arrive. It is
+         * also what lets [FramePacking.DELTA] compare against the canvas the decoder is showing.
+         */
+        private var heldPixels: IntArray? = null
+        private var heldDurationMs = 0
+
+        /** The composited canvas the decoder shows after the last frame that was emitted. */
+        private var previousCanvas: IntArray? = null
+
+        /**
+         * A recycled canvas buffer. Held frames and the delta baseline are the only two full-size
+         * arrays alive at a time, so an animation of a hundred frames allocates two, not a hundred.
+         */
+        private var spareCanvas: IntArray? = null
+
         /** Adds one fully composited ARGB canvas. */
         fun addFrame(pixels: IntArray, durationMs: Int) {
             check(!finished) { "cannot add a frame after finish()" }
             require(pixels.size == width * height) {
                 "expected " + (width * height) + " pixels, got " + pixels.size
             }
-            val executor = executor
-            if (executor == null) {
-                writeFrame(sequentialEncoder!!.encode(pixels, durationMs))
-                return
+            val held = heldPixels
+            if (held != null) {
+                if (held.contentEquals(pixels)) {
+                    heldDurationMs += durationMs
+                    return
+                }
+                emitHeld(held)
             }
-
-            if (pending.size >= maxQueued) writeNext()
-            // The decoder hands out a reused buffer, so an in-flight frame owns a copy.
-            val buffer = acquireBuffer(pixels.size)
-            pixels.copyInto(buffer)
-            val pool = encoderPool!!
-            pending.addLast(
-                PendingFrame(
-                    pixels = buffer,
-                    future = executor.submit(
-                        Callable {
-                            // FrameEncoder is not thread-safe; the pool lends one to one task.
-                            val encoder = pool.take()
-                            try {
-                                encoder.encode(buffer, durationMs)
-                            } finally {
-                                pool.put(encoder)
-                            }
-                        },
-                    ),
-                ),
-            )
+            // The decoder hands out a reused buffer, so the held frame owns a copy.
+            val copy = spareCanvas?.takeIf { it.size == pixels.size } ?: IntArray(pixels.size)
+            spareCanvas = null
+            pixels.copyInto(copy)
+            heldPixels = copy
+            heldDurationMs = durationMs
         }
 
         /** Writes the trailer and returns the complete file. Repeated calls return the same bytes. */
         fun finish(): ByteArray {
             finishedBytes?.let { return it }
+            heldPixels?.let { emitHeld(it) }
+            heldPixels = null
             check(framesWritten + pending.size > 0) { "a GIF needs at least one frame" }
             while (pending.isNotEmpty()) writeNext()
             out.write(TRAILER)
@@ -156,12 +206,169 @@ object GifEncoder {
          * threads stop. Safe after [finish], where it only repeats the shutdown.
          */
         override fun close() {
+            heldPixels = null
             if (!finished) {
                 finished = true
                 pending.forEach { it.future.cancel(true) }
                 pending.clear()
             }
             executor?.shutdownNow()
+        }
+
+        /**
+         * Turns the held canvas into the region this frame has to store, and queues that region.
+         *
+         * The delta baseline only advances in [FramePacking.DELTA]; the other modes do not read it,
+         * but keeping it as the recycled buffer saves an allocation per frame in every mode.
+         */
+        private fun emitHeld(pixels: IntArray) {
+            val region = when (options.packing) {
+                FramePacking.FULL -> Region(pixels, 0, 0, width, height, DISPOSAL_RESTORE)
+                FramePacking.CONTENT -> contentRegion(pixels)
+                FramePacking.DELTA -> deltaRegion(pixels)
+            }
+            spareCanvas = previousCanvas
+            previousCanvas = pixels
+            submit(region)
+        }
+
+        /** Queues one encoded frame: straight through when encoding alone, on a worker otherwise. */
+        private fun submit(region: Region) {
+            val executor = executor
+            val durationMs = heldDurationMs
+            if (executor == null) {
+                writeFrame(sequentialEncoder!!.encode(region, durationMs))
+                return
+            }
+
+            if (pending.size >= maxQueued) writeNext()
+            val buffer = acquireBuffer(region.pixels.size)
+            region.pixels.copyInto(buffer)
+            val pool = encoderPool!!
+            val queued = Region(buffer, region.left, region.top, region.width, region.height, region.disposal)
+            pending.addLast(
+                PendingFrame(
+                    pixels = buffer,
+                    future = executor.submit(
+                        Callable {
+                            // FrameEncoder is not thread-safe; the pool lends one to one task.
+                            val encoder = pool.take()
+                            try {
+                                encoder.encode(queued, durationMs)
+                            } finally {
+                                pool.put(encoder)
+                            }
+                        },
+                    ),
+                ),
+            )
+        }
+
+        /**
+         * The part of the canvas that has opaque pixels: the frame is drawn onto a canvas the
+         * previous frame's disposal cleared, so the empty margin around a sticker never has to be
+         * stored. A frame that is entirely transparent becomes one transparent pixel, which keeps
+         * its delay without costing a canvas.
+         */
+        private fun contentRegion(pixels: IntArray): Region {
+            var minX = width
+            var minY = height
+            var maxX = -1
+            var maxY = -1
+            for (y in 0 until height) {
+                val row = y * width
+                for (x in 0 until width) {
+                    if ((pixels[row + x] ushr 24) < GIF_ALPHA_THRESHOLD) continue
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+            if (maxX < 0) return Region(IntArray(1), 0, 0, 1, 1, DISPOSAL_RESTORE)
+            return crop(pixels, minX, minY, maxX, maxY, DISPOSAL_RESTORE, skipUnchanged = false)
+        }
+
+        /**
+         * The pixels that changed since the last emitted frame, cropped to their bounding box.
+         *
+         * Unchanged pixels are written as index 0, the transparent index, which tells the decoder
+         * to keep the pixel that is already on screen. Pixels that equal compares as "same" are the
+         * ones the previous frame put there — the comparison is on the colour, not the alpha, so
+         * the slight alpha drift a VP9 decoder produces in a still area does not defeat it.
+         */
+        private fun deltaRegion(pixels: IntArray): Region {
+            val previous = previousCanvas
+            var minX = width
+            var minY = height
+            var maxX = -1
+            var maxY = -1
+            for (y in 0 until height) {
+                val row = y * width
+                for (x in 0 until width) {
+                    val index = row + x
+                    val color = pixels[index]
+                    if (previous == null) {
+                        // Nothing is on screen yet: every opaque pixel is new, and the transparent
+                        // ones already are what the blank canvas shows.
+                        if ((color ushr 24) < GIF_ALPHA_THRESHOLD) continue
+                    } else {
+                        if (samePixel(previous[index], color)) continue
+                        // A transparent pixel cannot erase what the previous frame drew: the only
+                        // "draw nothing" instruction GIF has leaves the old pixel in place. Refuse
+                        // the frame instead of ghosting it; the caller re-encodes in CONTENT mode.
+                        if ((color ushr 24) < GIF_ALPHA_THRESHOLD) throw TransparentFrameException()
+                    }
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+            if (maxX < 0) return Region(IntArray(1), 0, 0, 1, 1, DISPOSAL_NONE)
+            return crop(pixels, minX, minY, maxX, maxY, DISPOSAL_NONE, skipUnchanged = true)
+        }
+
+        /**
+         * Copies the [minX]..[maxX] x [minY]..[maxY] box. With [skipUnchanged] the pixels the
+         * previous frame already shows become index 0; without it every pixel keeps its colour.
+         */
+        private fun crop(
+            pixels: IntArray,
+            minX: Int,
+            minY: Int,
+            maxX: Int,
+            maxY: Int,
+            disposal: Int,
+            skipUnchanged: Boolean,
+        ): Region {
+            val regionWidth = maxX - minX + 1
+            val regionHeight = maxY - minY + 1
+            val previous = if (skipUnchanged) previousCanvas else null
+            val region = IntArray(regionWidth * regionHeight)
+            for (row in 0 until regionHeight) {
+                val from = (minY + row) * width + minX
+                val to = row * regionWidth
+                for (column in 0 until regionWidth) {
+                    val color = pixels[from + column]
+                    region[to + column] =
+                        if (previous != null && samePixel(previous[from + column], color)) 0 else color
+                }
+            }
+            return Region(region, minX, minY, regionWidth, regionHeight, disposal)
+        }
+
+        /**
+         * Whether two composited pixels look the same to a GIF decoder.
+         *
+         * A GIF pixel is either fully opaque or fully transparent, so alpha only has to agree on
+         * which side of [GIF_ALPHA_THRESHOLD] it is on; the colour only matters while both are opaque.
+         */
+        private fun samePixel(before: Int, after: Int): Boolean {
+            val wasOpaque = (before ushr 24) >= GIF_ALPHA_THRESHOLD
+            val isOpaque = (after ushr 24) >= GIF_ALPHA_THRESHOLD
+            if (wasOpaque != isOpaque) return false
+            return !isOpaque || ((before and 0xFFFFFF) == (after and 0xFFFFFF))
         }
 
         /** Appends one encoded frame in call order, around the file-level header and loop block. */
@@ -258,30 +465,50 @@ object GifEncoder {
     private class PendingFrame(val pixels: IntArray, val future: Future<EncodedFrame>)
 
     /**
+     * The part of the canvas one frame stores: its pixels, where it is drawn, and how long the
+     * decoder keeps it before disposing of it.
+     */
+    private class Region(
+        val pixels: IntArray,
+        val left: Int,
+        val top: Int,
+        val width: Int,
+        val height: Int,
+        val disposal: Int,
+    )
+
+    /**
+     * The frame asked to be stored as a delta but needs to erase a pixel the previous frame drew.
+     * GIF has no erase instruction (the transparent index means "keep what is there"), so the fill
+     * path catches this once and re-encodes the animation in [FramePacking.CONTENT].
+     */
+    class TransparentFrameException : RuntimeException("a delta frame cannot erase a pixel")
+
+    /**
      * Encodes one frame independently: the graphic control extension, the image descriptor with its
      * local colour table, and the LZW stream. An instance owns one set of quantization/LZW buffers,
      * so a worker pool lends an instance to one thread at a time.
      */
-    private class FrameEncoder(private val width: Int, private val height: Int) {
+    private class FrameEncoder(private val maxColors: Int) {
         private val out = ByteArrayOutputStream()
-        private val quantizer = Quantizer()
+        private val quantizer = Quantizer(maxColors)
         private val dictionary = LzwDictionary()
 
-        fun encode(pixels: IntArray, durationMs: Int): EncodedFrame {
-            val frame = quantizer.quantize(pixels)
+        fun encode(region: Region, durationMs: Int): EncodedFrame {
+            val frame = quantizer.quantize(region.pixels)
             out.reset()
-            writeGraphicControl(frame, durationMs)
-            writeImageDescriptor(frame)
+            writeGraphicControl(frame, durationMs, region.disposal)
+            writeImageDescriptor(region, frame)
             writeLocalColourTable(frame)
             writeLzw(frame)
             return EncodedFrame(frame.palette, out.toByteArray())
         }
 
-        private fun writeGraphicControl(frame: Quantized, durationMs: Int) {
+        private fun writeGraphicControl(frame: Quantized, durationMs: Int, disposal: Int) {
             val centis = centiseconds(durationMs)
-            // Disposal 2 = restore to background before the next frame; the transparency flag only
-            // matters when there is actually a transparent index in use.
-            val packed = DISPOSAL_RESTORE or if (frame.hasTransparent) TRANSPARENT_FLAG else 0
+            // The disposal decides whether the next frame inherits this one; the transparency flag
+            // only matters when there is actually a transparent index in use.
+            val packed = disposal or if (frame.hasTransparent) TRANSPARENT_FLAG else 0
             out.write(0x21)
             out.write(0xF9)
             out.write(0x04)
@@ -292,12 +519,12 @@ object GifEncoder {
             out.write(0x00)
         }
 
-        private fun writeImageDescriptor(frame: Quantized) {
+        private fun writeImageDescriptor(region: Region, frame: Quantized) {
             out.write(0x2C)
-            writeShort(0)
-            writeShort(0)
-            writeShort(width)
-            writeShort(height)
+            writeShort(region.left)
+            writeShort(region.top)
+            writeShort(region.width)
+            writeShort(region.height)
             // Local colour table present, N = colourTableBits - 1, not interlaced.
             out.write(0x80 or (frame.colourTableBits - 1))
         }
@@ -397,7 +624,7 @@ object GifEncoder {
     /**
      * Maps composited ARGB frames onto a per-frame palette.
      *
-     * Pictures with at most [MAX_PALETTE] distinct opaque colours keep those colours exactly, and
+     * Pictures with at most [maxColors] distinct opaque colours keep those colours exactly, and
      * the index buffer is filled during the same pass that discovers them. Larger pictures go
      * through a 5-bit-per-channel histogram and median cut: the bins make the pass linear in
      * pixels, while the cut still spends entries where the colours actually are.
@@ -405,7 +632,7 @@ object GifEncoder {
      * The histogram, palette and index buffers live on the instance so an animation reuses them:
      * the GIF path runs on a phone while the floating window is waiting for a tap to land.
      */
-    private class Quantizer {
+    private class Quantizer(private val maxColors: Int) {
 
         private val bins = IntArray(HIST_SIZE)
         private val sumR = IntArray(HIST_SIZE)
@@ -463,7 +690,7 @@ object GifEncoder {
                     out[i] = lastIndex.toByte()
                     continue
                 }
-                if ((argb ushr 24) < ALPHA_THRESHOLD) {
+                if ((argb ushr 24) < GIF_ALPHA_THRESHOLD) {
                     hasTransparent = true
                     out[i] = TRANSPARENT_INDEX.toByte()
                     lastArgb = argb
@@ -474,7 +701,7 @@ object GifEncoder {
                 val key = argb and 0xFFFFFF
                 val slot = exactSlot(key)
                 if (exactKeys[slot] == -1) {
-                    if (exactSize == MAX_PALETTE) {
+                    if (exactSize == maxColors) {
                         overflow = true
                         return false
                     }
@@ -502,7 +729,7 @@ object GifEncoder {
             // answer is computed again here.
             hasTransparent = false
             for (argb in pixels) {
-                if ((argb ushr 24) < ALPHA_THRESHOLD) {
+                if ((argb ushr 24) < GIF_ALPHA_THRESHOLD) {
                     hasTransparent = true
                     continue
                 }
@@ -531,7 +758,7 @@ object GifEncoder {
                     out[i] = lastIndex.toByte()
                     continue
                 }
-                val value = if ((argb ushr 24) < ALPHA_THRESHOLD) {
+                val value = if ((argb ushr 24) < GIF_ALPHA_THRESHOLD) {
                     TRANSPARENT_INDEX
                 } else {
                     binToPalette[histogramBin(argb)].toInt() and 0xFF
@@ -581,7 +808,7 @@ object GifEncoder {
         }
 
         /**
-         * Median cut over the non-empty 5-bit histogram bins, returning at most [MAX_PALETTE]
+         * Median cut over the non-empty 5-bit histogram bins, returning at most [maxColors]
          * colours.
          *
          * Each box caches the means' channel ranges when it is created, so choosing the next box
@@ -606,10 +833,10 @@ object GifEncoder {
             if (meanScratch.size < keyCount) meanScratch = IntArray(keyCount)
             if (sortScratch.size < keyCount) sortScratch = IntArray(keyCount)
 
-            val boxes = ArrayList<Box>(MAX_PALETTE)
+            val boxes = ArrayList<Box>(maxColors)
             boxes.add(boxOf(keysScratch.copyOf(keyCount), total))
 
-            while (boxes.size < MAX_PALETTE) {
+            while (boxes.size < maxColors) {
                 var pick = -1
                 var pickRange = 0
                 for (i in boxes.indices) {
@@ -834,13 +1061,18 @@ object GifEncoder {
     }
 }
 
-private const val ALPHA_THRESHOLD = 128
+/** GIF has binary transparency; anything below this is the transparent index. */
+internal const val GIF_ALPHA_THRESHOLD = 128
 
 /** 255 opaque colours + the transparent index. */
 private const val MAX_PALETTE = 255
 
 private const val TRANSPARENT_INDEX = 0
 private const val TRANSPARENT_FLAG = 0x01
+/** Leave the frame on the canvas: what a delta chain needs the frame before it to do. */
+private const val DISPOSAL_NONE = 1 shl 2
+
+/** Restore the frame's rectangle to the background before the next frame is drawn. */
 private const val DISPOSAL_RESTORE = 2 shl 2
 
 private const val MAX_SUB_BLOCK = 255

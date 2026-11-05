@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.moemo.app.AppContainer
 import com.moemo.app.data.db.CategoryEntity
 import com.moemo.app.data.db.CategoryPreview
+import com.moemo.app.ui.components.Message
+import com.moemo.app.ui.components.MessageKind
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -47,8 +49,8 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
     val uncategorizedCount: StateFlow<Int> = counts.map { it[null] ?: 0 }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 8)
+    val messages: SharedFlow<Message> = _messages.asSharedFlow()
 
     private var writeInFlight = false
 
@@ -64,7 +66,7 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
     fun add(name: String) {
         viewModelScope.launch {
             if (container.categories.add(name) == null) {
-                _messages.emit("分类名已存在")
+                _messages.emit(Message("分类名已存在", MessageKind.ERROR))
             }
         }
     }
@@ -72,7 +74,7 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
     fun rename(id: String, name: String) {
         viewModelScope.launch {
             if (!container.categories.rename(id, name)) {
-                _messages.emit("分类名已存在")
+                _messages.emit(Message("分类名已存在", MessageKind.ERROR))
             }
         }
     }
@@ -80,7 +82,7 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
     fun delete(id: String) {
         viewModelScope.launch {
             container.categories.delete(id)
-            _messages.emit("已删除分类，表情已移至未分类")
+            _messages.emit(Message("已删除分类，表情已移至未分类", MessageKind.SUCCESS))
         }
     }
 

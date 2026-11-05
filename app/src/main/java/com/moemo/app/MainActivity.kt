@@ -1,5 +1,6 @@
 package com.moemo.app
 
+import android.app.ActivityManager
 import android.app.StatusBarManager
 import android.content.Intent
 import android.os.Build
@@ -9,10 +10,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.lifecycleScope
 import com.moemo.app.core.isShare
 import com.moemo.app.core.sharedUris
 import com.moemo.app.ui.nav.AppRoot
 import com.moemo.app.ui.theme.MoemoTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -31,6 +35,7 @@ class MainActivity : ComponentActivity() {
 
         container.restoreOverlayIfNeeded()
         maybeRequestTile()
+        followRecentsPrivacy()
 
         setContent {
             MoemoTheme(container) {
@@ -81,6 +86,31 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    /**
+     * 设置 → 隐私的「隐藏后台」：把 moemo 的任务从最近任务列表里摘掉。
+     *
+     * The flag lives on the *task*, not on the app or the activity, so it is stamped again on every
+     * launch — a task outlives the process the system reclaimed, and its flag is not part of the
+     * setting it came from. It is collected rather than read once because the switch is flipped while
+     * this activity is still on screen, and it has to be in place before the user leaves it.
+     *
+     * The task is taken as the app's only one rather than looked up by id: `singleTask` brings the
+     * running task forward instead of starting a second, and 分享 reaches this same activity through
+     * an alias, so [ActivityManager.getAppTasks] has nothing else in it.
+     */
+    private fun followRecentsPrivacy() {
+        lifecycleScope.launch {
+            container.settings.hideFromRecents
+                .distinctUntilChanged()
+                .collect { hidden ->
+                    val task = runCatching {
+                        getSystemService(ActivityManager::class.java)?.appTasks?.firstOrNull()
+                    }.getOrNull() ?: return@collect
+                    runCatching { task.setExcludeFromRecents(hidden) }
+                }
+        }
+    }
+
     /** Offers the Quick Settings tile once, on the first launch after install. */
     private fun maybeRequestTile() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -104,3 +134,5 @@ class MainActivity : ComponentActivity() {
         const val KEY_TILE_REQUESTED = "tile_add_requested"
     }
 }
+
+// I have nothing but my burger and I want nothing more

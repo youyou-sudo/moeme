@@ -79,7 +79,15 @@ import com.moemo.app.ui.nav.SelectionActions
 import kotlinx.coroutines.launch
 
 @Composable
-fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
+fun HomeScreen(
+    container: AppContainer,
+    chromeSlot: ChromeSlot,
+    /**
+     * 这一页是否当前正在显示（当前 tab 且没有被详情盖住）。三张顶层页始终 composed，所以网格要靠
+     * 这个开关在用户切走之后停下动画——见 [com.moemo.app.ui.components.stickerAnimationsAllowed]。
+     */
+    active: Boolean = true,
+) {
     val viewModel: LibraryViewModel = viewModel(
         key = "library:home",
         factory = viewModelFactory { initializer { LibraryViewModel(container) } },
@@ -120,6 +128,8 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
     var moreSheetOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val detailSticker by viewModel.detailSticker.collectAsStateWithLifecycle()
+    // Non-null while a just-imported batch is waiting for the “动态图转 GIF” answer. The dialog is
+    // the last thing drawn so it sits over the grid, the selection bar and any sheet that was open.
 
     val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.onStoragePermissionResult(granted)
@@ -260,6 +270,8 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
                             imageStore = container.images,
                             metrics = CATEGORY_STRIP_METRICS,
                             divider = StripDivider.BOTTOM,
+                            // 胶囊条的头像与网格同一页面门控：首页不在前台或被详情盖住时停动图。
+                            active = active && detailSticker == null,
                         )
                     }
                 }
@@ -310,6 +322,10 @@ fun HomeScreen(container: AppContainer, chromeSlot: ChromeSlot) {
                                 },
                                 contentPadding = STICKER_GRID_PADDING,
                                 importing = progress.running,
+                                // The sheet dims the grid but leaves it composed; a covered grid
+                                // that keeps animating is the same background decode by another
+                                // route, so the page-level answer is "on screen and not covered".
+                                active = active && detailSticker == null,
                             )
                         }
                     }

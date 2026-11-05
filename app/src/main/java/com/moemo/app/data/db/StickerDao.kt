@@ -61,9 +61,9 @@ interface StickerDao {
      */
     @Query(
         """
-        SELECT s.category_id AS categoryId, s.thumbnail_key AS thumbnailKey,
-               s.storage_key AS storageKey, s.is_animated AS isAnimated,
-               s.mime_type AS mimeType, s.animated_key AS animatedKey
+        SELECT s.id AS stickerId, s.category_id AS categoryId,
+               s.thumbnail_key AS thumbnailKey, s.storage_key AS storageKey,
+               s.is_animated AS isAnimated, s.mime_type AS mimeType
         FROM stickers s
         WHERE s.category_id IS NOT NULL
           AND s.storage_key IS NOT NULL
@@ -102,16 +102,6 @@ interface StickerDao {
     )
     suspend fun findMissingThumbnails(): List<StickerEntity>
 
-    /**
-     * Animated rows whose display copy has not been built yet. WebM is the canonical animated
-     * container, so it needs the same 256px copy GIF has always had.
-     */
-    @Query(
-        "SELECT * FROM stickers WHERE is_animated = 1 AND mime_type IN ('image/gif', 'video/webm')" +
-            " AND animated_key IS NULL AND storage_key IS NOT NULL ORDER BY created_at DESC LIMIT :limit",
-    )
-    suspend fun findNeedingTranscode(limit: Int): List<StickerEntity>
-
     @Query(
         "SELECT * FROM stickers WHERE ocr_text IS NULL AND storage_key IS NOT NULL" +
             " AND mime_type != 'image/svg+xml' ORDER BY created_at DESC LIMIT :limit",
@@ -124,6 +114,7 @@ interface StickerDao {
     )
     suspend fun countMissingOcr(): Int
 
+    /** Rows that still point at a 256px animated copy an earlier build wrote. */
     @Query("SELECT * FROM stickers WHERE animated_key IS NOT NULL")
     suspend fun allWithAnimated(): List<StickerEntity>
 

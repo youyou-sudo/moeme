@@ -235,6 +235,26 @@ void i420_to_rgba(const vpx_image_t* colour, const vpx_image_t* alpha, int width
   }
 }
 
+/**
+ * Premultiplies decoded RGBA in place so the frame is ready for an Android Bitmap.
+ *
+ * i420_to_rgba produces `straight` alpha (the colour planes know nothing about the mask), which is
+ * what the GIF/WebP encoders want. `Canvas.drawBitmap` refuses a bitmap that is marked
+ * non-premultiplied, so the playback path asks for this pass instead of flipping the flag: flipping
+ * it would leave every semi-transparent edge blended against the wrong colour.
+ */
+void premultiply_rgba(uint8_t* rgba, int width, int height) {
+  const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
+  for (size_t i = 0; i < count; ++i) {
+    uint8_t* pixel = rgba + i * 4;
+    const unsigned alpha = pixel[3];
+    if (alpha == 255) continue;
+    pixel[0] = static_cast<uint8_t>((static_cast<unsigned>(pixel[0]) * alpha + 127) / 255);
+    pixel[1] = static_cast<uint8_t>((static_cast<unsigned>(pixel[1]) * alpha + 127) / 255);
+    pixel[2] = static_cast<uint8_t>((static_cast<unsigned>(pixel[2]) * alpha + 127) / 255);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Encoder.
 // ---------------------------------------------------------------------------
@@ -1450,7 +1470,8 @@ JNIEXPORT jintArray JNICALL Java_com_moemo_app_media_WebmTranscoder_nativeInfo(J
 
 JNIEXPORT jint JNICALL Java_com_moemo_app_media_WebmTranscoder_nativeNextFrame(JNIEnv* env, jclass,
                                                                                jlong handle,
-                                                                               jbyteArray rgba_out) {
+                                                                               jbyteArray rgba_out,
+                                                                               jboolean premultiply) {
   DecoderState* state = reinterpret_cast<DecoderState*>(handle);
   if (state == nullptr || state->failed || rgba_out == nullptr) return -2;
   if (state->index >= state->packets.size()) return -1;
@@ -1469,6 +1490,9 @@ JNIEXPORT jint JNICALL Java_com_moemo_app_media_WebmTranscoder_nativeNextFrame(J
     return -2;
   }
   const bool decoded = decode_packet(state, packet, pixels);
+  if (decoded && premultiply == JNI_TRUE) {
+    premultiply_rgba(pixels, static_cast<int>(state->width), static_cast<int>(state->height));
+  }
   env->ReleasePrimitiveArrayCritical(rgba_out, pixels, decoded ? 0 : JNI_ABORT);
   if (!decoded) {
     state->failed = true;

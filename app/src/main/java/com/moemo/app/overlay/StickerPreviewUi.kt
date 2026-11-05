@@ -2,6 +2,7 @@ package com.moemo.app.overlay
 
 import android.content.Context
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +30,7 @@ import com.moemo.app.AppContainer
 import com.moemo.app.data.db.StickerEntity
 import com.moemo.app.media.ImageStore
 import com.moemo.app.media.MimeTypes
+import com.moemo.app.ui.components.WebmSticker
 import com.moemo.app.ui.components.stickerStillKey
 import com.moemo.app.ui.components.stickerStillRequest
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
@@ -67,19 +69,19 @@ private const val PREVIEW_SCALE_FROM = 0.9f
 private const val PREVIEW_DECODE_MAX = 1024
 
 /**
- * The file the preview draws, which is deliberately not the tile's file.
+ * The picture the preview draws, which is deliberately not the tile's file.
  *
  * A grid tile is happy with the poster ([StickerEntity.thumbnailKey], 256px): it is drawn smaller
  * than that. The preview is drawn several times larger, so it wants [StickerEntity.storageKey] — the
- * full-resolution original — and would look soft if it settled for the poster. The one container
- * that cannot be handed to an image decoder is WebM, so an animation falls back to its playable
- * WebP copy, and only then to the poster.
+ * full-resolution original — and would look soft if it settled for the poster. A GIF or animated
+ * WebP is therefore the stored file itself; a WebM is not an image at all, so it is decoded by the
+ * preview's own player ([WebmSticker]) and this key only names the poster that stands in until the
+ * first frame is ready.
  */
 internal fun previewImageKey(sticker: StickerEntity): String? = when {
     !MimeTypes.isWebm(sticker.mimeType) && sticker.storageKey != null -> sticker.storageKey
-    sticker.animatedKey != null -> sticker.animatedKey
     sticker.thumbnailKey != null -> sticker.thumbnailKey
-    else -> sticker.storageKey
+    else -> null
 }
 
 /** The request for the preview artwork, in its own memory-cache entry so it cannot evict posters. */
@@ -135,7 +137,6 @@ fun StickerPreviewContent(
     val key = remember(
         sticker.id,
         sticker.storageKey,
-        sticker.animatedKey,
         sticker.thumbnailKey,
         sticker.mimeType,
     ) {
@@ -153,6 +154,15 @@ fun StickerPreviewContent(
     }
     val poster = posterKey?.let {
         rememberAsyncImagePainter(stickerStillRequest(context, container.images, it))
+    }
+    // A WebM is not a picture any image loader here can open, so the preview plays the stored file
+    // itself, exactly like the tile the finger came from.
+    val webmFile = remember(sticker.id, sticker.storageKey, sticker.mimeType, sticker.isAnimated, container.images) {
+        if (sticker.isAnimated && MimeTypes.isWebm(sticker.mimeType)) {
+            sticker.storageKey?.let { container.images.file(it) }
+        } else {
+            null
+        }
     }
 
     // One value for the dim, one for the artwork: the scrim only fades, the sticker fades *and*
@@ -199,7 +209,42 @@ fun StickerPreviewContent(
                 .graphicsLayer { alpha = PREVIEW_SCRIM_ALPHA * fade.value }
                 .background(Color.Black),
         )
-        if (request != null) {
+        if (webmFile != null) {
+            var frameReady by remember(webmFile) { mutableStateOf(false) }
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(side)
+                    .graphicsLayer {
+                        alpha = fade.value
+                        scaleX = scale.value
+                        scaleY = scale.value
+                    },
+            ) {
+                // The poster holds the peek until the first frame is decoded, so a long press never
+                // opens on an empty square.
+                if (poster != null) {
+                    Image(
+                        painter = poster,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = if (frameReady) 0f else 1f },
+                    )
+                }
+                // Playback follows the peek's own visibility: while the window is hidden there is
+                // nothing to animate, and the still frame is all the exit transition needs.
+                WebmSticker(
+                    file = webmFile,
+                    animate = state.visible,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                    onFirstFrame = { frameReady = true },
+                )
+            }
+        } else if (request != null) {
             AsyncImage(
                 model = request,
                 contentDescription = null,

@@ -17,13 +17,16 @@ import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -40,6 +43,7 @@ import com.moemo.app.ui.components.MoemoTopAppBar
 import com.moemo.app.ui.components.SettingsNavRow
 import com.moemo.app.ui.components.SettingsRow
 import com.moemo.app.ui.components.SettingsSection
+import com.moemo.app.ui.detail.formatBytes
 import com.moemo.app.ui.theme.LocalThemeController
 import kotlinx.coroutines.launch
 
@@ -63,8 +67,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     container: AppContainer,
+    active: Boolean,
     onOpenAppearance: () -> Unit,
     onOpenFloatingBall: () -> Unit,
+    onOpenStorage: () -> Unit,
     onOpenResources: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
@@ -72,6 +78,12 @@ fun SettingsScreen(
     val save by container.settings.save.collectAsStateWithLifecycle(initialValue = SaveSettings())
     val overlay by container.settings.overlay.collectAsStateWithLifecycle(initialValue = OverlaySettings())
     val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
+    val hideFromRecents by container.settings.hideFromRecents
+        .collectAsStateWithLifecycle(initialValue = false)
+    // Measured when this tab becomes the one on screen, not once at composition: the pager keeps
+    // every tab composed, so a number read on first launch would describe a library the user has
+    // since imported into or deleted from.
+    val storage = rememberStorageUsage(active)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -135,12 +147,41 @@ fun SettingsScreen(
                 },
             )
             Text(
-                text = "点按表情或「装填」→ 按悬浮窗顶部按钮选定的格式（GIF / PNG / JPEG / WEBP/M）" +
+                text = "导入的 WebM / 动图 WebP 会自动转成 GIF（与原分辨率、原帧率，FFmpeg palettegen + Atkinson 抖动）。\n\n" +
+                    "点按表情或「装填」→ 按悬浮窗顶部按钮选定的格式（GIF / PNG / JPEG / WEBP/M）" +
                     "存到「Load」子文件夹（每次先清掉上一次，只留最近一次）；" +
                     "「下载」→ 保留原格式，存到「save」子文件夹（持续累积）。Android 11 及以上无需额外权限。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+
+        SettingsSection("隐私") {
+            SettingsRow(
+                title = "隐藏后台",
+                subtitle = "开启后最近任务里不显示 moemo；桌面图标与正常启动不受影响",
+                action = {
+                    Switch(
+                        checked = hideFromRecents,
+                        onCheckedChange = { hidden ->
+                            scope.launch { container.settings.setHideFromRecents(hidden) }
+                        },
+                    )
+                },
+            )
+        }
+
+        // The total is the reason this is one entry and not a section of rows: the breakdown is a
+        // list, and list-shaped content lives one level down — the same move that took 外观 and
+        // 悬浮球 off this screen. The entry still carries the number, because "how much is moemo
+        // using" is a question the collapsed row should answer without being opened.
+        SettingsSection("存储") {
+            SettingsNavRow(
+                title = STORAGE_TITLE,
+                subtitle = storage?.let { "已用 " + formatBytes(it.total) } ?: "统计中…",
+                icon = Icons.Outlined.Storage,
+                onClick = onOpenStorage,
             )
         }
 
@@ -168,6 +209,7 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(24.dp))
     }
+
 }
 
 /**

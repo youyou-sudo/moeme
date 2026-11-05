@@ -10,8 +10,10 @@ import org.junit.Test
  *
  * A tile is drawn smaller than its 256px poster, so the poster is all a grid ever needs. The preview
  * is drawn several times larger, and settling for the poster there is what makes a peek look soft —
- * so the preview takes the full-resolution original, and only an animation (whose WebM no image
- * decoder here can read) falls back to its playable copy and then to the poster.
+ * so the preview takes the full-resolution original. A GIF or animated WebP is therefore the stored
+ * file itself; a WebM is not an image at all, so the preview plays it with the app's own decoder
+ * ([com.moemo.app.ui.components.WebmSticker]) and this key only names the poster that stands in until
+ * the first frame is ready.
  */
 class StickerPreviewKeyTest {
 
@@ -27,17 +29,17 @@ class StickerPreviewKeyTest {
         assertEquals(GIF_FILE, previewImageKey(sticker))
     }
 
-    /** The WebM itself is unreadable to an image decoder; the playable copy is the sharpest video art there is. */
     @Test
-    fun `a webm previews the playable copy`() {
-        val sticker = sticker(mime = WEBM, storageKey = ORIGINAL, thumbnailKey = POSTER, animatedKey = COPY)
-        assertEquals(COPY, previewImageKey(sticker))
+    fun `a webm previews its poster while the player starts`() {
+        // The animation itself is decoded by the player; the still half of the peek is the poster.
+        val sticker = sticker(mime = WEBM, storageKey = ORIGINAL_WEBM, thumbnailKey = POSTER)
+        assertEquals(POSTER, previewImageKey(sticker))
     }
 
     @Test
-    fun `a webm with no copy yet falls back to the poster`() {
-        val sticker = sticker(mime = WEBM, storageKey = ORIGINAL, thumbnailKey = POSTER, animatedKey = null)
-        assertEquals(POSTER, previewImageKey(sticker))
+    fun `a webm with no poster previews nothing until the first frame decodes`() {
+        val sticker = sticker(mime = WEBM, storageKey = ORIGINAL_WEBM, thumbnailKey = null)
+        assertNull(previewImageKey(sticker))
     }
 
     @Test
@@ -55,7 +57,7 @@ class StickerPreviewKeyTest {
 
     @Test
     fun `a row with no files at all has nothing to preview`() {
-        val sticker = sticker(mime = WEBP, storageKey = null, thumbnailKey = null, animatedKey = null)
+        val sticker = sticker(mime = WEBP, storageKey = null, thumbnailKey = null)
         assertNull(previewImageKey(sticker))
     }
 
@@ -63,7 +65,6 @@ class StickerPreviewKeyTest {
         mime: String,
         storageKey: String?,
         thumbnailKey: String?,
-        animatedKey: String? = null,
         animated: Boolean = mime == GIF || mime == WEBM,
     ) = StickerEntity(
         id = "id",
@@ -71,7 +72,7 @@ class StickerPreviewKeyTest {
         originalFilename = "sticker",
         storageKey = storageKey,
         thumbnailKey = thumbnailKey,
-        animatedKey = animatedKey,
+        animatedKey = null,
         mimeType = mime,
         fileExt = "webp",
         fileSize = null,
@@ -97,8 +98,8 @@ class StickerPreviewKeyTest {
         const val GIF = "image/gif"
         const val WEBP = "image/webp"
         const val ORIGINAL = "stickers/id.webp"
+        const val ORIGINAL_WEBM = "stickers/id.webm"
         const val GIF_FILE = "stickers/id.gif"
         const val POSTER = "stickers/thumb/id.webp"
-        const val COPY = "stickers/anim/id.webp"
     }
 }

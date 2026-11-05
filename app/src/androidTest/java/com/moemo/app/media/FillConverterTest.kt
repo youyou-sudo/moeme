@@ -9,9 +9,12 @@ import android.os.Build
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.moemo.app.data.db.MoemoDatabase
 import com.moemo.app.data.db.StickerEntity
+import com.moemo.app.data.repo.StickerRepository
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -20,6 +23,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -51,6 +55,7 @@ class FillConverterTest {
         sandbox.deleteRecursively()
         check(sandbox.mkdirs() || sandbox.isDirectory) { "cannot create test root $sandbox" }
         File(context.cacheDir, "fill").deleteRecursively()
+        File(context.cacheDir, "fill-tmp").deleteRecursively()
         converter = FillConverter(context)
     }
 
@@ -58,6 +63,7 @@ class FillConverterTest {
     fun tearDown() {
         sandbox.deleteRecursively()
         File(context.cacheDir, "fill").deleteRecursively()
+        File(context.cacheDir, "fill-tmp").deleteRecursively()
     }
 
     // region legacy rows
@@ -328,11 +334,21 @@ class FillConverterTest {
         val frames = framesOf(gif.file)
         assertEquals(2, frames.size)
         frames.forEach { frame ->
-            assertEquals("corner alpha", 0, frame.alphaAt(0, 0))
             assertTrue("duration " + frame.durationMs, frame.durationMs in 80..120)
         }
-        assertColour("gif frame 1", frames[0].argbAt(8, 8), Color.RED)
-        assertColour("gif frame 2", frames[1].argbAt(8, 8), Color.GREEN)
+        // The produced GIF may store a frame as a sub-rectangle (transparent-diff / crop), so it is
+        // read back with the platform still decoder rather than with `Movie`: the deprecated Movie
+        // API stretches each frame to the logical screen, which would report a cropped frame as if
+        // it had filled the canvas. BitmapFactory composites the first frame onto that canvas, which
+        // is what every gallery and chat app does with the file.
+        val firstFrame = BitmapFactory.decodeFile(gif.file.absolutePath)
+        assertNotNull("the produced GIF must decode", firstFrame)
+        try {
+            assertEquals("corner alpha", 0, Color.alpha(firstFrame.getPixel(0, 0)))
+            assertColour("gif frame 1", firstFrame.getPixel(8, 8), Color.RED)
+        } finally {
+            firstFrame.recycle()
+        }
 
         // WEBP/M with a WebM source: already the animated canonical container, so it is handed
         // through byte for byte rather than re-encoded.
@@ -362,6 +378,126 @@ class FillConverterTest {
         )
         assertColour("jpeg centre", jpegBitmap.getPixel(9, 9), Color.RED)
         jpegBitmap.recycle()
+    }
+
+    // region fixed GIF conversion
+
+    @Test
+    fun gifConversionKeepsTheSourceCanvasAndFrameTiming() {
+        // The FFmpeg graph the bot uses changes the container and nothing else: same canvas, same
+        // number of frames, same total playing time. There is no tier to pick any more, so this is
+        // the contract every conversion has to meet.
+        assumeTrue(WebmTranscoder.isSupported())
+        val source = movingSquareWebm("fixed.webm", size = 96, frames = 6)
+
+        val prepared = converter.prepare(sticker("gif-fixed", "webm"), source, FillFormat.GIF)
+
+        val frames = framesOf(prepared.file)
+        assertEquals(6, frames.size)
+        assertEquals(96, frames[0].width)
+        assertEquals(96, frames[0].height)
+        assertEquals(600, frames.sumOf { it.durationMs })
+    }
+
+    @Test
+    fun gifConversionIsCachedPerSticker() {
+        // One conversion per sticker and container: the fill path and the import-time warm-up must
+        // land on the same file, and a second tap must not pay for a second FFmpeg run.
+        assumeTrue(WebmTranscoder.isSupported())
+        val source = movingSquareWebm("fixed-cache.webm", size = 64, frames = 3)
+        val row = sticker("gif-fixed-cache", "webm")
+
+        val first = converter.prepare(row, source, FillFormat.GIF)
+        check(first.file.setLastModified(CACHED_MTIME))
+        val second = converter.prepare(row, source, FillFormat.GIF)
+
+        assertEquals(first.file.absolutePath, second.file.absolutePath)
+        assertEquals(CACHED_MTIME, second.file.lastModified())
+        assertEquals("gif", second.file.extension)
+    }
+
+    @Test
+    fun fillingAsPngOrJpegKeepsTheWarmGifAndIsNotCached() {
+        // The import warm-up converts animations to GIF ahead of the first fill. Filling the same
+        // sticker as PNG once used to delete that file (the cache kept one container per sticker),
+        // so switching back to GIF re-encoded a multi-second animation behind a tap.
+        assumeTrue(WebmTranscoder.isSupported())
+        val source = movingSquareWebm("keep-warm.webm", size = 64, frames = 3)
+        val row = sticker("gif-keep-warm", "webm")
+
+        val warm = converter.prepare(row, source, FillFormat.GIF)
+        check(warm.file.setLastModified(CACHED_MTIME))
+
+        val png = converter.prepare(row, source, FillFormat.PNG)
+        assertTrue("PNG fills are one-off, not cached", png.ephemeral)
+        val jpeg = converter.prepare(row, source, FillFormat.JPEG)
+        assertTrue("JPEG fills are one-off, not cached", jpeg.ephemeral)
+        val pngAgain = converter.prepare(row, source, FillFormat.PNG)
+        assertNotEquals("PNG must not reuse a cache entry", png.file.absolutePath, pngAgain.file.absolutePath)
+
+        val again = converter.prepare(row, source, FillFormat.GIF)
+        assertEquals(warm.file.absolutePath, again.file.absolutePath)
+        assertEquals("the warm GIF was re-encoded", CACHED_MTIME, again.file.lastModified())
+    }
+
+    // endregion
+
+    // region import-time conversion
+
+    @Test
+    fun importedAnimationsAreConvertedToGifAheadOfTheFirstFill() = runBlocking {
+        // The conversion now happens when the file arrives, not on the first tap: this is the pass
+        // that makes the tap a copy. It must leave a real GIF in the fill cache, ready for the same
+        // cache lookup a fill performs.
+        assumeTrue(WebmTranscoder.isSupported())
+        val source = animatedWebm("import.webm")
+        val databaseName = "fill-warmup-test.db"
+        context.deleteDatabase(databaseName)
+        val database = MoemoDatabase.build(context, databaseName)
+        try {
+            val images = ImageStore(context, sandbox)
+            val stickers = StickerRepository(database, images)
+            val webmId = UUID.randomUUID().toString()
+            val webmKey = images.stickerKey(webmId, "webm")
+            images.file(webmKey).parentFile?.mkdirs()
+            images.file(webmKey).writeBytes(source.readBytes())
+            val webmRow = sticker(webmId, "webm").copy(storageKey = webmKey)
+
+            // A GIF needs no conversion: it already is what a fill would write.
+            val gifSource = animatedGif("already.gif")
+            val gifId = UUID.randomUUID().toString()
+            val gifKey = images.stickerKey(gifId, "gif")
+            images.file(gifKey).parentFile?.mkdirs()
+            images.file(gifKey).writeBytes(gifSource.readBytes())
+            val gifRow = sticker(gifId, "gif").copy(storageKey = gifKey)
+
+            stickers.addAll(listOf(webmRow, gifRow))
+
+            convertImportedAnimationsToGif(
+                converter = converter,
+                imageStore = images,
+                stickers = stickers,
+                stickerIds = listOf(webmRow.id, gifRow.id),
+            )
+
+            val warm = File(context.cacheDir, "fill").listFiles()
+                ?.filter { it.name.startsWith(webmRow.id) && it.extension == "gif" }
+                .orEmpty()
+            assertEquals("the import must leave one GIF in the fill cache", 1, warm.size)
+            val gif = warm.single()
+            assertTrue("the warmed GIF must not be empty", gif.length() > 0)
+            assertEquals("the warmed GIF must still be the animation", 2, framesOf(gif).size)
+
+            // The GIF source is passed through by a fill, so warming it would only encode work that
+            // is thrown away.
+            val gifWarm = File(context.cacheDir, "fill").listFiles()
+                ?.filter { it.name.startsWith(gifRow.id) }
+                .orEmpty()
+            assertEquals("a GIF import must not be converted again", 0, gifWarm.size)
+        } finally {
+            database.close()
+            context.deleteDatabase(databaseName)
+        }
     }
 
     // endregion
@@ -440,6 +576,58 @@ class FillConverterTest {
             target.writeBytes(bytes!!)
         }
         return target
+    }
+
+    /** An opaque WebM: a gradient background with a bright square that moves each frame. */
+    private fun movingSquareWebm(
+        name: String,
+        size: Int = 64,
+        width: Int = size,
+        height: Int = size,
+        frames: Int,
+    ): File {
+        val target = File(sandbox, name)
+        WebmTranscoder.Encoder(width, height).use { encoder ->
+            for (frame in 0 until frames) {
+                check(encoder.addFrame(gradientFrame(width, height, frame, noisy = false), 100))
+            }
+            val bytes = encoder.finish()
+            assertNotNull("webm encoder produced nothing", bytes)
+            target.writeBytes(bytes!!)
+        }
+        return target
+    }
+
+    /** One opaque RGBA frame: a gradient, a moving bright square, and optionally per-frame noise. */
+    private fun gradientFrame(width: Int, height: Int, frame: Int, noisy: Boolean): ByteArray {
+        val out = ByteArray(width * height * 4)
+        var seed = 0x9E3779B9L + frame * 7919L
+        val squareX = (frame * 3) % maxOf(1, width - 4)
+        val squareY = (frame * 2) % maxOf(1, height - 4)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                var red = x * 255 / maxOf(1, width - 1)
+                var green = y * 255 / maxOf(1, height - 1)
+                var blue = 96
+                if (x in squareX until squareX + 4 && y in squareY until squareY + 4) {
+                    red = 255
+                    green = 240
+                    blue = 40
+                }
+                if (noisy) {
+                    seed = seed * 1664525L + 1013904223L
+                    red = (red + (seed ushr 16).toInt()) and 0xFF
+                    green = (green + (seed ushr 8).toInt()) and 0xFF
+                    blue = (blue + seed.toInt()) and 0xFF
+                }
+                val at = (y * width + x) * 4
+                out[at] = red.toByte()
+                out[at + 1] = green.toByte()
+                out[at + 2] = blue.toByte()
+                out[at + 3] = 0xFF.toByte()
+            }
+        }
+        return out
     }
 
     /** One RGBA frame: transparent border, opaque [color] square in the middle. */

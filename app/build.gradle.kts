@@ -65,6 +65,10 @@ android {
             "/META-INF/{AL2.0,LGPL2.1}",
             "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
         )
+        // gifsicle is executed as a child process, not loaded with dlopen: it has to exist as a file
+        // on disk, and Android only allows executing files in the read-only native library directory
+        // — which is only populated when the libraries are extracted from the APK at install time.
+        jniLibs.useLegacyPackaging = true
     }
 
     // The OCR .onnx models are deliberately *not* in `noCompress`: PaddleOcr reads them whole
@@ -114,6 +118,10 @@ dependencies {
     implementation(libs.coil.gif)
     implementation(libs.material.color.utilities)
     implementation(libs.reorderable)
+
+    // WebM / animated WebP to GIF: the bot's FFmpeg command, run through FFmpegKitNext. The AAR is
+    // not published; it is built locally and resolved from third_party/ffmpeg-kit-next-maven.
+    implementation(libs.ffmpeg.kit.next)
 
     // On-device PaddleOCR (PP-OCR) inference for the OCR text field.
     implementation(libs.onnxruntime.android)

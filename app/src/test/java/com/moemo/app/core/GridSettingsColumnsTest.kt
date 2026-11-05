@@ -6,7 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 每行图片数量在 1..9 之间逐档可调，越界的值吸附到最近的一端。
+ * 主列表每行图片数量在 3..9 之间逐档可调，越界的值吸附到最近的一端。
+ *
+ * 3 是列表的下限：一屏只放一两张时每张都要占满宽度，翻起来比缩略图还累。悬浮窗是另一套列数
+ * （[com.moemo.app.data.repo.OverlaySettings.windowColumns]，下限 2），见 OverlaySettingsSizeTest。
  *
  * 这个值直接就是网格的列数：写进 preferences 的必须是网格能渲染的列数，0 列或 10 列会让
  * LazyVerticalGrid 收到一个它没法布局的参数；同时也不能把用户选中的偶数偷偷改成奇数——那样
@@ -15,8 +18,8 @@ import org.junit.Test
 class GridSettingsColumnsTest {
 
     @Test
-    fun `the adjustable range is 1 to 9 and the default sits inside it`() {
-        assertEquals(1, GridSettings.MIN_COLUMNS)
+    fun `the adjustable range is 3 to 9 and the default sits inside it`() {
+        assertEquals(3, GridSettings.MIN_COLUMNS)
         assertEquals(9, GridSettings.MAX_COLUMNS)
         assertEquals(4, GridSettings.DEFAULT_COLUMNS)
         assertTrue(
@@ -55,7 +58,7 @@ class GridSettingsColumnsTest {
         for (count in -8..20) {
             val clamped = GridSettings.clampColumns(count)
             assertTrue(
-                "clampColumns($count) = $clamped is outside 1..9",
+                "clampColumns($count) = $clamped is outside 3..9",
                 clamped in GridSettings.MIN_COLUMNS..GridSettings.MAX_COLUMNS,
             )
         }

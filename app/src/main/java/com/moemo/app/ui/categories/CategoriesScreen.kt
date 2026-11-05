@@ -60,12 +60,15 @@ import com.moemo.app.media.ImageStore
 import com.moemo.app.ui.components.CATEGORY_AVATAR_CORNER
 import com.moemo.app.ui.components.CATEGORY_AVATAR_SIZE
 import com.moemo.app.ui.components.CategoryAvatar
+import com.moemo.app.ui.components.categoryAvatarsAnimate
+import com.moemo.app.ui.components.rememberResumed
 import com.moemo.app.ui.components.LocalMessages
 import com.moemo.app.ui.components.MoemoTopAppBar
 import com.moemo.app.ui.components.PredictiveBackAlertDialog
 import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.UNCATEGORIZED_ID
 import com.moemo.app.ui.components.rememberPressFeedback
+import com.moemo.app.ui.theme.LocalReduceMotion
 import com.moemo.app.ui.theme.effects
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -74,6 +77,11 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 fun CategoriesScreen(
     container: AppContainer,
     onOpenCategory: (categoryId: String, initiallyEmpty: Boolean) -> Unit,
+    /**
+     * 这一页是否当前正在显示（当前 tab 且没有被详情盖住）。三页始终 composed，分类头像要靠它停下
+     * 非当前页的动图解码——见 [categoryAvatarsAnimate]。
+     */
+    active: Boolean = true,
 ) {
     val viewModel: CategoriesViewModel = viewModel(
         factory = viewModelFactory { initializer { CategoriesViewModel(container) } },
@@ -93,6 +101,11 @@ fun CategoriesScreen(
     var nameInput by remember { mutableStateOf("") }
 
     LaunchedEffect(viewModel) { viewModel.messages.collect { messages.show(it) } }
+
+    // 分类头像的页面级门控：复用网格同一套判定（当前页 + 窗口前台 + 未开 reduceMotion），列表行再把
+    // 自己的拖动状态与它求与（见 [categoryAvatarsAnimate]）。
+    val windowResumed = rememberResumed()
+    val reduceMotion = LocalReduceMotion.current
 
     val haptics = LocalHapticFeedback.current
     val listState = rememberLazyListState()
@@ -123,6 +136,9 @@ fun CategoriesScreen(
                             imageStore = container.images,
                             avatar = null,
                             isDragging = false,
+                            pageActive = active,
+                            windowResumed = windowResumed,
+                            reduceMotion = reduceMotion,
                             draggableHandle = null,
                             onClick = { onOpenCategory(UNCATEGORIZED_ID, uncategorized == 0) },
                             onEdit = null,
@@ -136,6 +152,9 @@ fun CategoriesScreen(
                                 imageStore = container.images,
                                 avatar = previews[category.id],
                                 isDragging = isDragging,
+                                pageActive = active,
+                                windowResumed = windowResumed,
+                                reduceMotion = reduceMotion,
                                 modifier = Modifier.longPressDraggableHandle(
                                     onDragStarted = {
                                         haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
@@ -295,6 +314,9 @@ private fun CategoryRow(
     imageStore: ImageStore,
     avatar: CategoryPreview?,
     isDragging: Boolean,
+    pageActive: Boolean,
+    windowResumed: Boolean,
+    reduceMotion: Boolean,
     draggableHandle: (@Composable () -> Unit)?,
     onClick: (() -> Unit)?,
     onEdit: (() -> Unit)?,
@@ -343,9 +365,14 @@ private fun CategoryRow(
             imageStore = imageStore,
             size = CATEGORY_AVATAR_SIZE,
             corner = CATEGORY_AVATAR_CORNER,
-            // A row being dragged is under the finger and moving: a running animation there is noise
-            // on top of motion the user is already controlling, and the poster is the same picture.
-            animate = !isDragging,
+            // 两个理由求与：页面活跃（[categoryAvatarsAnimate]）与「拖动时不播」。被拖动的行在手指下
+            // 移动，再叠一层运动是噪音，poster 已经是同一张画。
+            animate = categoryAvatarsAnimate(
+                pageActive = pageActive,
+                windowResumed = windowResumed,
+                reduceMotion = reduceMotion,
+                dragging = isDragging,
+            ),
         )
         Column(
             modifier = Modifier

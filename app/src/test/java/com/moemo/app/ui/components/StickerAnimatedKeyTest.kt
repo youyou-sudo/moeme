@@ -8,69 +8,56 @@ import org.junit.Test
 /**
  * 网格里那张「会动的图」到底读哪个文件。
  *
- * The library stores animated stickers as WebM, which no image decoder here can read, so a tile has
- * to play an animated WebP copy instead. This order is what decides whether a library of animations
- * moves or sits still: the copy recorded on the row, then one just built for the tile, and only then
- * the original — and the original only for containers the loader can play itself.
+ * The library keeps one file per sticker and shows exactly that file: a GIF or animated WebP is a
+ * picture container the image loader plays by itself, so the stored file is what a tile asks for. A
+ * WebM is not: no image decoder here reads it, so the tile decodes the stored file through the app's
+ * own player ([WebmSticker]) and this key stays null — handing the WebM to the loader would draw
+ * nothing at all, which is why the blank-tile case must not come back.
+ *
+ * A still never plays, and a paused surface (the poster state) asks for nothing.
  */
 class StickerAnimatedKeyTest {
 
     @Test
-    fun `a webm animation plays the copy recorded on the row`() {
-        val sticker = sticker(mime = WEBM, animated = true, animatedKey = COPY)
-        assertEquals(COPY, stickerAnimatedKey(sticker, animate = true, builtKey = null))
+    fun `a gif plays the stored file itself`() {
+        // One file per sticker: the original is the animation, not a downscaled copy of it.
+        val sticker = sticker(mime = GIF, animated = true)
+        assertEquals("stickers/id.gif", stickerAnimatedKey(sticker, animate = true))
     }
 
     @Test
-    fun `a webm with no recorded copy plays the one just built`() {
-        // The case that used to show a static poster: the row carried no key, and until the tile
-        // built one there was nothing the image loader could read at all.
-        val sticker = sticker(mime = WEBM, animated = true, animatedKey = null)
-        assertEquals(COPY, stickerAnimatedKey(sticker, animate = true, builtKey = COPY))
+    fun `an animated webp plays the stored file itself`() {
+        val sticker = sticker(mime = WEBP, animated = true)
+        assertEquals("stickers/id.webp", stickerAnimatedKey(sticker, animate = true))
     }
 
     @Test
-    fun `a webm with neither copy has nothing to play yet`() {
-        // Deliberately not the original: Coil cannot decode a WebM, so handing it over draws nothing.
-        val sticker = sticker(mime = WEBM, animated = true, animatedKey = null)
-        assertNull(stickerAnimatedKey(sticker, animate = true, builtKey = null))
+    fun `a webm is never handed to the image loader`() {
+        // The tile has a player for it (see WebmSticker); Coil cannot decode a WebM, so this answer
+        // has to be null or the tile would be blank.
+        assertNull(stickerAnimatedKey(sticker(mime = WEBM, animated = true), animate = true))
     }
 
     @Test
-    fun `a gif animation plays its own original while no copy exists`() {
-        val sticker = sticker(mime = GIF, animated = true, animatedKey = null)
-        assertEquals(GIF_FILE, stickerAnimatedKey(sticker, animate = true, builtKey = null))
+    fun `a still never plays`() {
+        assertNull(stickerAnimatedKey(sticker(mime = WEBP, animated = false), animate = true))
+        assertNull(stickerAnimatedKey(sticker(mime = PNG, animated = false), animate = true))
     }
 
     @Test
-    fun `an animated webp plays its own original while no copy exists`() {
-        val sticker = sticker(mime = WEBP, animated = true, animatedKey = null)
-        assertEquals(WEBP_FILE, stickerAnimatedKey(sticker, animate = true, builtKey = null))
+    fun `pausing falls back to the poster`() {
+        assertNull(stickerAnimatedKey(sticker(mime = GIF, animated = true), animate = false))
     }
 
     @Test
-    fun `a still never plays even with a copy behind it`() {
-        val sticker = sticker(mime = WEBP, animated = false, animatedKey = COPY)
-        assertNull(stickerAnimatedKey(sticker, animate = true, builtKey = COPY))
-    }
-
-    @Test
-    fun `pausing or selecting falls back to the poster`() {
-        val sticker = sticker(mime = WEBM, animated = true, animatedKey = COPY)
-        assertNull(stickerAnimatedKey(sticker, animate = false, builtKey = COPY))
-        assertNull(stickerAnimatedKey(sticker, animate = false, builtKey = null))
-    }
-
-    @Test
-    fun `a row with no original has nothing to play`() {
-        val sticker = sticker(mime = GIF, animated = true, animatedKey = null, storageKey = null)
-        assertNull(stickerAnimatedKey(sticker, animate = true, builtKey = null))
+    fun `a row whose file is gone has nothing to play`() {
+        val sticker = sticker(mime = GIF, animated = true, storageKey = null)
+        assertNull(stickerAnimatedKey(sticker, animate = true))
     }
 
     private fun sticker(
         mime: String,
         animated: Boolean,
-        animatedKey: String?,
         storageKey: String? = "stickers/id." + extensionFor(mime),
     ) = StickerEntity(
         id = "id",
@@ -78,7 +65,7 @@ class StickerAnimatedKeyTest {
         originalFilename = "sticker." + extensionFor(mime),
         storageKey = storageKey,
         thumbnailKey = "stickers/thumb/id.webp",
-        animatedKey = animatedKey,
+        animatedKey = null,
         mimeType = mime,
         fileExt = extensionFor(mime),
         fileSize = null,
@@ -109,8 +96,6 @@ class StickerAnimatedKeyTest {
         const val WEBM = "video/webm"
         const val GIF = "image/gif"
         const val WEBP = "image/webp"
-        const val COPY = "stickers/anim/id.webp"
-        const val GIF_FILE = "stickers/id.gif"
-        const val WEBP_FILE = "stickers/id.webp"
+        const val PNG = "image/png"
     }
 }

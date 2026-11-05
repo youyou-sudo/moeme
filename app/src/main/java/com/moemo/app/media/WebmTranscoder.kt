@@ -85,7 +85,8 @@ object WebmTranscoder {
     }
 
     /**
-     * An animated WebM opened for reading. Frames come out as fully composited RGBA.
+     * An animated WebM opened for reading. Frames come out as fully composited RGBA, straight alpha
+     * unless [Decoder.nextFrame] is asked for premultiplied pixels.
      *
      * [close] is idempotent because an [AnimatedFrames] walk releases the decoder when it ends and
      * the caller's `use` closes it once more. Calling the native close twice would free the
@@ -102,11 +103,21 @@ object WebmTranscoder {
 
         private var handle: Long = handle
 
-        /** Decodes the next frame into [out] (width * height * 4 bytes). Returns its timestamp in
-         * milliseconds, -1 at the end, or -2 on error. A closed decoder reports the end. */
-        fun nextFrame(out: ByteArray): Int {
+        /**
+         * Decodes the next frame into [out] (width * height * 4 bytes). Returns its timestamp in
+         * milliseconds, -1 at the end, or -2 on error. A closed decoder reports the end.
+         *
+         * [premultiplied] asks the native side to multiply colour by alpha before handing the frame
+         * over. A GIF or WebP encoder wants straight alpha; a frame on its way into an Android
+         * `Bitmap` that `Canvas` will draw must be premultiplied, or the draw is refused outright.
+         */
+        fun nextFrame(out: ByteArray, premultiplied: Boolean = false): Int {
             val current = synchronized(lock) { handle }
-            return if (current == 0L) END_TIMESTAMP else nativeNextFrame(current, out)
+            return if (current == 0L) {
+                END_TIMESTAMP
+            } else {
+                nativeNextFrame(current, out, premultiplied)
+            }
         }
 
         /** Releases the native decoder once; later calls are no-ops. */
@@ -155,7 +166,7 @@ object WebmTranscoder {
 
     private external fun nativeInfo(handle: Long): IntArray?
 
-    private external fun nativeNextFrame(handle: Long, rgbaOut: ByteArray): Int
+    private external fun nativeNextFrame(handle: Long, rgbaOut: ByteArray, premultiply: Boolean): Int
 
     private external fun nativeClose(handle: Long)
 }

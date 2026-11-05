@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.moemo.app.media.FillFormat
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -50,11 +51,31 @@ data class OverlaySettings(
     /** 贴边时把悬浮球收成一半露在屏幕外，悬浮窗关闭并且悬浮球闲置两秒后自动收起。 */
     val edgeHalfHide: Boolean = true,
     val ballSizeDp: Int = DEFAULT_BALL_SIZE_DP,
-    val ballCornerRadiusDp: Int = DEFAULT_BALL_CORNER_DP,
+    /**
+     * 悬浮球的圆角：球半径的百分比，0 是直角，100 是正圆。
+     *
+     * 存比例而不是 dp，是因为同一个 dp 在大球上看起来更方。只有比例能保证「调成圆形」这件事
+     * 在球放大之后仍然成立——这正是从 dp 换过来的原因。
+     */
+    val ballCornerPercent: Int = DEFAULT_BALL_CORNER_PERCENT,
     val ballImagePath: String? = null,
     val windowBounds: WindowBounds? = null,
+    /**
+     * 悬浮窗每行几张。和主列表的 [GridSettings.columns] 是两个设置：窗口比屏幕小得多，
+     * 3–9 列的下限放在这里会挤成一团，所以窗口允许到 2 列。
+     */
+    val windowColumns: Int = DEFAULT_WINDOW_COLUMNS,
 ) {
     companion object {
+        const val DEFAULT_WINDOW_COLUMNS = 4
+
+        /** 悬浮窗的下限：窗口很小，2 列还看得清，1 列一屏只有一张。 */
+        const val MIN_WINDOW_COLUMNS = 2
+        const val MAX_WINDOW_COLUMNS = 9
+
+        fun clampWindowColumns(columns: Int): Int =
+            columns.coerceIn(MIN_WINDOW_COLUMNS, MAX_WINDOW_COLUMNS)
+
         const val DEFAULT_BALL_SIZE_DP = 56
 
         /**
@@ -63,28 +84,46 @@ data class OverlaySettings(
          */
         const val MIN_BALL_SIZE_DP = 24
         const val MAX_BALL_SIZE_DP = 120
-        const val DEFAULT_BALL_CORNER_DP = 0
-        const val MIN_BALL_CORNER_DP = 0
-        const val MAX_BALL_CORNER_DP = 60
+
+        /** 圆角按比例存：100% 恰好是半个球边长，也就是正圆；0 是直角。 */
+        const val DEFAULT_BALL_CORNER_PERCENT = 0
+        const val MIN_BALL_CORNER_PERCENT = 0
+        const val MAX_BALL_CORNER_PERCENT = 100
 
         fun clampBallSize(dp: Int) = dp.coerceIn(MIN_BALL_SIZE_DP, MAX_BALL_SIZE_DP)
 
-        fun clampBallCorner(dp: Int) = dp.coerceIn(MIN_BALL_CORNER_DP, MAX_BALL_CORNER_DP)
+        fun clampBallCornerPercent(percent: Int) =
+            percent.coerceIn(MIN_BALL_CORNER_PERCENT, MAX_BALL_CORNER_PERCENT)
+
+        /**
+         * 旧版本把圆角存成 dp，升级时按当时那一对「dp 与球大小」折成比例，外观不会跳。
+         *
+         * 100% 是半个球边长，所以 `dp / (边长 / 2)` 就是百分比。球大小为 0 时按 1 处理，
+         * 让这个函数对任何输入都只返回一个合法比例。
+         */
+        fun cornerPercentOf(cornerDp: Int, ballSizeDp: Int): Int = clampBallCornerPercent(
+            (cornerDp * 200f / ballSizeDp.coerceAtLeast(1)).roundToInt(),
+        )
     }
 }
 
 /**
- * 每行图片数量，[MIN_COLUMNS]..[MAX_COLUMNS] 之间每一档都可选，不跳档。
+ * 主列表每行图片数量，[MIN_COLUMNS]..[MAX_COLUMNS] 之间每一档都可选，不跳档。
  *
  * 早先只允许奇数（3/5/7/9），好处是屏幕正中永远落在中间那一列上；现在改成逐档可选，
  * 偶数行在正中会留一条缝——这是让每一档都能直接选中的代价，不是疏忽。
+ *
+ * 下限是 3：一屏只放一两张时，每张都要占满宽度、列表一屏看不到几张，翻起来比缩略图还累。
+ * 悬浮窗是另一套列数（[OverlaySettings.windowColumns]），窗口小，下限可以到 2。
  */
 data class GridSettings(
     val columns: Int = DEFAULT_COLUMNS,
 ) {
     companion object {
         const val DEFAULT_COLUMNS = 4
-        const val MIN_COLUMNS = 1
+
+        /** 主列表的下限：再少就不像网格了，一屏看不到几张。 */
+        const val MIN_COLUMNS = 3
         const val MAX_COLUMNS = 9
 
         /** 范围外的值（旧数据、手改的 preferences、将来的越界写入）吸附到最近的一端。 */
@@ -122,8 +161,7 @@ class SettingsRepository(private val context: Context) {
         val TEXT_SCALE = floatPreferencesKey("theme.textScale")
         val CUSTOM_SEEDS = stringPreferencesKey("theme.customSeeds")
         val LEGACY_MIGRATED = booleanPreferencesKey("legacy.migrated")
-        val TRANSCODE_VERSION = intPreferencesKey("media.transcodeVersion")
-
+    
         val SAVE_DIR = stringPreferencesKey("save.relativeDir")
         val SAVE_TREE_URI = stringPreferencesKey("save.treeUri")
         val SAVE_FILL_FORMAT = stringPreferencesKey("save.fillFormat")
@@ -133,7 +171,10 @@ class SettingsRepository(private val context: Context) {
         val OVERLAY_HIDE_BALL = booleanPreferencesKey("overlay.hideBallOnWindowOpen")
         val OVERLAY_EDGE_HALF_HIDE = booleanPreferencesKey("overlay.edgeHalfHide")
         val OVERLAY_BALL_SIZE = intPreferencesKey("overlay.ballSizeDp")
-        val OVERLAY_BALL_CORNER = intPreferencesKey("overlay.ballCornerRadiusDp")
+        val OVERLAY_BALL_CORNER_PERCENT = intPreferencesKey("overlay.ballCornerPercent")
+
+        /** 旧版本按 dp 存的圆角。只为折算成比例而读，写入已经换到上面那个键。 */
+        val OVERLAY_BALL_CORNER_LEGACY = intPreferencesKey("overlay.ballCornerRadiusDp")
         val OVERLAY_BALL_IMAGE = stringPreferencesKey("overlay.ballImagePath")
         val OVERLAY_WINDOW_X = intPreferencesKey("overlay.window.x")
         val OVERLAY_WINDOW_Y = intPreferencesKey("overlay.window.y")
@@ -141,6 +182,9 @@ class SettingsRepository(private val context: Context) {
         val OVERLAY_WINDOW_H = intPreferencesKey("overlay.window.height")
 
         val GRID_COLUMNS = intPreferencesKey("grid.columns")
+        val OVERLAY_WINDOW_COLUMNS = intPreferencesKey("overlay.windowColumns")
+
+        val HIDE_FROM_RECENTS = booleanPreferencesKey("privacy.hideFromRecents")
     }
 
     // region theme
@@ -291,13 +335,24 @@ class SettingsRepository(private val context: Context) {
         } else {
             null
         }
+        val ballSize = OverlaySettings.clampBallSize(
+            prefs[Keys.OVERLAY_BALL_SIZE] ?: OverlaySettings.DEFAULT_BALL_SIZE_DP,
+        )
         OverlaySettings(
             enabled = prefs[Keys.OVERLAY_ENABLED] ?: false,
+            windowColumns = OverlaySettings.clampWindowColumns(
+                prefs[Keys.OVERLAY_WINDOW_COLUMNS] ?: OverlaySettings.DEFAULT_WINDOW_COLUMNS,
+            ),
             hideBallOnWindowOpen = prefs[Keys.OVERLAY_HIDE_BALL] ?: true,
             edgeHalfHide = prefs[Keys.OVERLAY_EDGE_HALF_HIDE] ?: true,
-            ballSizeDp = OverlaySettings.clampBallSize(prefs[Keys.OVERLAY_BALL_SIZE] ?: OverlaySettings.DEFAULT_BALL_SIZE_DP),
-            ballCornerRadiusDp = OverlaySettings.clampBallCorner(
-                prefs[Keys.OVERLAY_BALL_CORNER] ?: OverlaySettings.DEFAULT_BALL_CORNER_DP,
+            ballSizeDp = ballSize,
+            // The legacy fallback only covers the window between launch and the one-shot
+            // migration; it derives the same percentage that migration writes.
+            ballCornerPercent = prefs[Keys.OVERLAY_BALL_CORNER_PERCENT]?.let {
+                OverlaySettings.clampBallCornerPercent(it)
+            } ?: OverlaySettings.cornerPercentOf(
+                cornerDp = prefs[Keys.OVERLAY_BALL_CORNER_LEGACY] ?: 0,
+                ballSizeDp = ballSize,
             ),
             ballImagePath = prefs[Keys.OVERLAY_BALL_IMAGE],
             windowBounds = bounds,
@@ -316,8 +371,27 @@ class SettingsRepository(private val context: Context) {
     suspend fun setBallSizeDp(dp: Int) =
         context.settingsDataStore.edit { it[Keys.OVERLAY_BALL_SIZE] = OverlaySettings.clampBallSize(dp) }
 
-    suspend fun setBallCornerRadiusDp(dp: Int) =
-        context.settingsDataStore.edit { it[Keys.OVERLAY_BALL_CORNER] = OverlaySettings.clampBallCorner(dp) }
+    suspend fun setBallCornerPercent(percent: Int) = context.settingsDataStore.edit {
+        it[Keys.OVERLAY_BALL_CORNER_PERCENT] = OverlaySettings.clampBallCornerPercent(percent)
+    }
+
+    /**
+     * 把旧版本按 dp 存的圆角折算成比例，只做一次。
+     *
+     * 折算要一对「当时的 dp 与球大小」，晚一步算就可能对不上：用户已经拖过尺寸滑块了。
+     * 所以启动时立刻换算并删掉旧键，之后的读取只有一个来源。
+     */
+    suspend fun migrateBallCornerToPercent() = context.settingsDataStore.edit { prefs ->
+        if (prefs[Keys.OVERLAY_BALL_CORNER_PERCENT] != null) return@edit
+        val ballSize = OverlaySettings.clampBallSize(
+            prefs[Keys.OVERLAY_BALL_SIZE] ?: OverlaySettings.DEFAULT_BALL_SIZE_DP,
+        )
+        prefs[Keys.OVERLAY_BALL_CORNER_PERCENT] = OverlaySettings.cornerPercentOf(
+            cornerDp = prefs[Keys.OVERLAY_BALL_CORNER_LEGACY] ?: 0,
+            ballSizeDp = ballSize,
+        )
+        prefs.remove(Keys.OVERLAY_BALL_CORNER_LEGACY)
+    }
 
     suspend fun setBallImagePath(path: String?) = context.settingsDataStore.edit { prefs ->
         if (path == null) prefs.remove(Keys.OVERLAY_BALL_IMAGE) else prefs[Keys.OVERLAY_BALL_IMAGE] = path
@@ -343,6 +417,11 @@ class SettingsRepository(private val context: Context) {
     suspend fun setGridColumns(columns: Int) =
         context.settingsDataStore.edit { it[Keys.GRID_COLUMNS] = GridSettings.clampColumns(columns) }
 
+    /** 悬浮窗自己的列数；窗口里的捏合写的是这个键，不是主列表的那个。 */
+    suspend fun setWindowColumns(columns: Int) = context.settingsDataStore.edit { prefs ->
+        prefs[Keys.OVERLAY_WINDOW_COLUMNS] = OverlaySettings.clampWindowColumns(columns)
+    }
+
     // endregion
 
     // region legacy
@@ -354,14 +433,19 @@ class SettingsRepository(private val context: Context) {
 
     // endregion
 
-    // region transcode
+    // region privacy
 
-    /** Version of the animated-image encoder whose copies are currently on disk. */
-    val transcodeVersion: Flow<Int> =
-        context.settingsDataStore.data.map { it[Keys.TRANSCODE_VERSION] ?: 0 }
+    /**
+     * 设置 → 隐私的「隐藏后台」：开启后最近任务里不显示 moemo。
+     *
+     * 只存意图，不存结果：这个开关最终写在**任务**上（见 `MainActivity`），而任务比进程活得久，
+     * 它的状态不能反过来当作设置的来源。
+     */
+    val hideFromRecents: Flow<Boolean> =
+        context.settingsDataStore.data.map { it[Keys.HIDE_FROM_RECENTS] ?: false }
 
-    suspend fun setTranscodeVersion(version: Int) =
-        context.settingsDataStore.edit { it[Keys.TRANSCODE_VERSION] = version }
+    suspend fun setHideFromRecents(hidden: Boolean) =
+        context.settingsDataStore.edit { it[Keys.HIDE_FROM_RECENTS] = hidden }
 
     // endregion
 }

@@ -13,8 +13,9 @@ import org.junit.Test
  * That is what the gesture promises the user — bigger or smaller tiles, in exchange for a whole
  * number of columns — and it is why the count is derived from the total zoom rather than counted up
  * per step: a rate accumulates rounding error and hands back a grid a column or two off what the
- * fingers say. The count also has to stay inside 1..9, because a grid asked to lay out 0 or 10
- * columns is not a grid the lazy layout can draw at all.
+ * fingers say. The count also has to stay inside the grid's own range — 3..9 for the main list,
+ * 2..9 for the floating window — because a grid asked to lay out 0 or 10 columns is not a grid the
+ * lazy layout can draw at all, and one column is not a grid at all.
  */
 class PinchColumnsTest {
 
@@ -23,14 +24,16 @@ class PinchColumnsTest {
         // Bigger tiles, so fewer of them fit.
         assertEquals(3, columnsForZoom(columns = 6, zoom = 2f))
         assertEquals(4, columnsForZoom(columns = 8, zoom = 2f))
-        assertEquals(2, columnsForZoom(columns = 4, zoom = 2f))
+        // Two is below the main list's floor; the grid stops at three columns, not two.
+        assertEquals(3, columnsForZoom(columns = 4, zoom = 2f))
     }
 
     @Test
     fun `squeezing the fingers together draws more columns`() {
         assertEquals(8, columnsForZoom(columns = 4, zoom = 0.5f))
         assertEquals(6, columnsForZoom(columns = 3, zoom = 0.5f))
-        assertEquals(4, columnsForZoom(columns = 2, zoom = 0.5f))
+        // Starting from the floor still moves: 3 / 0.4 = 7.5, which rounds to 8.
+        assertEquals(8, columnsForZoom(columns = 3, zoom = 0.4f))
     }
 
     @Test
@@ -55,7 +58,7 @@ class PinchColumnsTest {
             for (zoom in zooms) {
                 val drawn = columnsForZoom(columns = columns, zoom = zoom)
                 assertTrue(
-                    "columnsForZoom($columns, $zoom) = $drawn is outside 1..9",
+                    "columnsForZoom($columns, $zoom) = $drawn is outside 3..9",
                     drawn in GridSettings.MIN_COLUMNS..GridSettings.MAX_COLUMNS,
                 )
             }
@@ -80,9 +83,20 @@ class PinchColumnsTest {
     }
 
     @Test
+    fun `a window may pinch down to two columns, the main list may not`() {
+        // The two surfaces have different floors: the floating window is small enough that two
+        // columns still read, the list is not.
+        val window = 2..9
+        assertEquals(2, columnsForZoom(columns = 4, zoom = 4f, minColumns = window.first, maxColumns = window.last))
+        assertEquals(2, columnsForZoom(columns = 3, zoom = 2f, minColumns = window.first, maxColumns = window.last))
+        assertEquals(3, columnsForZoom(columns = 4, zoom = 4f))
+    }
+
+    @Test
     fun `squeezing and then spreading returns to the count it started from`() {
-        // Halving doubles the count, so both steps are whole numbers for every start up to 4.
-        for (columns in 1..4) {
+        // Halving doubles the count, so both steps are whole numbers while the halved count still
+        // fits under the floor-to-ceiling range: starting at 3 or 4, 6 and 8 are exact.
+        for (columns in 3..4) {
             val squeezed = columnsForZoom(columns = columns, zoom = 0.5f)
             assertEquals("$columns squeezed by half", columns * 2, squeezed)
             assertEquals(
@@ -96,8 +110,9 @@ class PinchColumnsTest {
     @Test
     fun `spreading and then squeezing returns to a count the zoom divides whole`() {
         // Halving an odd count lands between two columns and the zoom legitimately rounds it away,
-        // so only even starts come back; for those the round trip is exact, not approximate.
-        for (columns in 2..8 step 2) {
+        // so only even starts come back; and the halved count must not hit the 3-column floor, which
+        // rules out 4 (it would halve to 2). 6 and 8 round-trip exactly.
+        for (columns in 6..8 step 2) {
             val spread = columnsForZoom(columns = columns, zoom = 2f)
             assertEquals("$columns spread by double", columns / 2, spread)
             assertEquals(

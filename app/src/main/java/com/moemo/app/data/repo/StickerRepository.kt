@@ -5,11 +5,15 @@ import com.moemo.app.core.recommendationTerms
 import com.moemo.app.data.db.CategoryPreview
 import com.moemo.app.data.db.MoemoDatabase
 import com.moemo.app.data.db.StickerEntity
+import com.moemo.app.media.FillCache
 import com.moemo.app.media.ImageStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 /**
  * All sticker reads and writes.
@@ -18,9 +22,16 @@ import kotlinx.coroutines.flow.map
  * (`search_text` + `ocr_text`). There is no remote index and no embedding, so a search never
  * depends on the network.
  */
+/**
+ * [fills] is the bounded fill cache the converter writes to, so a deleted sticker can take its
+ * pre-computed GIF with it. It is null in tests that only care about rows and the library files:
+ * those have no cache directory to keep, and a fill cache pointed at a throw-away directory is
+ * exactly what [com.moemo.app.media.FillCache]'s own tests use instead.
+ */
 class StickerRepository(
     db: MoemoDatabase,
     private val images: ImageStore,
+    private val fills: FillCache? = null,
 ) {
     private val dao = db.stickers()
 
@@ -65,8 +76,6 @@ class StickerRepository(
 
     suspend fun findMissingThumbnails(): List<StickerEntity> = dao.findMissingThumbnails()
 
-    suspend fun findNeedingTranscode(limit: Int): List<StickerEntity> = dao.findNeedingTranscode(limit)
-
     suspend fun findMissingOcr(limit: Int): List<StickerEntity> = dao.findMissingOcr(limit)
 
     /** How many stickers still need OCR, for the progress indicator. */
@@ -95,14 +104,42 @@ class StickerRepository(
     }
 
     /**
-     * Drops every generated animated copy, files and keys, so the transcoder rebuilds them. Used
-     * when the encoder's output changes and the copies on disk can only be regenerated, not patched.
+     * Deletes the 256px animated WebP copies earlier builds kept beside every animation, and clears
+     * the keys that pointed at them.
+     *
+     * The grid plays the stored file itself now (see [com.moemo.app.ui.components.WebmSticker]), so
+     * nothing reads a copy any more; without this the files would sit in the library forever, one
+     * per animation. Cheap after the first sweep: no row carries a key and the directory is gone.
      */
-    suspend fun invalidateTranscoded() {
+    suspend fun dropAnimatedCopies() {
         val stale = dao.allWithAnimated()
-        if (stale.isEmpty()) return
-        stale.forEach { images.deleteFile(listOf(it.animatedKey)) }
-        dao.clearAnimatedKey(now())
+        if (stale.isNotEmpty()) {
+            stale.forEach { images.deleteFile(listOf(it.animatedKey)) }
+            dao.clearAnimatedKey(now())
+        }
+        // Deleting a library's worth of files is I/O, not work for the Default pool the caller is on.
+        withContext(Dispatchers.IO) {
+            images.file(ImageStore.ANIMATED_DIR).deleteRecursively()
+        }
+    }
+
+    /**
+     * Deletes the cached 装填 conversions no row points at any more, then brings the cache under its
+     * size bound.
+     *
+     * Run at startup because a library's worth of GIFs was written by earlier builds that never
+     * reclaimed any: a sticker deleted back then left a file 6–10× the size of the sticker it came
+     * from, and nothing has touched it since. The sweep reads the live ids once and lets
+     * [FillCache.prune] do the rest, so it costs one query and one directory listing per launch.
+     *
+     * The ids come from [StickerDao.observeAll] rather than a new id-only query: the DAO is shared
+     * with every other feature of the library, and one extra column of text per launch is not worth
+     * a second nearly identical query in it.
+     */
+    suspend fun pruneFillCache() {
+        val fills = fills ?: return
+        val live = runCatching { dao.observeAll().first().map { it.id } }.getOrNull() ?: return
+        withContext(Dispatchers.IO) { fills.prune(live) }
     }
 
     suspend fun existingHashes(): Set<String> = dao.allHashes().toHashSet()
@@ -149,12 +186,19 @@ class StickerRepository(
         dao.recordUse(ids, now())
     }
 
-    /** Hard delete: rows and their files. Deleted stickers no longer block re-imports. */
+    /**
+     * Hard delete: rows and their files. Deleted stickers no longer block re-imports.
+     *
+     * The fill cache goes with them. It used to be left behind, which on a real library meant the
+     * biggest file of every deleted animation — a GIF several megabytes larger than the sticker —
+     * stayed in `cacheDir/fill` for good, with no row left to name it.
+     */
     suspend fun delete(ids: Collection<String>) {
         if (ids.isEmpty()) return
         val stickers = dao.findByIds(ids.toList())
         dao.deleteByIds(ids)
         stickers.forEach { images.deleteStickerFiles(it.storageKey, it.thumbnailKey, it.animatedKey) }
+        fills?.deleteAll(stickers.map { it.id })
     }
 
     private fun now() = System.currentTimeMillis()

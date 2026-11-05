@@ -24,7 +24,12 @@ class SaveCoordinator(
         val total: Int get() = saved + current
     }
 
-    suspend fun save(stickers: List<StickerEntity>, target: SaveSettings, mode: SaveMode): Outcome {
+    /** Saves [stickers] in [mode]. A fill converts each sticker into [SaveSettings.fillFormat]. */
+    suspend fun save(
+        stickers: List<StickerEntity>,
+        target: SaveSettings,
+        mode: SaveMode,
+    ): Outcome {
         if (stickers.isEmpty()) return Outcome(0, 0, 0, null)
 
         // Load is a single slot: clear the previous load first. Download accumulates, so it keeps

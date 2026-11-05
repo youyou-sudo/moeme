@@ -114,14 +114,15 @@ class LegacyImporter(
             settings.setHideBallOnWindowOpen(
                 overlay.getBoolean(OVERLAY_KEY_HIDE_BALL, defaults.hideBallOnWindowOpen),
             )
-            settings.setBallSizeDp(
-                OverlaySettings.clampBallSize(
-                    overlay.getInt(OVERLAY_KEY_BALL_SIZE, OverlaySettings.DEFAULT_BALL_SIZE_DP),
-                ),
+            val legacyBallSize = OverlaySettings.clampBallSize(
+                overlay.getInt(OVERLAY_KEY_BALL_SIZE, OverlaySettings.DEFAULT_BALL_SIZE_DP),
             )
-            settings.setBallCornerRadiusDp(
-                OverlaySettings.clampBallCorner(
-                    overlay.getInt(OVERLAY_KEY_BALL_CORNER, OverlaySettings.DEFAULT_BALL_CORNER_DP),
+            settings.setBallSizeDp(legacyBallSize)
+            // 旧应用存的圆角是 dp，只有配上它当时的球大小才知道那有多圆，所以现场折成比例。
+            settings.setBallCornerPercent(
+                OverlaySettings.cornerPercentOf(
+                    cornerDp = overlay.getInt(OVERLAY_KEY_BALL_CORNER, 0),
+                    ballSizeDp = legacyBallSize,
                 ),
             )
             overlay.getString(OVERLAY_KEY_BALL_IMAGE, null)?.let { path ->

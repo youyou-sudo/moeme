@@ -8,17 +8,22 @@ import android.graphics.Paint
 import android.os.Build
 import androidx.core.graphics.createBitmap
 import com.moemo.app.data.db.StickerEntity
+import com.moemo.app.data.repo.StickerRepository
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Rewrites a sticker into the format chosen for a fill (装填) before it is written to the `Load`
  * folder.
  *
  * The user picks GIF / PNG / JPEG / WEBP/M from the floating window's caption button. The source is
- * left untouched in the library; a converted copy lives in `cache/fill` and is keyed by the output
- * container and the source file's size and mtime, so tapping the same sticker twice does not encode
- * it twice.
+ * left untouched in the library; the expensive conversions (GIF and WebM) live in `cache/fill` and
+ * are keyed by the output container and the source file's size and mtime, so tapping the same
+ * sticker twice does not encode it twice. PNG/JPEG are a single platform encode and are written to
+ * `cache/fill-tmp` for the one copy, so a PNG/JPEG fill can never evict the GIF the import warm-up
+ * produced (see [transient]).
  *
  * The library stores animated stickers as WebM (VP9 + alpha) and stills as WebP, while rows imported
  * before the canonical formats existed are GIF/PNG/JPEG/WebP. Frames therefore never come from a
@@ -30,7 +35,10 @@ import java.io.FileOutputStream
  *
  * - GIF: animated sources stay animated, with every frame and its own duration; still sources become
  *   a one-frame GIF. GIF transparency is binary, so the encoder keeps fully transparent pixels
- *   transparent (see [GifEncoder]).
+ *   transparent (see [GifEncoder]). An animation is converted once at import by FFmpeg, with the
+ *   filter graph the moe-sticker-bot importer uses (see [AnimatedGifConverter]); a still goes
+ *   through the Kotlin encoder because there is no frame stream for FFmpeg to optimise. This is the
+ *   cache entry a fill must find already warm.
  * - PNG: the first frame, alpha preserved.
  * - JPEG: the first frame over white; JPEG has no alpha.
  * - WEBP/M ([FillFormat.WEBP]): the library's own pair, so the container follows the source. A still
@@ -42,13 +50,22 @@ import java.io.FileOutputStream
  * A source that already is the container the fill would write is handed back as-is: re-encoding it
  * would only lose quality, and a canonical WebP or WebM import must keep its exact bytes.
  */
-class FillConverter(private val context: Context) {
+class FillConverter(
+    private val context: Context,
+    val cache: FillCache = FillCache(File(context.cacheDir, FillCache.DIR)),
+) {
 
-    /** A file that can be copied to the gallery, plus the metadata that names it correctly there. */
+    /**
+     * A file that can be copied to the gallery, plus the metadata that names it correctly there.
+     *
+     * [ephemeral] marks a conversion that is not kept in the fill cache (PNG/JPEG): the exporter
+     * deletes it once the copy is written.
+     */
     data class Prepared(
         val file: File,
         val mimeType: String,
         val extension: String,
+        val ephemeral: Boolean = false,
     )
 
     /**
@@ -57,20 +74,31 @@ class FillConverter(private val context: Context) {
      * Runs on the caller's IO dispatcher; the exporter invokes it from its own IO context, so no
      * additional dispatch happens here.
      */
-    fun prepare(sticker: StickerEntity, source: File, format: FillFormat): Prepared {
+    fun prepare(
+        sticker: StickerEntity,
+        source: File,
+        format: FillFormat,
+    ): Prepared {
         // The bytes are trusted before the row: a sticker imported before the canonical containers
         // can carry a stale mime type, and even then it has to be converted from what it really is.
         val kind = MimeTypes.sniffMedia(source) ?: sticker.mimeType
         if (format == FillFormat.WEBP) return prepareNativePair(sticker, source, kind)
         if (kind == format.mimeType) return Prepared(source, format.mimeType, format.extension)
 
-        return prepared(sticker, source, format.extension, format.mimeType) { target ->
+        // GIF and WebM are expensive (frame walk + palette + lossy rewrite) and are what the import
+        // warm-up produced, so they are cached. PNG and JPEG are a single frame and a platform
+        // encode: the user pays a few milliseconds for them, and caching them would make the cache
+        // machinery evict the warm GIF the first time the window was set to PNG or JPEG.
+        if (format == FillFormat.GIF) {
+            return prepared(sticker, source, format.extension, format.mimeType) { target ->
+                writeGif(source, kind, target)
+            }
+        }
+        return transient(format.extension, format.mimeType) { target ->
             when (format) {
-                FillFormat.GIF -> writeGif(source, kind, target)
                 FillFormat.PNG -> writePng(source, kind, target)
                 FillFormat.JPEG -> writeJpeg(source, kind, target)
-                // WEBP returned above, before an output container had to be chosen.
-                FillFormat.WEBP -> error("WEBP is handled by prepareNativePair")
+                FillFormat.GIF, FillFormat.WEBP -> error("handled above")
             }
         }
     }
@@ -111,27 +139,71 @@ class FillConverter(private val context: Context) {
         mimeType: String,
         write: (File) -> Unit,
     ): Prepared {
-        val target = cacheFile(sticker, source, extension)
+        val target = cache.entry(sticker.id, source, extension)
         if (target.exists() && target.length() > 0) return Prepared(target, mimeType, extension)
         target.parentFile?.mkdirs()
-        runCatching { target.delete() }
+        // Written beside the target and renamed into place. A conversion can now be running in the
+        // background (the import warm-up), and a fill that arrived meanwhile must never read half a
+        // file: the rename is what makes the finished bytes appear all at once.
+        val partial = File(target.parentFile, target.name + PART_SUFFIX)
+        runCatching { partial.delete() }
         try {
-            write(target)
+            write(partial)
+            if (!partial.renameTo(target)) {
+                partial.copyTo(target, overwrite = true)
+                partial.delete()
+            }
         } catch (error: Throwable) {
+            runCatching { partial.delete() }
             runCatching { target.delete() }
             throw error
         }
         if (!target.exists() || target.length() == 0L) error("无法转换图片")
+        // Every cached conversion passes through here, so this is the one place the directory's
+        // bound is enforced: whatever was written longest ago goes first, and never the file the
+        // caller is about to hand over.
+        cache.trim(keep = target)
         return Prepared(target, mimeType, extension)
+    }
+
+    /**
+     * Writes a conversion that is not worth caching into the scratch directory and hands it back as
+     * [Prepared.ephemeral]; [StickerExporter] deletes it after the copy is written.
+     *
+     * The file name is unique per call, so two fills of the same sticker can never race on it.
+     */
+    private fun transient(extension: String, mimeType: String, write: (File) -> Unit): Prepared {
+        val directory = File(context.cacheDir, TRANSIENT_DIR).apply { mkdirs() }
+        pruneTransient(directory)
+        val target = File.createTempFile("fill-", "." + extension, directory)
+        try {
+            write(target)
+            if (!target.exists() || target.length() == 0L) error("无法转换图片")
+        } catch (error: Throwable) {
+            runCatching { target.delete() }
+            throw error
+        }
+        return Prepared(target, mimeType, extension, ephemeral = true)
+    }
+
+    /** Removes scratch files left behind by a fill that died between the write and the copy. */
+    private fun pruneTransient(directory: File) {
+        val cutoff = System.currentTimeMillis() - TRANSIENT_MAX_AGE_MS
+        directory.listFiles()?.forEach { file ->
+            if (file.lastModified() < cutoff) runCatching { file.delete() }
+        }
     }
 
     // region GIF
 
     private fun writeGif(source: File, kind: String?, target: File) {
-        val animation = openAnimatedFrames(source, kind)
-        if (animation != null) {
-            val written = animation.use { frames -> writeGifFrames(frames, target) }
-            if (written) return
+        // An animation is the interesting case: FFmpeg decodes it, builds one palette for the whole
+        // animation and maps every frame onto it. The source is opened once here just to know
+        // whether there is an animation at all, because a still has no frame stream to optimise and
+        // stays on the in-process encoder.
+        if (openAnimatedFrames(source, kind)?.use { it.frameCount > 0 } == true) {
+            AnimatedGifConverter.write(context, source, kind, target)
+            return
         }
 
         // A still source (or an animation the decoder could not produce a frame for) becomes a
@@ -146,48 +218,6 @@ class FillConverter(private val context: Context) {
                 frames = listOf(GifEncoder.Frame(pixels, STILL_FRAME_MS)),
             ),
         )
-    }
-
-    /**
-     * Streams one composited canvas at a time into [GifEncoder.Writer], which buffers the palette
-     * and the LZW stream rather than the whole animation. Returns false when no frame decoded, so
-     * the caller can fall back to the still path.
-     */
-    private fun writeGifFrames(animation: AnimatedFrames, target: File): Boolean {
-        val writer = GifEncoder.Writer(
-            animation.width,
-            animation.height,
-            loop = true,
-            threads = gifEncoderThreads(animation.frameCount),
-        )
-        try {
-            val pixels = IntArray(animation.width * animation.height)
-            var frames = 0
-            animation.forEach { rgba, durationMs ->
-                rgbaToArgb(rgba, pixels)
-                // GIF is played in centiseconds; a duration under 10ms would round away, so the
-                // frame keeps at least the shortest delay the format can express.
-                writer.addFrame(pixels, durationMs.coerceAtLeast(AnimatedFrames.MIN_FRAME_MS))
-                frames += 1
-                true
-            }
-            if (frames == 0) return false
-            target.writeBytes(writer.finish())
-            return true
-        } finally {
-            writer.close()
-        }
-    }
-
-    /**
-     * How many frames to encode at once. Frames are independent, so a multi-frame fill can use a
-     * few cores; below [PARALLEL_MIN_FRAMES] the hand-off costs more than it saves, and capping at
-     * [MAX_GIF_ENCODER_THREADS] leaves the decoder and the rest of the app room to run.
-     */
-    private fun gifEncoderThreads(frameCount: Int): Int {
-        if (frameCount < PARALLEL_MIN_FRAMES) return 1
-        return (Runtime.getRuntime().availableProcessors() - 1)
-            .coerceIn(1, MAX_GIF_ENCODER_THREADS)
     }
 
     // endregion
@@ -309,34 +339,8 @@ class FillConverter(private val context: Context) {
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
     }
 
-    /** AnimatedFrames hands frames out as RGBA; Bitmap and [GifEncoder] want packed ARGB. */
-    private fun rgbaToArgb(rgba: ByteArray, out: IntArray) {
-        for (index in out.indices) {
-            val at = index * 4
-            out[index] = ((rgba[at + 3].toInt() and 0xff) shl 24) or
-                ((rgba[at].toInt() and 0xff) shl 16) or
-                ((rgba[at + 1].toInt() and 0xff) shl 8) or
-                (rgba[at + 2].toInt() and 0xff)
-        }
-    }
-
-    private fun cacheFile(sticker: StickerEntity, source: File, extension: String): File {
-        val directory = File(context.cacheDir, CACHE_DIR).apply { mkdirs() }
-        val id = sticker.id.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val key = "$id-${source.length()}-${source.lastModified()}-$extension"
-        val target = File(directory, "$key.$extension")
-        // One sticker only ever needs one cached conversion at a time; dropping the previous
-        // format's copy keeps the cache from growing with every selection.
-        directory.listFiles()?.forEach { file ->
-            if (file.name.startsWith("$id-") && file.absolutePath != target.absolutePath) {
-                runCatching { file.delete() }
-            }
-        }
-        return target
-    }
 
     private companion object {
-        const val CACHE_DIR = "fill"
         const val STILL_FRAME_MS = 100
         const val PNG_QUALITY = 100
         const val JPEG_QUALITY = 92
@@ -344,11 +348,61 @@ class FillConverter(private val context: Context) {
         const val LOSSY_QUALITY = 95
         const val WEBP_EXTENSION = "webp"
         const val WEBM_EXTENSION = "webm"
-        const val PARALLEL_MIN_FRAMES = 4
-        const val MAX_GIF_ENCODER_THREADS = 6
+
+        /** Scratch directory for conversions that are not cached (PNG/JPEG fills). */
+        const val TRANSIENT_DIR = "fill-tmp"
+
+        /** How long a leftover scratch file is kept before the next fill may delete it. */
+        const val TRANSIENT_MAX_AGE_MS = 60 * 60 * 1000L
+
+        /** Suffix of a conversion that is still being written; never handed out as a fill. */
+        const val PART_SUFFIX = ".part"
     }
 
     // endregion
 }
 
-// I have nothing but my burger and I want nothing more
+/**
+ * Warms the fill cache for a batch that has just been imported, ahead of the first fill.
+ *
+ * The conversion the 装填 path used to do on a tap is the expensive half of a fill: every frame is
+ * decoded and re-encoded, and a GIF of an animation is 6–10× the size of the file it came from. The
+ * import used to convert **every** animation unconditionally, whatever format the floating window
+ * was set to, which is how `cacheDir/fill` reached 357 MiB on a device — 88.5% of the app's data,
+ * kept for a format the user may never have selected. Nothing else ever removed those files.
+ *
+ * So the warm-up now follows the setting: [format] is the mode the floating window will fill in.
+ * Only [FillFormat.GIF] is worth warming, because only GIF is the expensive, cacheable conversion
+ * (see [FillConverter.prepare]); every other mode encodes what it needs on the tap itself, in
+ * PNG/JPEG's case into a one-off scratch file that is deleted straight after the copy. When the
+ * format is not GIF this returns without touching the disk, and the cache only ever grows when the
+ * user actually fills a sticker as GIF.
+ *
+ * The result lands in the same fill cache a tap would have written, keyed the same way, so the tap
+ * finds it and does nothing else. A source that cannot be read leaves the cache empty rather than
+ * failing the import, and the directory is left bounded by [FillConverter.cache].
+ */
+internal suspend fun convertImportedAnimationsToGif(
+    converter: FillConverter,
+    imageStore: ImageStore,
+    stickers: StickerRepository,
+    stickerIds: Collection<String>,
+    format: FillFormat = FillFormat.DEFAULT,
+) {
+    if (stickerIds.isEmpty()) return
+    if (format != FillFormat.GIF) return
+    val rows = runCatching { stickers.findAll(stickerIds) }.getOrNull().orEmpty()
+    val animations = rows.filter {
+        it.isAnimated && !it.mimeType.equals(FillFormat.GIF.mimeType, ignoreCase = true)
+    }
+    for (sticker in animations) {
+        val storageKey = sticker.storageKey ?: continue
+        val source = imageStore.file(storageKey)
+        if (!source.exists()) continue
+        // FFmpegKit executes synchronously, and one conversion can hold the thread for seconds: keep
+        // it off the Default pool the caller launched this walk on.
+        withContext(Dispatchers.IO) {
+            runCatching { converter.prepare(sticker, source, FillFormat.GIF) }
+        }
+    }
+}

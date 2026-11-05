@@ -28,8 +28,12 @@ import kotlin.math.roundToInt
  *
  * Zoom is total, not per-frame: the gesture multiplies it up across the movement.
  */
-internal fun columnsForZoom(columns: Int, zoom: Float): Int =
-    GridSettings.clampColumns((columns / zoom).roundToInt())
+internal fun columnsForZoom(
+    columns: Int,
+    zoom: Float,
+    minColumns: Int = GridSettings.MIN_COLUMNS,
+    maxColumns: Int = GridSettings.MAX_COLUMNS,
+): Int = (columns / zoom).roundToInt().coerceIn(minColumns, maxColumns)
 
 /**
  * A grid's column count and the gesture that changes it: [columns] is what to draw, [modifier] the
@@ -57,8 +61,10 @@ fun rememberPinchedColumns(
     stored: Int,
     enabled: Boolean = true,
     onColumnsChange: (Int) -> Unit,
+    minColumns: Int = GridSettings.MIN_COLUMNS,
+    maxColumns: Int = GridSettings.MAX_COLUMNS,
 ): PinchedColumns {
-    val storedColumns = GridSettings.clampColumns(stored)
+    val storedColumns = stored.coerceIn(minColumns, maxColumns)
     var preview by remember { mutableStateOf<Int?>(null) }
 
     // A count written from anywhere else — the appearance slider, the other grid — wins over a
@@ -69,6 +75,8 @@ fun rememberPinchedColumns(
     val haptics = LocalHapticFeedback.current
     val gesture = Modifier.pinchColumns(
         enabled = enabled,
+        minColumns = minColumns,
+        maxColumns = maxColumns,
         drawn = { preview ?: storedColumns },
         onStep = { columns ->
             preview = columns
@@ -99,6 +107,8 @@ fun rememberPinchedColumns(
 @Composable
 private fun Modifier.pinchColumns(
     enabled: Boolean,
+    minColumns: Int,
+    maxColumns: Int,
     drawn: () -> Int,
     onStep: (Int) -> Unit,
     onSettle: (Int) -> Unit,
@@ -110,6 +120,8 @@ private fun Modifier.pinchColumns(
     // mid-pinch must not tear the gesture's coroutine down, or the count it had reached would stay
     // on screen without ever being written.
     val currentEnabled = rememberUpdatedState(enabled)
+    // The range is fixed for the life of a screen — the list's is 3..9, the window's 2..9 — so the
+    // parameters are captured once with the gesture instead of being tracked like [enabled].
     return pointerInput(Unit) {
         awaitEachGesture {
             var start = 0
@@ -140,7 +152,7 @@ private fun Modifier.pinchColumns(
                 }
                 if (pressed < 2) break
                 zoom *= event.calculateZoom()
-                val next = columnsForZoom(start, zoom)
+                val next = columnsForZoom(start, zoom, minColumns, maxColumns)
                 if (next != columns) {
                     columns = next
                     currentStep.value(next)

@@ -17,6 +17,9 @@ todos.json
 # Local scratch files (screenshots, probe scripts)
 .scratch/
 
+# FFmpegKitNext ships no artifact: the AAR is built locally and installed here (see README).
+third_party/ffmpeg-kit-next-maven/
+
 # Android / Gradle
 .gradle/
 .kotlin/

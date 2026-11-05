@@ -35,7 +35,11 @@ class StickerExporter(
         data class Failed(val message: String) : Result
     }
 
-    suspend fun export(sticker: StickerEntity, target: SaveSettings, mode: SaveMode): Result =
+    suspend fun export(
+        sticker: StickerEntity,
+        target: SaveSettings,
+        mode: SaveMode,
+    ): Result =
         withContext(Dispatchers.IO) {
             val original = sticker.storageKey?.let { images.file(it) }
             if (original == null || !original.exists()) return@withContext Result.Failed("文件不存在")
@@ -44,7 +48,11 @@ class StickerExporter(
             // sticker's own bytes, so a GIF stays byte-identical when it is archived.
             val prepared = try {
                 when (mode) {
-                    SaveMode.LOAD -> fillConverter.prepare(sticker, original, target.fillFormat)
+                    SaveMode.LOAD -> fillConverter.prepare(
+                        sticker = sticker,
+                        source = original,
+                        format = target.fillFormat,
+                    )
                     SaveMode.DOWNLOAD -> FillConverter.Prepared(
                         file = original,
                         mimeType = sticker.mimeType,
@@ -57,13 +65,18 @@ class StickerExporter(
 
             val base = sticker.title.ifBlank { sticker.id }
             val fileName = "$base.${prepared.extension}"
-            runCatching {
-                if (target.treeUri != null) {
-                    exportToTree(Uri.parse(target.treeUri), prepared, fileName, mode.folder)
-                } else {
-                    exportToMediaStore(prepared, fileName, saveRelativeDir(target.relativeDir, mode))
-                }
-            }.getOrElse { error -> Result.Failed(error.message ?: "保存失败") }
+            try {
+                runCatching {
+                    if (target.treeUri != null) {
+                        exportToTree(Uri.parse(target.treeUri), prepared, fileName, mode.folder)
+                    } else {
+                        exportToMediaStore(prepared, fileName, saveRelativeDir(target.relativeDir, mode))
+                    }
+                }.getOrElse { error -> Result.Failed(error.message ?: "保存失败") }
+            } finally {
+                // PNG/JPEG fills are not cached; the copy is written by now, so drop the scratch file.
+                if (prepared.ephemeral) runCatching { prepared.file.delete() }
+            }
         }
 
     /** Deletes files written by an earlier save, identified by the refs [export] returned. */

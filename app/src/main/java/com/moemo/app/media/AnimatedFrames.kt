@@ -17,12 +17,11 @@ data class RgbaFrame(val rgba: ByteArray, val width: Int, val height: Int)
 /**
  * A sticker's animation, decoded frame by frame regardless of the container it is stored in.
  *
- * The library holds animated stickers as WebM (animated imports), WebP (pre-existing library rows
- * and the generated display copy) or GIF (rows imported before the canonical formats existed), and
- * every consumer of frames — the fill converter, the WebM importer, the background display-copy
- * builder — needs the same two things from all three: a fully composited RGBA canvas and how long
- * it stays on screen. Implementations stream one frame at a time so a hundred-frame sticker never
- * materialises as a hundred canvases.
+ * The library holds animated stickers as WebM (animated imports), WebP (pre-existing library rows)
+ * or GIF (rows imported before the canonical formats existed), and every consumer of frames — the
+ * fill converter, the WebM importer, the thumbnail pass — needs the same two things from all three:
+ * a fully composited RGBA canvas and how long it stays on screen. Implementations stream one frame at
+ * a time so a hundred-frame sticker never materialises as a hundred canvases.
  */
 interface AnimatedFrames : AutoCloseable {
 
@@ -143,6 +142,23 @@ internal fun argbToRgba(argb: IntArray, out: ByteArray) {
         out[at + 1] = (color shr 8).toByte()
         out[at + 2] = color.toByte()
         out[at + 3] = (color ushr 24).toByte()
+    }
+}
+
+/**
+ * The reverse of [argbToRgba]: a decoded frame back into the packed ARGB the GIF encoder quantises.
+ *
+ * Shared rather than written a second time in every converter, because the two orders are one
+ * transposition away from each other and a mismatch between them would be a picture with red and
+ * blue swapped — a bug that reads as "the stickers are wrong" instead of "the buffer is wrong".
+ */
+internal fun rgbaToArgb(rgba: ByteArray, out: IntArray) {
+    for (index in out.indices) {
+        val at = index * 4
+        out[index] = ((rgba[at + 3].toInt() and 0xFF) shl 24) or
+            ((rgba[at].toInt() and 0xFF) shl 16) or
+            ((rgba[at + 1].toInt() and 0xFF) shl 8) or
+            (rgba[at + 2].toInt() and 0xFF)
     }
 }
 

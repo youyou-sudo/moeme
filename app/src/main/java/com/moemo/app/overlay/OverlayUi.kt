@@ -1,7 +1,10 @@
 package com.moemo.app.overlay
 
 import android.view.ViewGroup
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -9,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -79,7 +83,6 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.moemo.app.AppContainer
 import com.moemo.app.data.db.StickerEntity
-import com.moemo.app.data.repo.GridSettings
 import com.moemo.app.data.repo.OverlaySettings
 import com.moemo.app.data.repo.SaveSettings
 import com.moemo.app.data.repo.ThemeSettings
@@ -184,7 +187,12 @@ fun OverlayTheme(container: AppContainer, content: @Composable () -> Unit) {
 @Composable
 fun OverlayBallContent(container: AppContainer) {
     val settings by container.settings.overlay.collectAsStateWithLifecycle(initialValue = OverlaySettings())
-    val shape = RoundedCornerShape(settings.ballCornerRadiusDp.dp)
+    // Reading the preview is what makes the ball shrink under the size slider's finger; the stored
+    // setting takes over again as soon as the drag has been written.
+    val ballSizeDp = container.overlayBall.drawnSizeDp(settings.ballSizeDp)
+    // A percentage rather than dp, so the corner keeps its shape when the ball is resized.
+    val ballCornerPercent = container.overlayBall.drawnCornerPercent(settings.ballCornerPercent)
+    val shape = RoundedCornerShape(ballCornerRadiusDp(ballSizeDp, ballCornerPercent).dp)
     // A docked ball is drawn fainter so the sliver on screen reads as "put away" rather than as a
     // ball somebody left half off the edge. The fade shares the dock's timing instead of blinking.
     val collapsed = container.overlayBall.collapsed
@@ -195,12 +203,12 @@ fun OverlayBallContent(container: AppContainer) {
         label = "ballAlpha",
     )
     Box(
-        modifier = Modifier.size(ballTouchTargetDp(settings.ballSizeDp).dp),
+        modifier = Modifier.size(ballTouchTargetDp(ballSizeDp.roundToInt()).dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(settings.ballSizeDp.dp)
+                .size(ballSizeDp.dp)
                 .graphicsLayer { alpha = ballAlpha }
                 .clip(shape),
         ) {
@@ -356,7 +364,10 @@ fun OverlayWindowContent(
         flow.first()
         ready = true
     }
-    val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
+    // The window keeps its own column count: a pinch here changes this window, not the main list,
+    // whose floor is 3 columns and whose density is a different question from a floating panel's.
+    val windowSettings by container.settings.overlay
+        .collectAsStateWithLifecycle(initialValue = OverlaySettings())
     val saveSettings by container.settings.save.collectAsStateWithLifecycle(initialValue = SaveSettings())
     val categories by container.categories.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val previews by container.stickers.observeCategoryPreviews()
@@ -463,12 +474,13 @@ fun OverlayWindowContent(
                 outcome.saved == 0 -> OverlayMessageKind.INFO
                 else -> OverlayMessageKind.SUCCESS
             }
+            val format = saveSettings.fillFormat.label
             val text = when (mode) {
                 SaveMode.LOAD -> when {
                     outcome.failed > 0 -> "已装填 ${outcome.total} 张 · ${outcome.failed} 张失败"
                     outcome.saved == 0 -> "已在装填目录"
-                    stickers.size == 1 -> "已装填 · ${saveSettings.fillFormat.label}"
-                    else -> "已装填 ${outcome.total} 张 · ${saveSettings.fillFormat.label}"
+                    stickers.size == 1 -> "已装填 · $format"
+                    else -> "已装填 ${outcome.total} 张 · $format"
                 }
 
                 SaveMode.DOWNLOAD -> when {
@@ -579,7 +591,11 @@ fun OverlayWindowContent(
                     // window is the one the full-screen library opens with.
                     LongPressTimeout {
                             if (!ready) {
-                                SkeletonGrid(columns = grid.columns)
+                                SkeletonGrid(
+                                    columns = windowSettings.windowColumns,
+                                    columnRange = OverlaySettings.MIN_WINDOW_COLUMNS..
+                                        OverlaySettings.MAX_WINDOW_COLUMNS,
+                                )
                             } else {
                                 StickerGrid(
                             stickers = stickers,
@@ -595,10 +611,12 @@ fun OverlayWindowContent(
                             onPreviewStart = onPreviewStart,
                             onPreviewChange = onPreviewChange,
                             onPreviewEnd = onPreviewEnd,
-                            columns = grid.columns,
+                            columns = windowSettings.windowColumns,
                             onColumnsChange = { columns ->
-                                scope.launch { container.settings.setGridColumns(columns) }
+                                scope.launch { container.settings.setWindowColumns(columns) }
                             },
+                            columnRange = OverlaySettings.MIN_WINDOW_COLUMNS..
+                                OverlaySettings.MAX_WINDOW_COLUMNS,
                             // The floating search bar's band, always reserved so hiding the bar
                             // moves nothing. Scrolled tiles pass under it like any other floating
                             // header.
@@ -674,6 +692,10 @@ fun OverlayWindowContent(
                         imageStore = container.images,
                         metrics = COMPACT_STRIP_METRICS,
                         divider = StripDivider.TOP,
+                        // 悬浮窗是一个独立窗口：它只在这扇窗开着时被组合，窗口自身的生命周期已经决定
+                        // 了它何时可见，没有「被别的页盖住」这回事，所以这里恒为活跃。T1 的网格在
+                        // 悬浮窗里也用默认 active=true，保持一致。
+                        active = true,
                     )
                 }
                 }
@@ -698,6 +720,7 @@ fun OverlayWindowContent(
                         .padding(top = (HEADER_HEIGHT_DP + 2).dp),
                 )
             }
+
             }
         }
     }
@@ -914,7 +937,30 @@ private fun OverlayMessageHost(
         exit = fadeOut(tween(MESSAGE_ANIM_MS)) +
             slideOutVertically(tween(MESSAGE_ANIM_MS)) { it / 2 },
     ) {
-        message?.let { OverlayMessagePill(it) }
+        // Filling sticker after sticker replaces the notice several times a second; without a
+        // swap animation the text simply changes and the user cannot tell a new notice from the
+        // old one. The leaving pill clears first, then the new one fades in.
+        AnimatedContent(
+            // Null while the pill is hidden: an arriving notice must not flash the stale one while
+            // the pill slides in, and with a null initial state there is nothing to fade out.
+            targetState = if (visible) message else null,
+            transitionSpec = {
+                if (initialState == null) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    fadeIn(
+                        tween(
+                            durationMillis = MESSAGE_SWAP_ENTER_MS,
+                            delayMillis = MESSAGE_SWAP_EXIT_MS,
+                        ),
+                    ) togetherWith fadeOut(tween(durationMillis = MESSAGE_SWAP_EXIT_MS))
+                }
+            },
+            contentAlignment = Alignment.Center,
+            label = "overlay-notice-swap",
+        ) { notice ->
+            notice?.let { OverlayMessagePill(it) }
+        }
     }
 }
 
@@ -982,6 +1028,12 @@ private const val MESSAGE_VISIBLE_MS = 1800L
 
 /** Enter/exit duration for that notice. */
 private const val MESSAGE_ANIM_MS = 180
+
+/** How long the outgoing notice takes to clear before the next one starts fading in. */
+private const val MESSAGE_SWAP_EXIT_MS = 120
+
+/** How long the arriving notice takes to fade in once the old one has cleared. */
+private const val MESSAGE_SWAP_ENTER_MS = 180
 
 internal const val EDGE_TOUCH_DP = 28
 internal const val CORNER_TOUCH_DP = 48

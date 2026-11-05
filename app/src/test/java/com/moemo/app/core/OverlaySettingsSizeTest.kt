@@ -24,6 +24,25 @@ class OverlaySettingsSizeTest {
         )
     }
 
+    /**
+     * 悬浮窗的列数是独立设置，下限 2：窗口比屏幕小，主列表的 3 列下限放在这里会挤。
+     */
+    @Test
+    fun `the window column count has its own floor of two`() {
+        assertEquals(2, OverlaySettings.MIN_WINDOW_COLUMNS)
+        assertEquals(OverlaySettings.MIN_WINDOW_COLUMNS, OverlaySettings.clampWindowColumns(1))
+        assertEquals(OverlaySettings.MIN_WINDOW_COLUMNS, OverlaySettings.clampWindowColumns(0))
+        assertEquals(OverlaySettings.MAX_WINDOW_COLUMNS, OverlaySettings.clampWindowColumns(10))
+        for (columns in OverlaySettings.MIN_WINDOW_COLUMNS..OverlaySettings.MAX_WINDOW_COLUMNS) {
+            assertEquals("clampWindowColumns($columns)", columns, OverlaySettings.clampWindowColumns(columns))
+        }
+        // The default must sit inside the range it is clamped to.
+        assertEquals(
+            OverlaySettings.DEFAULT_WINDOW_COLUMNS,
+            OverlaySettings.clampWindowColumns(OverlaySettings.DEFAULT_WINDOW_COLUMNS),
+        )
+    }
+
     @Test
     fun `valid ball sizes are preserved and oversized values clamp to the maximum`() {
         for (size in OverlaySettings.MIN_BALL_SIZE_DP..OverlaySettings.MAX_BALL_SIZE_DP) {

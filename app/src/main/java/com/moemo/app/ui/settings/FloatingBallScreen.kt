@@ -22,6 +22,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,11 +86,22 @@ fun FloatingBallScreen(
     }
 
     // The sliders answer the drag locally and write once, on release. Writing per step put a
-    // DataStore round-trip between the finger and the overlay on every frame.
+    // DataStore round-trip between the finger and the overlay on every frame. What the eye
+    // follows is the ball itself, so both sliders preview live through the container instead —
+    // see OverlayBallState.previewSizeDp and previewCornerPercent.
     var ballSize by remember { mutableFloatStateOf(overlay.ballSizeDp.toFloat()) }
     LaunchedEffect(overlay.ballSizeDp) { ballSize = overlay.ballSizeDp.toFloat() }
-    var ballCorner by remember { mutableFloatStateOf(overlay.ballCornerRadiusDp.toFloat()) }
-    LaunchedEffect(overlay.ballCornerRadiusDp) { ballCorner = overlay.ballCornerRadiusDp.toFloat() }
+    var ballCorner by remember { mutableFloatStateOf(overlay.ballCornerPercent.toFloat()) }
+    LaunchedEffect(overlay.ballCornerPercent) { ballCorner = overlay.ballCornerPercent.toFloat() }
+
+    // A drag interrupted by leaving the page must not leave the ball stuck at a shape the setting
+    // never took.
+    DisposableEffect(Unit) {
+        onDispose {
+            container.overlayBall.previewSizeDp = null
+            container.overlayBall.previewCornerPercent = null
+        }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         canDrawOverlays = container.overlay.canDrawOverlays()
@@ -179,9 +191,18 @@ fun FloatingBallScreen(
                 action = {
                     Slider(
                         value = ballSize,
-                        onValueChange = { ballSize = it },
+                        onValueChange = {
+                            ballSize = it
+                            // The ball itself follows the finger; the setting is written on release.
+                            container.overlayBall.previewSizeDp = it
+                        },
                         onValueChangeFinished = {
-                            scope.launch { container.settings.setBallSizeDp(ballSize.roundToInt()) }
+                            scope.launch {
+                                container.settings.setBallSizeDp(ballSize.roundToInt())
+                                // Drop the preview only once the setting is stored: clearing it
+                                // first would snap the ball back to the old size for a frame.
+                                container.overlayBall.previewSizeDp = null
+                            }
                         },
                         valueRange = OverlaySettings.MIN_BALL_SIZE_DP.toFloat()..OverlaySettings.MAX_BALL_SIZE_DP.toFloat(),
                         modifier = Modifier
@@ -198,20 +219,27 @@ fun FloatingBallScreen(
 
             SettingsRow(
                 title = "图片圆角",
-                subtitle = "${ballCorner.roundToInt()} dp",
+                subtitle = "${ballCorner.roundToInt()}%（100% 为圆形）",
                 action = {
                     Slider(
                         value = ballCorner,
-                        onValueChange = { ballCorner = it },
-                        onValueChangeFinished = {
-                            scope.launch { container.settings.setBallCornerRadiusDp(ballCorner.roundToInt()) }
+                        onValueChange = {
+                            ballCorner = it
+                            container.overlayBall.previewCornerPercent = it
                         },
-                        valueRange = OverlaySettings.MIN_BALL_CORNER_DP.toFloat()..OverlaySettings.MAX_BALL_CORNER_DP.toFloat(),
+                        onValueChangeFinished = {
+                            scope.launch {
+                                container.settings.setBallCornerPercent(ballCorner.roundToInt())
+                                container.overlayBall.previewCornerPercent = null
+                            }
+                        },
+                        valueRange = OverlaySettings.MIN_BALL_CORNER_PERCENT.toFloat()..
+                            OverlaySettings.MAX_BALL_CORNER_PERCENT.toFloat(),
                         modifier = Modifier
                             .fillMaxWidth(0.5f)
                             .semantics {
                                 contentDescription = "图片圆角"
-                                stateDescription = "${ballCorner.roundToInt()} dp"
+                                stateDescription = "${ballCorner.roundToInt()}%"
                             },
                     )
                 },

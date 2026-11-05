@@ -44,8 +44,10 @@ fun SkeletonGrid(
     // therefore passes the grid's own padding; the default stays the skeleton's own, because the
     // categories list and the floating window also draw skeletons and are not sticker grids.
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    /** 允许的列数范围；悬浮窗的骨架用 2..9，主列表用 3..9。 */
+    columnRange: IntRange = GridSettings.MIN_COLUMNS..GridSettings.MAX_COLUMNS,
 ) {
-    val columnCount = GridSettings.clampColumns(columns)
+    val columnCount = columns.coerceIn(columnRange)
     // One pulse for the whole grid rather than one per plate: a layer per placeholder would mean
     // three dozen independent infinite transitions to keep in step, and a frame-rate read for each.
     val pulse = Modifier.skeletonPulse()

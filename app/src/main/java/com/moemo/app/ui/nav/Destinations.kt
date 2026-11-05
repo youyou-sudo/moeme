@@ -82,6 +82,16 @@ data object AppearanceRoute
 data object FloatingBallRoute
 
 /**
+ * 存储使用量 — how much of the phone moemo is using, itemised.
+ *
+ * 设置's entry carries the total and this page is where the breakdown lives, the same split 资源
+ * uses: a collapsed row answers "roughly how much", and the page answers "on what". It is
+ * read-only, so it is a page rather than a control.
+ */
+@Serializable
+data object StorageRoute
+
+/**
  * 字体 — the face list, one level under 外观.
  *
  * Pushed rather than shown inline for the reason [FontScreen] gives: a font cannot be judged from a
@@ -152,6 +162,7 @@ internal val COVERING_ROUTES: List<KClass<*>> = listOf(
     CategoryDetailRoute::class,
     AppearanceRoute::class,
     FloatingBallRoute::class,
+    StorageRoute::class,
     FontRoute::class,
     ResourcesRoute::class,
     AboutRoute::class,

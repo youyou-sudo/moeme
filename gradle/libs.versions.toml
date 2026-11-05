@@ -54,6 +54,9 @@ floatingx-compose = { group = "io.github.petterpx", name = "floatingx-compose", 
 # 17.2 MB: that build (last published 1.18.0, May 2024) refuses .onnx files outright with
 # "ONNX format model is not supported in this build" and only loads pre-converted ORT-format models.
 # Verified on device — the OCR engine failed to start until this was reverted.
+# FFmpegKitNext (the maintained continuation of FFmpegKit) publishes no artifact: the AAR is built
+# locally for the app's ABI and consumed from third_party/ffmpeg-kit-next-maven (see README).
+ffmpeg-kit-next = { group = "com.arthenica", name = "ffmpeg-kit-next", version = "9.0.2" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }

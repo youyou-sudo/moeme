@@ -76,18 +76,17 @@ data class CategoryCount(
  * The sticker a category is represented by in the category list: its newest one, which is also the
  * first tile the category's own grid shows. Only the fields needed to pick and draw that avatar.
  *
- * The avatar moves when the sticker it is drawn from is an animation, so it carries the same three
- * facts a grid tile uses to play one: whether it is animated, which container the original is in
- * (which decides whether the image loader can play it by itself), and the downscaled copy that was
- * built for it, if one has been built yet.
+ * The avatar moves when the sticker it is drawn from is an animation, so it carries the same facts a
+ * grid tile uses to play one: whether it is animated and which container the original is in, which
+ * decides whether the image loader can play it by itself or the mark has to decode a WebM.
  */
 data class CategoryPreview(
+    val stickerId: String,
     val categoryId: String,
     val thumbnailKey: String?,
     val storageKey: String?,
     val isAnimated: Boolean,
     val mimeType: String?,
-    val animatedKey: String?,
 )
 
 class Converters {

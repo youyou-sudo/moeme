@@ -9,11 +9,14 @@ import androidx.lifecycle.viewModelScope
 import com.moemo.app.AppContainer
 import com.moemo.app.data.db.StickerEntity
 import com.moemo.app.data.repo.SaveSettings
+import com.moemo.app.media.FillFormat
 import com.moemo.app.media.MimeTypes
 import com.moemo.app.media.PickedFile
 import com.moemo.app.media.SaveMode
 import com.moemo.app.media.resolvePickedFile
 import com.moemo.app.ui.components.ALL_STICKERS_ID
+import com.moemo.app.ui.components.Message
+import com.moemo.app.ui.components.MessageKind
 import com.moemo.app.ui.components.selection.SelectionState
 import com.moemo.app.ui.components.UNCATEGORIZED_ID
 import com.moemo.app.ui.components.observeScope
@@ -101,8 +104,8 @@ class LibraryViewModel(
     val categoryCounts: StateFlow<Map<String?, Int>> = container.stickers.observeCategoryCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 16)
+    val messages: SharedFlow<Message> = _messages.asSharedFlow()
 
     private val _storagePermissionRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val storagePermissionRequests: SharedFlow<Unit> = _storagePermissionRequests.asSharedFlow()
@@ -158,7 +161,7 @@ class LibraryViewModel(
         val next = !current.isFavorite
         viewModelScope.launch {
             container.stickers.setFavorite(id, next)
-            _messages.emit(if (next) "已收藏" else "已取消收藏")
+            _messages.emit(Message(if (next) "已收藏" else "已取消收藏", MessageKind.SUCCESS))
         }
     }
 
@@ -208,7 +211,9 @@ class LibraryViewModel(
         viewModelScope.launch {
             val files = container.folderScanner.scan(treeUri)
             if (files.isEmpty()) {
-                _messages.emit("没有找到可导入的图片或 WebM")
+                _messages.emit(
+                    Message("没有找到可导入的图片或 WebM", MessageKind.INFO),
+                )
                 return@launch
             }
             if (intoCurrentCategory) {
@@ -260,20 +265,32 @@ class LibraryViewModel(
         notImages: Int = 0,
     ) {
         if (files.isEmpty()) {
-            _messages.emit("没有找到可导入的图片")
+            _messages.emit(Message("没有找到可导入的图片", MessageKind.INFO))
             return
         }
         val outcome = container.importEngine.import(files, targetCategoryId)
         _messages.emit(
-            buildString {
-                append("$lead ${outcome.added} 张")
-                if (targetCategoryName != null) append("到「$targetCategoryName」")
-                if (outcome.duplicates > 0) append("，${outcome.duplicates} 个重复已跳过")
-                if (notImages > 0) append("，$notImages 个不是图片或 WebM")
-                if (outcome.failed > 0) append("，${outcome.failed} 个无法读取")
-                if (outcome.errors.isNotEmpty()) append("；" + outcome.errors.first())
-            },
+            Message(
+                text = buildString {
+                    append("$lead ${outcome.added} 张")
+                    if (targetCategoryName != null) append("到「$targetCategoryName」")
+                    if (outcome.duplicates > 0) append("，${outcome.duplicates} 个重复已跳过")
+                    if (notImages > 0) append("，$notImages 个不是图片或 WebM")
+                    if (outcome.failed > 0) append("，${outcome.failed} 个无法读取")
+                    if (outcome.errors.isNotEmpty()) append("；" + outcome.errors.first())
+                },
+                // A batch where some files could not be read is a partial failure and says so in
+                // the error tone; one that merely skipped duplicates still succeeded.
+                kind = if (outcome.failed > 0 || outcome.errors.isNotEmpty()) {
+                    MessageKind.ERROR
+                } else {
+                    MessageKind.SUCCESS
+                },
+            ),
         )
+        // The GIF conversion belongs to the import: the batch is converted here with the fixed
+        // FFmpeg graph, so a later tap on 装填 finds a finished file instead of starting an encode.
+        offerGifConversion(outcome.addedIds, container.settings.save.first().fillFormat)
         // Recognise the freshly imported images even if the user navigates away: the pass runs on
         // the application scope and any leftovers are picked up by the startup sweep.
         if (outcome.addedIds.isNotEmpty()) {
@@ -311,7 +328,7 @@ class LibraryViewModel(
                 files.mapNotNull(::classifyImage) to files.size
             }
             if (images.isEmpty()) {
-                _messages.emit(noImageMessage(shared))
+                _messages.emit(Message(noImageMessage(shared), MessageKind.INFO))
                 return@launch
             }
             importFiles(
@@ -377,11 +394,36 @@ class LibraryViewModel(
         }
     }
 
+    /**
+     * Converts the animations of a batch that has just landed, ahead of the first fill.
+     *
+     * Only when the floating window is set to fill as GIF. Every animation used to be converted
+     * unconditionally — the reasoning was that the GIF belongs to the import, not to the format the
+     * window happens to be set to — but that wrote a 6–10× larger GIF per animation into a cache
+     * that had no size limit and no way to reclaim it: 357 MiB on a real library, for a format the
+     * user may never have picked. A user who switches to GIF later pays that encode on the tap
+     * instead, once, which is the cache's job; see [convertImportedAnimationsToGif].
+     *
+     * Nothing is asked: the batch is converted with the fixed filter graph ([AnimatedGifConverter])
+     * in the background.
+     */
+    private suspend fun offerGifConversion(addedIds: List<String>, format: FillFormat) {
+        if (addedIds.isEmpty()) return
+        if (format != FillFormat.GIF) return
+        val animations = container.stickers.findAll(addedIds).filter { it.convertsToGif() }
+        if (animations.isEmpty()) return
+        container.warmGifFills(animations.map { it.id }, format)
+    }
+
+    /** True when filling this sticker as GIF re-encodes it. */
+    private fun StickerEntity.convertsToGif(): Boolean =
+        isAnimated && !mimeType.equals(FillFormat.GIF.mimeType, ignoreCase = true)
+
     fun onStoragePermissionResult(granted: Boolean) {
         val ids = pendingSaveIds ?: return
         pendingSaveIds = null
         if (!granted) {
-            _messages.tryEmit("没有存储权限，无法保存到相册")
+            _messages.tryEmit(Message("没有存储权限，无法保存到相册", MessageKind.ERROR))
             return
         }
         val mode = pendingSaveMode
@@ -400,26 +442,31 @@ class LibraryViewModel(
         container.stickers.recordUse(ids)
 
         if (outcome.total == 0) {
-            _messages.emit(outcome.message ?: "保存失败，请检查保存目录")
+            _messages.emit(
+                Message(outcome.message ?: "保存失败，请检查保存目录", MessageKind.ERROR),
+            )
             return
         }
 
         flashSaved(ids)
         selection.clear()
         _messages.emit(
-            when (mode) {
-                SaveMode.LOAD -> when {
-                    outcome.failed > 0 -> "已装填 ${outcome.total} 张，${outcome.failed} 张失败"
-                    outcome.current > 0 && outcome.saved == 0 -> "已在装填目录中"
-                    else -> "已装填"
-                }
+            Message(
+                text = when (mode) {
+                    SaveMode.LOAD -> when {
+                        outcome.failed > 0 -> "已装填 ${outcome.total} 张，${outcome.failed} 张失败"
+                        outcome.current > 0 && outcome.saved == 0 -> "已在装填目录中"
+                        else -> "已装填"
+                    }
 
-                SaveMode.DOWNLOAD -> when {
-                    outcome.failed > 0 -> "已下载 ${outcome.total} 张，${outcome.failed} 张失败"
-                    outcome.current > 0 && outcome.saved == 0 -> "已在相册中"
-                    else -> "已下载到相册"
-                }
-            },
+                    SaveMode.DOWNLOAD -> when {
+                        outcome.failed > 0 -> "已下载 ${outcome.total} 张，${outcome.failed} 张失败"
+                        outcome.current > 0 && outcome.saved == 0 -> "已在相册中"
+                        else -> "已下载到相册"
+                    }
+                },
+                kind = if (outcome.failed > 0) MessageKind.ERROR else MessageKind.SUCCESS,
+            ),
         )
     }
 
@@ -441,7 +488,7 @@ class LibraryViewModel(
         viewModelScope.launch {
             container.stickers.delete(ids)
             selection.clear()
-            _messages.emit("已删除 ${ids.size} 张")
+            _messages.emit(Message("已删除 ${ids.size} 张", MessageKind.SUCCESS))
         }
     }
 
@@ -451,7 +498,12 @@ class LibraryViewModel(
         viewModelScope.launch {
             container.stickers.setCategory(ids, categoryId)
             selection.clear()
-            _messages.emit(if (categoryId == null) "已移至未分类" else "已归类")
+            _messages.emit(
+                Message(
+                    text = if (categoryId == null) "已移至未分类" else "已归类",
+                    kind = MessageKind.SUCCESS,
+                ),
+            )
         }
     }
 
@@ -467,12 +519,12 @@ class LibraryViewModel(
             val existing = container.categories.findByName(trimmed)
             val targetId = existing ?: container.categories.add(trimmed)
                 ?: run {
-                    _messages.emit("分类名已存在")
+                    _messages.emit(Message("分类名已存在", MessageKind.ERROR))
                     return@launch
                 }
             container.stickers.setCategory(ids, targetId)
             selection.clear()
-            _messages.emit("已归类到「$trimmed」")
+            _messages.emit(Message("已归类到「$trimmed」", MessageKind.SUCCESS))
         }
     }
 
@@ -482,7 +534,7 @@ class LibraryViewModel(
         viewModelScope.launch {
             container.stickers.addTags(ids, tags)
             selection.clear()
-            _messages.emit("已添加标签")
+            _messages.emit(Message("已添加标签", MessageKind.SUCCESS))
         }
     }
 

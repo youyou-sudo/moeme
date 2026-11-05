@@ -13,6 +13,9 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        // FFmpegKitNext is not published anywhere: the AAR is built locally and installed into this
+        // repository (see README "FFmpegKitNext"). Listed first so a stale remote cannot win.
+        maven { url = uri(rootDir.resolve("third_party/ffmpeg-kit-next-maven")) }
         maven("https://maven.aliyun.com/repository/google")
         maven("https://maven.aliyun.com/repository/public")
         google()

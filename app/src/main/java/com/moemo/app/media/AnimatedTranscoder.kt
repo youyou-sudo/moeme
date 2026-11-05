@@ -20,16 +20,6 @@ object AnimatedTranscoder {
 
     private const val TAG = "MoemoTranscode"
 
-    /**
-     * Bumped whenever the encoder's output changes so the copies already on disk are rebuilt.
-     * v1 drew every frame onto an uncleared canvas, which left the previous frame showing through
-     * the transparency of a GIF. v3 samples each frame's midpoint: sampling at the frame boundary
-     * made evenly timed GIFs repeat their first frame, which libwebp then collapsed into a still
-     * WebP. v4 builds the copy from [AnimatedFrames], so WebM stickers get one too and each frame
-     * is scaled before it reaches the encoder instead of being resampled by the GIF reader.
-     */
-    const val ENGINE_VERSION = 4
-
     /** A frame shorter than this would collapse when deltas are recomputed. */
     private const val MIN_FRAME_MS = 10
 

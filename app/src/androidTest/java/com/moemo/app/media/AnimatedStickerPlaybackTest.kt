@@ -11,7 +11,6 @@ import coil3.DrawableImage
 import coil3.ImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
-import com.moemo.app.data.db.StickerEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -20,17 +19,17 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
-import java.util.UUID
 
 /**
- * A sticker that is an animation has to reach the screen as something that can move.
+ * A GIF or animated WebP stored in the library has to reach the screen as something that can move.
  *
- * [AnimatedDisplayCopiesTest] proves the copy on disk is a multi-frame WebP; that is only half the
- * promise. A container is played only when the image loader has a decoder that hands back an
- * animatable drawable. Coil's core decoders always return a single still bitmap, so this pins the
- * animated decoder being on the classpath: without it every "animated" tile is a motionless first
- * frame, which is exactly how a library of animations sits still while the files themselves are
- * perfectly good.
+ * A container is played only when the image loader has a decoder that hands back an animatable
+ * drawable. Coil's core decoders always return a single still bitmap, so this pins the animated
+ * decoder being on the classpath: without it every "animated" tile is a motionless first frame, which
+ * is exactly how a library of animations sits still while the files themselves are perfectly good.
+ *
+ * A WebM never goes through the image loader at all — the grid decodes it itself (see
+ * WebmPlayback) — so it is not tested here.
  */
 @RunWith(AndroidJUnit4::class)
 class AnimatedStickerPlaybackTest {
@@ -51,22 +50,6 @@ class AnimatedStickerPlaybackTest {
     fun tearDown() {
         loader?.shutdown()
         sandbox.deleteRecursively()
-    }
-
-    @Test
-    fun theCopyOfAnAnimationDecodesIntoARunningDrawable() = runBlocking {
-        assumeTrue(WebmTranscoder.isSupported())
-        assumeTrue(AnimatedTranscoder.isSupported())
-        val copy = animatedCopy()
-
-        val image = decode(copy)
-
-        // A still decode is a BitmapImage; only an animated decode is backed by a Drawable.
-        assertTrue("the copy decoded as a still bitmap, so nothing can move", image is DrawableImage)
-        val drawable = (image as DrawableImage).drawable
-        assertTrue("the decoded drawable cannot animate: $drawable", drawable is Animatable)
-        // An animated image is inherently stateful and must not be handed out as a shared value.
-        assertTrue("an animated decode must not be shareable", !image.shareable)
     }
 
     @Test
@@ -124,55 +107,11 @@ class AnimatedStickerPlaybackTest {
         val imageLoader = loader ?: ImageLoader.Builder(context).build().also { loader = it }
         val request = ImageRequest.Builder(context)
             .data(file)
-            .size(AnimatedDisplayCopies.MAX_SIDE)
+            .size(DECODE_SIZE)
             .build()
         val result = imageLoader.execute(request)
         assertTrue("decode failed: $result", result is SuccessResult)
         (result as SuccessResult).image
-    }
-
-    /** The animated copy exactly as the grid would obtain it for a WebM sticker. */
-    private suspend fun animatedCopy(): File {
-        val id = UUID.randomUUID().toString()
-        val source = File(sandbox, "source.webm")
-        WebmTranscoder.Encoder(SOURCE_SIZE, SOURCE_SIZE).use { encoder ->
-            check(encoder.addFrame(frame(Color.RED), 100))
-            check(encoder.addFrame(frame(Color.BLUE), 100))
-            source.writeBytes(checkNotNull(encoder.finish()))
-        }
-        val key = images.stickerKey(id, "webm")
-        val stored = images.file(key)
-        stored.parentFile?.mkdirs()
-        source.copyTo(stored, overwrite = true)
-
-        val row = StickerEntity(
-            id = id,
-            title = "test",
-            originalFilename = "test.webm",
-            storageKey = key,
-            thumbnailKey = null,
-            animatedKey = null,
-            mimeType = MimeTypes.WEBM,
-            fileExt = "webm",
-            fileSize = null,
-            width = null,
-            height = null,
-            isAnimated = true,
-            frameCount = null,
-            durationMs = null,
-            sha256 = null,
-            tags = emptyList(),
-            categoryId = null,
-            searchText = "",
-            isFavorite = false,
-            useCount = 0,
-            lastUsedAt = null,
-            source = "test",
-            createdAt = 0,
-            updatedAt = null,
-        )
-        val copyKey = AnimatedDisplayCopies.ensure(images, row) ?: error("no animated copy was produced")
-        return images.file(copyKey)
     }
 
     /** One opaque square frame: enough for two distinct frames to survive encoding. */
@@ -190,5 +129,8 @@ class AnimatedStickerPlaybackTest {
 
     private companion object {
         const val SOURCE_SIZE = 64
+
+        /** What a tile decodes at; irrelevant to the rule, but a size keeps the request realistic. */
+        const val DECODE_SIZE = 256
     }
 }

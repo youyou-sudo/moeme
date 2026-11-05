@@ -58,6 +58,7 @@ import com.moemo.app.data.db.StickerEntity
 import com.moemo.app.data.repo.GridSettings
 import com.moemo.app.media.ImageStore
 import com.moemo.app.ui.components.selection.SelectionState
+import com.moemo.app.ui.theme.LocalReduceMotion
 import com.moemo.app.ui.theme.MotionSpeed
 import com.moemo.app.ui.theme.effects
 import com.moemo.app.ui.theme.spatial
@@ -126,9 +127,21 @@ fun StickerGrid(
     modifier: Modifier = Modifier,
     columns: Int = GridSettings.DEFAULT_COLUMNS,
     onColumnsChange: ((Int) -> Unit)? = null,
+    /**
+     * 这一格网格允许的列数范围。主列表是 3..9，悬浮窗是 2..9——窗口小，2 列还看得清，
+     * 3 列在一屏只有一张时会挤。
+     */
+    columnRange: IntRange = GridSettings.MIN_COLUMNS..GridSettings.MAX_COLUMNS,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     state: LazyGridState = rememberLazyGridState(),
     importing: Boolean = false,
+    /**
+     * 这一页是不是用户正看着的那一页。三张顶层页在会话里始终 composed（见 AppRoot 的 pager），
+     * 所以一页被滑走之后，它的网格仍然在这里——没有这个开关，它还在后台逐帧解码。页面层只回答
+     * 「当前 tab 且没有被详情盖住」；窗口是否 resumed、是否开了 reduce motion 在网格里合并
+     * （见 [stickerAnimationsAllowed]）。
+     */
+    active: Boolean = true,
 ) {
     val selecting = selection?.selecting == true
     // Null when no one can store a new count: a grid that cannot save what a pinch chooses has no
@@ -138,15 +151,25 @@ fun StickerGrid(
             stored = columns,
             enabled = !selecting,
             onColumnsChange = onColumnsChange,
+            minColumns = columnRange.first,
+            maxColumns = columnRange.last,
         )
     } else {
         null
     }
-    val columnCount = pinch?.columns ?: GridSettings.clampColumns(columns)
-    // Animations keep running while the grid scrolls. Pausing them there used to swap every tile
-    // back to its still poster and dispose the decoded animation, which flashed on each gesture and
-    // had to be decoded again on release — Coil never caches an animated result.
-    val animate = !selecting
+    val columnCount = pinch?.columns ?: columns.coerceIn(columnRange)
+    // Page-level + lifecycle gating, deliberately *not* a scroll signal. Pausing on scroll used to
+    // swap every tile back to its still poster and dispose the decoded animation, which flashed on
+    // each gesture and had to be decoded again on release — Coil never caches an animated result.
+    // A page boundary is the one place that is safe: the poster under each animation covers the
+    // restart (see [StickerImage]), so a returning page resumes without a blank or a flash.
+    val windowResumed = rememberResumed()
+    val reduceMotion = LocalReduceMotion.current
+    val animate = stickerAnimationsAllowed(
+        pageActive = active,
+        windowResumed = windowResumed,
+        reduceMotion = reduceMotion,
+    )
 
     // An import is already saturating the decoder; a selection wants the grid to answer instantly.
     PrefetchStickerPosters(
@@ -184,14 +207,14 @@ fun StickerGrid(
             state = state,
             modifier = Modifier
                 .fillMaxSize()
-                // The pinch goes outside the sweep: one of the two is always disabled (a selection
-                // and a column count are two claims on the same fingers), and the pinch watching
-                // the touch first is what keeps a two-finger gesture from being read as a sweep.
+                // The pinch goes outside the sweep: a column count and a selection are two claims
+                // on the same fingers, and the pinch watching the touch first is what keeps a
+                // two-finger gesture from being read as a sweep — the sweep only arms once a long
+                // press has opened the selection, and the pinch is off by then.
                 .then(pinch?.modifier ?: Modifier)
                 .sweepSelect(
-                    enabled = selecting,
                     gridState = state,
-                    selection = selection,
+                    selectionState = selection,
                     idsProvider = { latestStickers.value.map { it.id } },
                     startPaddingPx = startPaddingPx,
                     topPaddingPx = topPaddingPx,
@@ -241,7 +264,7 @@ private fun StickerGridLayer(
     val fadeSpec = effects<Float>(MotionSpeed.Fast)
 
     LazyVerticalGrid(
-        columns = GridCells.Fixed(GridSettings.clampColumns(columns)),
+        columns = GridCells.Fixed(columns),
         state = state,
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(GAP),
@@ -384,6 +407,26 @@ private fun SelectionCheckBadge(modifier: Modifier = Modifier) {
 }
 
 /**
+ * Whether a grid's tiles may play, from the three conditions that are not the tile's own.
+ *
+ * [pageActive] is the page-level answer: this grid is the page the user is actually on and nothing
+ * (a pushed detail, the sticker sheet) covers it. It is the signal the old hard-coded `true` was
+ * missing — every tab page stays composed, so without it the home grid kept decoding while the user
+ * sat on 设置, which is the AnimatedImageTh spin this gate exists to stop. [windowResumed] lets a
+ * backgrounded window stop too (a WebM already checks this, a GIF/animated WebP does not). And
+ * [reduceMotion] keeps posters still when the system asks for less motion.
+ *
+ * Not a scroll signal on purpose: pausing mid-scroll swapped tiles to their posters and discarded
+ * the decoded animation (Coil caches no animated result), which flashed on every gesture. The grid
+ * only starts and stops at page boundaries, where the poster under the animation covers the restart.
+ */
+internal fun stickerAnimationsAllowed(
+    pageActive: Boolean,
+    windowResumed: Boolean,
+    reduceMotion: Boolean,
+): Boolean = pageActive && windowResumed && !reduceMotion
+
+/**
  * Warms the posters just past the viewport so a tile paints from the memory cache as it scrolls
  * into view, instead of decoding on the frame it first appears. This is what keeps the first pass
  * over a freshly opened library from stuttering.
@@ -514,19 +557,27 @@ private fun Modifier.previewOnHold(
 }
 
 /**
- * Press-and-sweep selection: a press sets an anchor and dragging grows a contiguous range along the
- * grid's reading order, like selecting text. Sliding back retracts the run, holding near an edge
- * scrolls the grid, and the run always ends on the item under the finger.
+ * Press-and-sweep selection: a press sets an anchor and dragging grows the run between the anchor
+ * and the finger, like selecting text — whichever way the finger goes. Moving back towards the
+ * anchor retracts the run, and the rows it gives up lose their mark even when they were already
+ * selected before the sweep began, so a reversal feels like undoing the same drag instead of
+ * growing a second run. Holding near an edge scrolls the grid.
+ *
+ * The sweep listens even on a grid that is not selecting. There the tile's own long press opens the
+ * selection under the finger and this gesture picks the hold up from the selection state: the run
+ * the finger already covers is applied the moment the sweep arms, so a hold that grows into a drag
+ * selects straight away instead of asking for a second press. That is also why the gesture is keyed
+ * on [SelectionState] and not on its `selecting` flag — a flag would tear the coroutine down on the
+ * very frame the long press fires.
  */
 private fun Modifier.sweepSelect(
-    enabled: Boolean,
     gridState: LazyGridState,
-    selection: SelectionState?,
+    selectionState: SelectionState?,
     idsProvider: () -> List<String>,
     startPaddingPx: Float,
     topPaddingPx: Float,
-): Modifier = this.pointerInput(enabled, selection, startPaddingPx, topPaddingPx) {
-    if (!enabled || selection == null) return@pointerInput
+): Modifier = this.pointerInput(selectionState, startPaddingPx, topPaddingPx) {
+    val selection = selectionState ?: return@pointerInput
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
@@ -534,17 +585,37 @@ private fun Modifier.sweepSelect(
             ?: return@awaitEachGesture
         if (startIndex !in idsProvider().indices) return@awaitEachGesture
 
-        val base = selection.selectedIds
+        // A press inside a selection sweeps at once; a press on a bare grid waits for the tile's
+        // long press, the only thing that can open a selection there.
+        val selectingAtDown = selection.selecting
         var anchor = startIndex
         var focus = startIndex
+        var painted = selection.selectedIds
         var armed = false
         var scrollDirection = 0
+        var lastPosition = down.position
         val holdUntil = down.uptimeMillis + SWEEP_HOLD_MS
+
+        fun arm() {
+            armed = true
+            anchor = gridState.indexAt(down.position, startPaddingPx, topPaddingPx) ?: startIndex
+            val ids = idsProvider()
+            // The anchor joins the sweep: pressing a tile inside a selection picks that tile, and
+            // the long press that opened the selection picked it already. A run step alone would
+            // not do it — while the finger is still on the anchor the run is empty — so the press
+            // makes it selected here.
+            painted = selection.selectedIds + listOfNotNull(ids.getOrNull(anchor))
+            focus = gridState.indexAt(lastPosition, startPaddingPx, topPaddingPx) ?: anchor
+            painted = sweepRange(painted, ids, anchor, anchor, focus)
+            selection.setSelection(painted)
+        }
 
         while (true) {
             val event = withTimeoutOrNull(SWEEP_TICK_MS) { awaitPointerEvent() }
             if (event == null) {
-                // A quiet tick: keep scrolling while the finger rests near an edge.
+                // A quiet tick: the long press that opens a selection sends no event of its own, so
+                // this is where a hold that has turned into a sweep is noticed.
+                if (!armed && !selectingAtDown && selection.selecting) arm()
                 if (armed && scrollDirection != 0) {
                     gridState.dispatchRawDelta(scrollDirection * SWEEP_SCROLL_PX)
                 }
@@ -553,17 +624,26 @@ private fun Modifier.sweepSelect(
 
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
             if (!change.pressed) break
+            lastPosition = change.position
 
             if (!armed) {
-                val moved = change.position - down.position
-                val looksVertical = abs(moved.y) > SWEEP_DRIFT_PX && abs(moved.y) > abs(moved.x) * 1.4f
-                if (change.isConsumed || looksVertical) break
-                val held = change.uptimeMillis >= holdUntil
-                if (abs(moved.x) > SWEEP_SLOP_PX || held) {
-                    armed = true
-                    anchor = gridState.indexAt(down.position, startPaddingPx, topPaddingPx) ?: startIndex
-                    focus = anchor
-                    selection.setSelection(rangeOf(base, idsProvider(), anchor, anchor))
+                if (!selectingAtDown && selection.selecting) {
+                    arm()
+                } else {
+                    // A consumed event means the grid already owns the gesture and is scrolling.
+                    if (change.isConsumed) break
+                    if (selectingAtDown) {
+                        // Inside a selection a vertical drag is still a way to scroll the grid. On a
+                        // bare grid it must not be read that way: the long press that opens the
+                        // selection ignores the drift, so ending here would lose the gesture the
+                        // hold is about to give us.
+                        val moved = change.position - down.position
+                        val looksVertical =
+                            abs(moved.y) > SWEEP_DRIFT_PX && abs(moved.y) > abs(moved.x) * 1.4f
+                        if (looksVertical) break
+                        val held = change.uptimeMillis >= holdUntil
+                        if (abs(moved.x) > SWEEP_SLOP_PX || held) arm()
+                    }
                 }
             }
 
@@ -571,14 +651,13 @@ private fun Modifier.sweepSelect(
                 event.changes.forEach { it.consume() }
                 val index = gridState.indexAt(change.position, startPaddingPx, topPaddingPx)
                 if (index != null && index != focus) {
+                    painted = sweepRange(painted, idsProvider(), anchor, focus, index)
                     focus = index
-                    selection.setSelection(rangeOf(base, idsProvider(), anchor, focus))
+                    selection.setSelection(painted)
                 }
                 scrollDirection = edgeDirection(change.position.y, size.height)
             }
         }
-
-        scrollDirection = 0
     }
 }
 
@@ -592,11 +671,37 @@ private fun edgeDirection(y: Float, height: Int): Int {
     }
 }
 
-private fun rangeOf(base: Set<String>, ids: List<String>, anchor: Int, focus: Int): Set<String> {
-    if (ids.isEmpty()) return base
-    val from = minOf(anchor, focus).coerceIn(0, ids.size - 1)
-    val to = maxOf(anchor, focus).coerceIn(0, ids.size - 1)
-    return base + ids.subList(from, to + 1).toSet()
+/**
+ * One step of a press-and-sweep: [painted] with the run from [anchor] to [to] applied, given that
+ * the finger was over [from] before this move.
+ *
+ * The run is the same however the finger got there — every row between the anchor and the finger is
+ * selected, whichever side of the anchor they lie on — so the first drag can go either way. Moving
+ * back towards the anchor takes off the rows the run no longer covers, including rows that were
+ * already selected before the sweep began; that is what makes a reversal undo the same drag instead
+ * of growing a second run. The anchor stays in the run at every step, which is what keeps a sweep
+ * from emptying the selection — and so ending the selection mode — halfway through the drag.
+ */
+internal fun sweepRange(
+    painted: Set<String>,
+    ids: List<String>,
+    anchor: Int,
+    from: Int,
+    to: Int,
+): Set<String> {
+    if (ids.isEmpty()) return painted
+    val last = ids.lastIndex
+    val oldFrom = minOf(anchor, from).coerceIn(0, last)
+    val oldTo = maxOf(anchor, from).coerceIn(0, last)
+    val newFrom = minOf(anchor, to).coerceIn(0, last)
+    val newTo = maxOf(anchor, to).coerceIn(0, last)
+    if (oldFrom == newFrom && oldTo == newTo) return painted
+    val out = painted.toMutableSet()
+    for (index in oldFrom..oldTo) {
+        if (index !in newFrom..newTo) out.remove(ids[index])
+    }
+    for (index in newFrom..newTo) out.add(ids[index])
+    return out
 }
 
 /** One visible tile as hit testing sees it: its list index and its bounds in the content area. */
@@ -641,3 +746,5 @@ private fun LazyGridState.indexAt(
         GridTileBounds(index = it.index, offset = it.offset, size = it.size)
     },
 )
+
+// I have nothing but my burger and I want nothing more

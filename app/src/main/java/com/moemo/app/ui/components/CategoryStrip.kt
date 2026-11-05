@@ -55,10 +55,12 @@ import com.moemo.app.data.db.CategoryEntity
 import com.moemo.app.data.db.CategoryPreview
 import com.moemo.app.data.db.StickerEntity
 import com.moemo.app.data.repo.StickerRepository
-import com.moemo.app.media.AnimatedDisplayCopies
 import com.moemo.app.media.ImageStore
 import com.moemo.app.media.MimeTypes
+import com.moemo.app.media.WebmTranscoder
+import com.moemo.app.ui.theme.LocalReduceMotion
 import com.moemo.app.ui.theme.spatial
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -246,7 +248,20 @@ fun CategoryStrip(
     modifier: Modifier = Modifier,
     metrics: CategoryStripMetrics = CATEGORY_STRIP_METRICS,
     divider: StripDivider = StripDivider.NONE,
+    /**
+     * 这条胶囊条所在的页面是否就是用户正看着的那一页。三张顶层页始终 composed，浮在别处的条
+     * 若照旧 animate=true 仍会解码头像动图——见 [categoryAvatarsAnimate]。
+     */
+    active: Boolean = true,
 ) {
+    // 头像动图的门控：页面活跃 + 窗口 resumed + 未开 reduceMotion，再与「拖动时不播」求与。
+    // 条本身不拖动，dragging 恒 false；分类列表行按自身拖动状态下传。
+    val avatarsAnimate = categoryAvatarsAnimate(
+        pageActive = active,
+        windowResumed = rememberResumed(),
+        reduceMotion = LocalReduceMotion.current,
+        dragging = false,
+    )
     val listState = rememberLazyListState()
 
     // Keeps the selected tab on screen: a screen comes back on whatever tab it was left on, which
@@ -284,6 +299,7 @@ fun CategoryStrip(
                     imageStore = imageStore,
                     metrics = metrics,
                     onClick = { onSelect(tab.id) },
+                    animate = avatarsAnimate,
                 )
             }
         }
@@ -320,6 +336,8 @@ private fun CategoryTabItem(
     imageStore: ImageStore,
     metrics: CategoryStripMetrics,
     onClick: () -> Unit,
+    // 页面活跃态折出的「头像能不能播」，由 [CategoryStrip] 算好传下来。
+    animate: Boolean,
 ) {
     val progress = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
@@ -333,10 +351,14 @@ private fun CategoryTabItem(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
 
-    // Whether this tab shows a still of one of its stickers or the plain glyph. The same file test
-    // `CategoryAvatar` makes, so the two never disagree about which mark is on screen.
+    // Whether this tab shows artwork or the plain glyph. The same tests `CategoryAvatar` makes, so
+    // the two never disagree about which mark is on screen: a poster on disk, or a WebM the avatar
+    // can decode for itself.
     val hasArtwork = remember(tab.preview, imageStore) {
-        tab.preview?.let { stillFileKey(imageStore.root, it.thumbnailKey, it.storageKey) } != null
+        tab.preview?.let { preview ->
+            categoryAvatarStillKey(imageStore, preview) != null ||
+                categoryAvatarWebmFile(imageStore, preview) != null
+        } ?: false
     }
 
     // The plate, as one shape rather than a disc with a second plate fading over it: a glyph tab's
@@ -403,11 +425,27 @@ private fun CategoryTabItem(
                 // glyph must not paint a second disc underneath it.
                 glyphBackground = hasArtwork,
                 contentDescription = tab.name,
+                animate = animate,
             )
         }
     }
 }
 }
+
+/**
+ * 一个分类头像此刻是否允许播放动图。
+ *
+ * 两条互相独立的理由，求与而不是互相覆盖：一是页面级/生命周期级门控（[stickerAnimationsAllowed]——
+ * 当前页、窗口 resumed、未要求减少动效），二是分类列表「拖动时不动」（被拖动的头像在手指下移动，
+ * 再叠一层运动是噪音，poster 已经是同一张画）。后者是 [CategoryAvatar] 原本就有的语义，这里把它与
+ * 前者合并，谁都不能把谁关掉。
+ */
+internal fun categoryAvatarsAnimate(
+    pageActive: Boolean,
+    windowResumed: Boolean,
+    reduceMotion: Boolean,
+    dragging: Boolean,
+): Boolean = stickerAnimationsAllowed(pageActive, windowResumed, reduceMotion) && !dragging
 
 /**
  * A category's mark, wherever it is drawn — the category list and the tab strip both come through
@@ -420,12 +458,15 @@ private fun CategoryTabItem(
  * **An animation moves here too.** A category is represented by whichever sticker is newest in it,
  * so if that sticker is a GIF the mark has to be the same animation the grid shows, not its first
  * frame frozen. The two layers are the grid's own design (see [StickerImage]): the poster draws
- * immediately and the animation is composited over it once it has decoded, so the avatar is never a
- * hole while Coil works. The file played is the downscaled copy [AnimatedDisplayCopies] builds, or
- * the original when the original is a container the image loader can play by itself.
+ * immediately and the animation is composited over it once a frame is ready, so the avatar is never
+ * a hole while the first frame decodes.
  *
- * Both the filesystem check (behind [stillFileKey]) and the request are remembered against the
- * preview, so a row does not stat or rebuild anything while it is recomposing.
+ * A **WebM mark has no poster file of its own** unless the thumbnail pass has run: its picture is
+ * the animation, decoded straight from the stored file by [WebmSticker] — the same file the grid
+ * plays, so a sticker can never look different here and there.
+ *
+ * Both the filesystem check (behind [categoryAvatarStillKey]) and the request are remembered against
+ * the preview, so a row does not stat or rebuild anything while it is recomposing.
  */
 @Composable
 fun CategoryAvatar(
@@ -450,16 +491,25 @@ fun CategoryAvatar(
     animate: Boolean = true,
 ) {
     val context = LocalContext.current
-    val request = remember(avatar, imageStore, context) {
-        avatar
-            ?.let { stillFileKey(imageStore.root, it.thumbnailKey, it.storageKey) }
-            ?.let { categoryAvatarRequest(context, imageStore, it) }
+
+    // The still the mark draws: the poster, or — for a WebM without one — nothing, because the
+    // animation itself is the picture below.
+    val stillKey = remember(avatar?.stickerId, avatar?.thumbnailKey, avatar?.storageKey, avatar?.mimeType, imageStore) {
+        avatar?.let { categoryAvatarStillKey(imageStore, it) }
+    }
+    val request = remember(stillKey, imageStore, context) {
+        stillKey?.let { categoryAvatarRequest(context, imageStore, it) }
     }
     // A row in the database whose file has gone missing draws nothing, which reads as a broken row;
     // the glyph is the honest answer there too.
     var unusable by remember(request) { mutableStateOf(false) }
 
-    if (request == null || unusable) {
+    val webmFile = remember(avatar?.stickerId, avatar?.storageKey, avatar?.mimeType, avatar?.isAnimated, imageStore) {
+        avatar?.let { categoryAvatarWebmFile(imageStore, it) }
+    }
+    val animatedKey = categoryAvatarAnimatedKey(avatar, animate)
+
+    if ((request == null && webmFile == null) || unusable) {
         CategoryAvatarGlyph(
             size = size,
             icon = icon,
@@ -470,24 +520,40 @@ fun CategoryAvatar(
         return
     }
 
-    // A category whose sticker was imported a moment ago has no copy yet, and the idle sweep may not
-    // have reached it. Asking here is what makes the mark start moving now instead of on some later
-    // visit — the same reason the grid tile asks for its own copy (see [StickerImage]).
-    var builtKey by remember(avatar?.categoryId, animate) { mutableStateOf<String?>(null) }
-    LaunchedEffect(avatar?.categoryId, animate) {
-        val preview = avatar
-        if (animate && preview != null && preview.isAnimated && preview.animatedKey == null) {
-            builtKey = AnimatedDisplayCopies.ensure(
-                imageStore = imageStore,
-                stickerId = preview.categoryId,
-                animated = preview.isAnimated,
-                storageKey = preview.storageKey,
-                mimeType = preview.mimeType,
+    var animatedReady by remember(stillKey, avatar?.storageKey, animatedKey) { mutableStateOf(false) }
+
+    if (webmFile != null) {
+        Box(
+            modifier
+                .size(size)
+                .clip(RoundedCornerShape(corner)),
+        ) {
+            if (request != null) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    onError = { unusable = true },
+                    // Hidden rather than removed once a frame is ready: the poster is the animation's
+                    // first frame, so leaving it visible would show through every transparent pixel.
+                    // The same reason, and the same fix, as the grid tile.
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (animatedReady) 0f else 1f },
+                )
+            }
+            WebmSticker(
+                file = webmFile,
+                animate = animate,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                onFirstFrame = { animatedReady = true },
             )
         }
+        return
     }
 
-    val animatedKey = categoryAvatarAnimatedKey(avatar, animate, builtKey)
     if (animatedKey == null) {
         AsyncImage(
             model = request,
@@ -504,7 +570,6 @@ fun CategoryAvatar(
     val animatedRequest = remember(animatedKey, imageStore, context) {
         categoryAvatarAnimatedRequest(context, imageStore, animatedKey)
     }
-    var animatedReady by remember(animatedKey) { mutableStateOf(false) }
     Box(
         modifier
             .size(size)
@@ -533,25 +598,51 @@ fun CategoryAvatar(
 }
 
 /**
- * The file a category avatar plays when the sticker behind it animates, or null when it must stay a
- * still.
+ * The still a category's mark draws, or null when it has none.
  *
- * Deliberately the same order a grid tile uses (see [stickerAnimatedKey]): the copy recorded on the
- * row, then the original — and the original only for a container the image loader can play itself.
- * A WebM has no image decoder here, so a category whose newest sticker is a WebM keeps its poster
- * rather than drawing nothing; that is also what the tile does.
+ * A WebM has no still of its own unless the thumbnail pass has run; the mark then draws the
+ * animation itself (see [categoryAvatarWebmFile]).
+ */
+internal fun categoryAvatarStillKey(imageStore: ImageStore, preview: CategoryPreview): String? =
+    stillFileKey(
+        root = imageStore.root,
+        thumbnailKey = preview.thumbnailKey,
+        storageKey = preview.storageKey,
+        originalIsStill = MimeTypes.isImage(preview.mimeType),
+    )
+
+/**
+ * The animated WebM a category's mark plays, or null when the newest sticker is not one.
+ *
+ * Existence is checked here rather than inside the player so a row whose file went missing falls to
+ * the glyph instead of drawing an empty plate.
+ */
+internal fun categoryAvatarWebmFile(imageStore: ImageStore, preview: CategoryPreview): File? {
+    if (!preview.isAnimated || !MimeTypes.isWebm(preview.mimeType)) return null
+    // A device without the native decoder cannot turn a WebM into a picture at all; the glyph is a
+    // better answer than a plate that never fills.
+    if (!WebmTranscoder.isSupported()) return null
+    val storageKey = preview.storageKey ?: return null
+    val file = imageStore.file(storageKey)
+    return if (file.exists()) file else null
+}
+
+/**
+ * The file a category avatar plays when the sticker behind it animates, or null when the mark must
+ * stay a still.
+ *
+ * A GIF or animated WebP is the stored file itself. A WebM answers null on purpose: it is decoded by
+ * [WebmSticker] instead of handed to the image loader, which cannot read it.
  *
  * Pure, so the rule is pinned by a unit test instead of by whatever a device happens to display.
  */
 internal fun categoryAvatarAnimatedKey(
     avatar: CategoryPreview?,
     animate: Boolean,
-    builtKey: String? = null,
 ): String? = when {
     avatar == null || !animate || !avatar.isAnimated -> null
-    avatar.animatedKey != null -> avatar.animatedKey
-    builtKey != null -> builtKey
-    else -> avatar.storageKey?.takeIf { MimeTypes.isImage(avatar.mimeType) }
+    MimeTypes.isWebm(avatar.mimeType) -> null
+    else -> avatar.storageKey
 }
 
 /** The plain icon a category without a usable image keeps. */

@@ -78,11 +78,11 @@ class CategoryTabsTest {
     )
 
     private fun preview(categoryId: String) = CategoryPreview(
+        stickerId = "sticker-" + categoryId,
         categoryId = categoryId,
         thumbnailKey = "stickers/thumb/" + categoryId + ".webp",
         storageKey = "stickers/" + categoryId + ".gif",
         isAnimated = false,
         mimeType = "image/gif",
-        animatedKey = null,
     )
 }

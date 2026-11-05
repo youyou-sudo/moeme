@@ -291,8 +291,8 @@ fun AppearanceScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            // 1..9 每一档都可选，所以滑杆的范围就是列数本身；steps 是两端之间的档位数，
-            // 9 个可选值对应 7 个中间档，落在整数上。
+            // 3..9 每一档都可选，所以滑杆的范围就是列数本身；steps 是两端之间的档位数，
+            // 7 个可选值对应 5 个中间档，落在整数上。悬浮窗是另一套列数（2..9），在窗口里捏合。
             Slider(
                 value = pendingColumns,
                 onValueChange = { pendingColumns = it },

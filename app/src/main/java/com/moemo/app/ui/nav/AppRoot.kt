@@ -33,8 +33,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,6 +76,7 @@ import com.moemo.app.ui.categories.CategoriesScreen
 import com.moemo.app.ui.categories.CategoryDetailScreen
 import com.moemo.app.ui.components.LocalMessages
 import com.moemo.app.ui.components.MessageHost
+import com.moemo.app.ui.components.MessagePillHost
 import com.moemo.app.ui.components.selection.SelectionActionsBar
 import com.moemo.app.ui.theme.DURATION_MEDIUM2_MS
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
@@ -91,6 +90,7 @@ import com.moemo.app.ui.settings.AppearanceScreen
 import com.moemo.app.ui.settings.FontScreen
 import com.moemo.app.ui.settings.FloatingBallScreen
 import com.moemo.app.ui.settings.SettingsScreen
+import com.moemo.app.ui.settings.StorageScreen
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -138,7 +138,6 @@ fun AppRoot(container: AppContainer) {
     val density = LocalDensity.current
     val wide = with(density) { windowInfo.containerSize.width.toDp() } >= WIDE_DP
     val chrome = remember { AppChrome() }
-    val snackbarHostState = remember { SnackbarHostState() }
     // The two shell settings the user can reshape while looking at the shell: whether the bar
     // floats, and whether a tab travels or crossfades. Read here, once, so the bar, the rail and the
     // pager cannot disagree about which of the two shapes is in force.
@@ -146,7 +145,7 @@ fun AppRoot(container: AppContainer) {
     val bottomBarStyle = themeSettings.bottomBarStyle
     val tabTransition = themeSettings.tabTransition
     val scope = rememberCoroutineScope()
-    val messages = remember(snackbarHostState, scope) { MessageHost(snackbarHostState, scope) }
+    val messages = remember(scope) { MessageHost(scope) }
 
     // Which tab is on screen — and the pager is what holds it, rather than a separate piece of state
     // beside it. That is what makes the bar and the swipe the same switch: there is no second copy of
@@ -268,7 +267,7 @@ fun AppRoot(container: AppContainer) {
         if (tabsCovered) chrome.actionsFor(ChromeSlot.Detail) else chrome.actionsFor(ChromeSlot.Tab(currentTab))
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { MessagePillHost(messages) },
         bottomBar = {
             if (!wide) {
                 // The bar's height is part of the Scaffold's content padding. Removing or restoring
@@ -358,12 +357,14 @@ fun AppRoot(container: AppContainer) {
                         pagerState = pagerState,
                         transition = tabTransition,
                         covered = tabsCovered,
+                        currentTab = currentTab,
                         reveal = detailMotion.reveal,
                         onOpenCategory = { categoryId, initiallyEmpty ->
                             pushDetail(CategoryDetailRoute(categoryId, initiallyEmpty))
                         },
                         onOpenAppearance = { pushDetail(AppearanceRoute) },
                         onOpenFloatingBall = { pushDetail(FloatingBallRoute) },
+                        onOpenStorage = { pushDetail(StorageRoute) },
                         onOpenResources = { pushDetail(ResourcesRoute) },
                         onOpenAbout = { pushDetail(AboutRoute) },
                         // The bar's space is this layer's business, because these three are the
@@ -448,6 +449,11 @@ fun AppRoot(container: AppContainer) {
                                         container = container,
                                         onBack = back,
                                     )
+                                }
+                            }
+                            composable<StorageRoute> {
+                                DetailLayer {
+                                    StorageScreen(onBack = back)
                                 }
                             }
                             composable<ResourcesRoute> {
@@ -592,11 +598,15 @@ private fun SwipeableTabs(
     transition: TabTransition,
     // True while a pushed detail is sitting on top of this layer.
     covered: Boolean,
+    // The tab the user is actually on. Passed down so the page that is *not* on screen can stop its
+    // grids' animations while the pager keeps it composed (see StickerGrid's `active`).
+    currentTab: TopLevelDestination,
     // How much of the tab shell is visible: 0 while a detail covers it, 1 when it is back.
     reveal: FloatState,
     onOpenCategory: (categoryId: String, initiallyEmpty: Boolean) -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenFloatingBall: () -> Unit,
+    onOpenStorage: () -> Unit,
     onOpenResources: () -> Unit,
     onOpenAbout: () -> Unit,
     // No default: this is the layer's only size source, so an omitted modifier would collapse the
@@ -633,17 +643,28 @@ private fun SwipeableTabs(
             TopLevelDestination.Home -> HomeScreen(
                 container = container,
                 chromeSlot = ChromeSlot.Tab(TopLevelDestination.Home),
+                // Only the page the user is on, and only while no detail covers it, may animate:
+                // the pager keeps all three composed, so this is what stops 首页's grid decoding
+                // while the user sits on 设置.
+                active = currentTab == TopLevelDestination.Home && !covered,
             )
 
             TopLevelDestination.Categories -> CategoriesScreen(
                 container = container,
                 onOpenCategory = onOpenCategory,
+                // 与 首页 同一条理由：三页始终 composed，只有用户正看着的这一页（且没有被详情盖住）
+                // 才允许分类头像播动图，否则停设置页时这里仍在解码。
+                active = currentTab == TopLevelDestination.Categories && !covered,
             )
 
             TopLevelDestination.Settings -> SettingsScreen(
                 container = container,
+                // Only the tab the user is on may measure: the pager keeps all three composed, and
+                // a total measured on first launch would describe a library that has changed since.
+                active = currentTab == TopLevelDestination.Settings && !covered,
                 onOpenAppearance = onOpenAppearance,
                 onOpenFloatingBall = onOpenFloatingBall,
+                onOpenStorage = onOpenStorage,
                 onOpenResources = onOpenResources,
                 onOpenAbout = onOpenAbout,
             )

@@ -111,6 +111,8 @@ class TabPersistenceTest {
             CategoryDetailRoute::class,
             AppearanceRoute::class,
             FloatingBallRoute::class,
+            StorageRoute::class,
+            FontRoute::class,
             ResourcesRoute::class,
             AboutRoute::class,
         ).forEach { route ->

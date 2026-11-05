@@ -92,6 +92,13 @@ fun AboutScreen(onBack: () -> Unit) {
         SettingsSection("开源组件") {
             SettingsRow("libwebp", subtitle = "GIF 转为动画 WebP（JNI）")
             HorizontalDivider()
+            SettingsRow("FFmpegKitNext · FFmpeg", subtitle = "WebM / 动图 转 GIF（LGPL 3.0）")
+            HorizontalDivider()
+            SettingsRow(
+                "gifsicle 1.94",
+                subtitle = "GIF 二次优化 -O2 --lossy=60（GPL-2.0，源码 github.com/kohler/gifsicle）",
+            )
+            HorizontalDivider()
             SettingsRow("Coil", subtitle = "图片解码与内存缓存")
             HorizontalDivider()
             SettingsRow("Material 3 · Jetpack Compose", subtitle = "界面与主题")

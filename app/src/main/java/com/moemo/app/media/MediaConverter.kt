@@ -53,15 +53,13 @@ class ImportMedia internal constructor(
  *
  * The canonical container turned out not to be load-bearing. Every frame consumer already goes
  * through [openAnimatedFrames] or [decodeFirstFrame], which read GIF, animated WebP and WebM; the
- * grid hands the file to Coil, which decodes GIF and animated WebP natively; the exporter writes the
- * sticker's own bytes when it saves it back out; and [FillConverter] converts into whichever format
- * a fill asks for. What the library does still need is the small animated WebP a tile plays, and
- * that is built from whatever the original happens to be and cached ([AnimatedDisplayCopies]) — once,
- * lazily, off the import path.
+ * grid hands a GIF or animated WebP to Coil, which decodes both natively, and plays a WebM with the
+ * app's own decoder ([com.moemo.app.media.WebmPlayback]); the exporter writes the sticker's own bytes
+ * when it saves it back out; and [FillConverter] converts into whichever format a fill asks for.
  *
  * This file therefore no longer encodes anything. It classifies the bytes, reads the facts the
  * database wants (size, frame count, duration), and reports the extension to store under. Conversion
- * lives where it is asked for: [FillConverter] for a fill, [AnimatedDisplayCopies] for a tile.
+ * lives where it is asked for: [FillConverter] for a fill.
  */
 object MediaConverter {
 

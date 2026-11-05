@@ -25,8 +25,8 @@ import java.io.FileOutputStream
  * find.
  *
  * What is deliberately no longer asserted here is that an import converts anything. It does not: the
- * fill path ([FillConverter]) and the display-copy path ([AnimatedDisplayCopies]) do the encoding, each
- * where a specific format is actually needed, and their own tests cover it.
+ * fill path ([FillConverter]) is the only place that encodes, and the grid plays the stored file as it
+ * is — a WebM through the app's own decoder, a GIF or animated WebP through Coil.
  */
 @RunWith(AndroidJUnit4::class)
 class MediaConverterDeviceTest {

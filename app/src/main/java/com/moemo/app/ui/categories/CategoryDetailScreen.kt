@@ -131,6 +131,8 @@ fun CategoryDetailScreen(
     var moreSheetOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val detailSticker by viewModel.detailSticker.collectAsStateWithLifecycle()
+    // The same “动态图转 GIF” question the home screen asks — a category's screen imports too,
+    // so it must be able to answer it there as well.
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         viewModel.importUris(uris)
@@ -258,6 +260,9 @@ fun CategoryDetailScreen(
                                 },
                                 contentPadding = STICKER_GRID_PADDING,
                                 importing = progress.running,
+                                // The detail route is the page on screen whenever it is composed;
+                                // only the sticker sheet, which dims but keeps the grid, turns it off.
+                                active = detailSticker == null,
                             )
                         }
                     }

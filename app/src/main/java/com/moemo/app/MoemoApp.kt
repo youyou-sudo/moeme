@@ -11,6 +11,8 @@ import com.moemo.app.data.migration.LegacyImporter
 import com.moemo.app.data.repo.CategoryRepository
 import com.moemo.app.data.repo.SettingsRepository
 import com.moemo.app.data.repo.StickerRepository
+import com.moemo.app.media.FillConverter
+import com.moemo.app.media.FillFormat
 import com.moemo.app.media.FolderScanner
 import com.moemo.app.media.ImageStore
 import com.moemo.app.media.ImportEngine
@@ -18,7 +20,7 @@ import com.moemo.app.media.MetadataBackfill
 import com.moemo.app.media.SaveCoordinator
 import com.moemo.app.media.StickerExporter
 import com.moemo.app.media.ThumbnailBackfill
-import com.moemo.app.media.TranscodeBackfill
+import com.moemo.app.media.convertImportedAnimationsToGif
 import com.moemo.app.media.ocr.OcrBackfill
 import com.moemo.app.media.ocr.OcrEngineProvider
 import com.moemo.app.media.ocr.OcrModelStore
@@ -73,7 +75,7 @@ class AppContainer(context: Context) {
 
     val database: MoemoDatabase by lazy { MoemoDatabase.build(context) }
 
-    val stickers: StickerRepository by lazy { StickerRepository(database, images) }
+    val stickers: StickerRepository by lazy { StickerRepository(database, images, fillConverter.cache) }
 
     val categories: CategoryRepository by lazy { CategoryRepository(database) }
 
@@ -85,16 +87,18 @@ class AppContainer(context: Context) {
 
     val exporter: StickerExporter by lazy { StickerExporter(context, images) }
 
+    /**
+     * One converter for the app: the fill path, the import warm-up and the startup sweep share its
+     * bounded cache directory.
+     */
+    val fillConverter: FillConverter by lazy { FillConverter(context) }
+
     val saveCoordinator: SaveCoordinator by lazy { SaveCoordinator(exporter, settings) }
 
     val metadataBackfill: MetadataBackfill by lazy { MetadataBackfill(images, stickers) }
 
     val thumbnailBackfill: ThumbnailBackfill by lazy {
         ThumbnailBackfill(images, stickers, interactions)
-    }
-
-    val transcodeBackfill: TranscodeBackfill by lazy {
-        TranscodeBackfill(images, stickers, foreground, interactions, settings)
     }
 
     /**
@@ -153,9 +157,39 @@ class AppContainer(context: Context) {
      */
     val recommendBubble: RecommendBubbleState = RecommendBubbleState()
 
+    /**
+     * Converts a just-imported batch of animations to GIF in the background, if GIF is what the
+     * user's fills actually produce.
+     *
+     * The conversion used to happen on the first 装填 of each sticker, which put a multi-second
+     * encode behind a tap that is supposed to be instant. It runs off the import's critical path,
+     * so the import still finishes as a copy; the fill cache it fills is exactly the file a tap
+     * would have produced. The parameters are fixed (see [AnimatedGifConverter]).
+     *
+     * The stored format is read here rather than assumed: a GIF is 6–10× the size of the animation
+     * it came from, and the import used to write one for every animation even when the floating
+     * window was set to PNG, JPEG or WEBP/M. Only [FillFormat.GIF] is warmed, so an import into a
+     * non-GIF library no longer writes anything into the cache at all.
+     */
+    fun warmGifFills(stickerIds: List<String>, format: FillFormat) {
+        if (stickerIds.isEmpty()) return
+        if (format != FillFormat.GIF) return
+        applicationScope.launch {
+            convertImportedAnimationsToGif(fillConverter, images, stickers, stickerIds, format)
+        }
+    }
+
     fun startup() {
         applicationScope.launch {
             legacyImporter.runIfNeeded()
+            // 圆角从「dp」改成「球半径的百分比」。旧偏好要先导入，这里才换算得到正确的一对。
+            settings.migrateBallCornerToPercent()
+            // The 256px animated copies an earlier build wrote are not read any more (the grid plays
+            // the stored WebM itself); drop them once, before anything else looks at the library.
+            runCatching { stickers.dropAnimatedCopies() }
+            // Then reclaim the fill cache an earlier build never bounded: conversions of stickers
+            // that no longer exist, and enough of the rest to get back under the size limit.
+            runCatching { stickers.pruneFillCache() }
             // Posters first: they are what the grid shows, and a missing one costs a decode of the
             // full-size original every time its tile scrolls into view.
             thumbnailBackfill.run()
@@ -164,7 +198,6 @@ class AppContainer(context: Context) {
             // when this is the first thing that actually needs it.
             startOcrPass()
         }
-        applicationScope.launch { transcodeBackfill.run() }
     }
 
     /**

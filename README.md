@@ -8,19 +8,23 @@
 
 - **导入**：照片选择器多选，或 SAF 递归导入整个文件夹（按文件夹名建分类）；按 SHA-256 去重。静态图存 WebP、动画存 WebM，已是对应容器的文件原样保留
 - **接收分享**：分享面板里的「保存到 moemo」直接收图，单张/多张都支持；类型按 mime → 扩展名 → 文件头依次判断，不是图片会明确提示
-- **书架**：虚拟化网格（每行 1–9 列，双指捏合可调）、搜索（标题/标签/图片文字）、长按多选、按住扫选
+- **书架**：虚拟化网格（每行 3–9 列，双指捏合可调；悬浮窗是另一套 2–9 列）、搜索（标题/标签/图片文字）、长按多选、按住扫选
+- **列表播放**：列表直接播库里的原文件——GIF / 动图 WebP 交给 Coil，WebM 由应用内的 libvpx 解码器逐帧解码绘制（不再为每张动图额外生成 256px 动图 WebP 副本；旧版本留下的副本启动时清掉）。静态图仍读 256px 静帧副本
 - **分类**：增删改、拖拽排序、计数；多选后可批量归类、加标签、删除、装填、下载
 - **分类标签条**：首页顶栏与悬浮窗底栏各一条，图标是该分类最新的一张表情
 - **装填 / 下载**：装填写 `<保存目录>/Load`（只留最近一次），下载写 `<保存目录>/save`（持续累积）；默认 MediaStore，也可选任意文件夹
 - **装填格式**：GIF / PNG / JPEG / webp/m 可切换并被记住；webp/m = 静态图 WebP + 动画 WebM。下载始终保留原格式
+- **动态图转 GIF**：导入 WebM / 动图 WebP 后自动在后台转成 GIF（不阻塞导入，不再询问档位，与当前装填格式无关）；参数基于 moe-sticker-bot 的 webm→gif：FFmpeg `split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=atkinson`，原分辨率、原帧率、全片统一调色板 + Atkinson 抖动。调色板取 128 色（bot 用默认 256）：GIF 的索引从 8 bit 降到 7 bit，同一张 512x446 贴纸实测 1,342,723 B → 1,163,586 B（-13.3%），小尺寸贴纸 -30% 左右，画质约 -1 dB PSNR，帧数和每帧延时不变。试过再加 `stats_mode=diff`（再省 2.6%），但它会让两帧的动图 WebP 转换塌成一帧，因此不用。点装填时直接拷这份文件，不再每次编码。bot 后半段的 `gifsicle --batch -O2 --lossy=60` 也照搬：gifsicle 以独立可执行文件打包（GPL-2.0，见下文），在 FFmpeg 产出后原地重写，文件明显更小
 - **悬浮球 / 悬浮窗**：点表情即按当前格式装填；长按窗内表情在屏幕中央放大预览（背景压暗，按住拖动可换一张），松手即收；长按悬浮球按正在输入的文字推荐（需开启无障碍「输入读取」）
 - **快捷设置磁贴**：一键开关悬浮窗
 - **OCR**：本地 PaddleOCR（PP-OCRv5 + ONNX Runtime），导入后自动识别，结果进搜索
 - **主题**：Material 3 动态配色，6 组种子色 × 4 种风格 × 明暗三档，可跟随系统壁纸
+- **存储使用量**：设置 → 存储使用量，按表情原图、缩略图、动图小副本、缓存、识别模型、数据库列出各自占用，合计是应用私有目录的总大小
+- **隐藏后台**：设置 → 隐私，开启后最近任务里不显示 moemo，桌面图标与启动照常
 
 ## 导航
 
-首页 / 分类 / 设置是同一个横向 Pager 的三页，可左右滑动，底部导航栏点选也是同一次切换。二级页面（分类详情、外观、悬浮球、资源、关于）push 上去并隐藏底部导航。设置页只留入口，长内容各自二级页面。
+首页 / 分类 / 设置是同一个横向 Pager 的三页，可左右滑动，底部导航栏点选也是同一次切换。二级页面（分类详情、外观、悬浮球、存储使用量、资源、关于）push 上去并隐藏底部导航。设置页只留入口，长内容各自二级页面。
 
 ## 构建
 
@@ -34,6 +38,40 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 依赖仓库在国内优先走阿里云镜像（见 `settings.gradle.kts`）。
+
+### FFmpegKitNext（GIF 转换）
+
+webm / 动图 → GIF 交给 [FFmpegKitNext](https://github.com/arthenica/ffmpeg-kit-next)（FFmpegKit 的官方续作）。它不发布 Maven 包，必须本地构建 AAR 后放进 `third_party/ffmpeg-kit-next-maven/`（该目录是构建产物，不进版本库）：
+
+```bash
+# 在 Linux（或 ubuntu:24.04 容器）里准备 Android SDK + NDK r27 + cmake，然后：
+git clone https://github.com/arthenica/ffmpeg-kit-next
+cd ffmpeg-kit-next
+./android.sh --enable-lib-libvpx --disable-arch-arm-v7a --disable-arch-arm-v7a-neon --disable-arch-x86 --disable-arch-x86-64
+# 产物：prebuilt/bundle-android-aar-24-maven/com/arthenica/ffmpeg-kit-next/9.0.2/
+mkdir -p <moemo>/third_party/ffmpeg-kit-next-maven
+cp -r prebuilt/bundle-android-aar-24-maven/* <moemo>/third_party/ffmpeg-kit-next-maven/
+```
+
+`--enable-lib-libvpx` 是必须的：只有 libvpx 解码 VP9 时保留 WebM 的透明通道。没放 AAR 时 Gradle 会报找不到 `com.arthenica:ffmpeg-kit-next:9.0.2`。
+
+### gifsicle（GIF 二次优化）
+
+bot 的第二步是 `gifsicle --batch -O2 --lossy=60`，moemo 会把 gifsicle 作为**独立可执行文件**打包：编译成 `libgifsicle.so` 放进 `app/src/main/jniLibs/<abi>/`，运行时从 `nativeLibraryDir` 执行（Android 10+ 只允许执行只读的原生库目录，且必须开启 `jniLibs.useLegacyPackaging`）。它按 GPL-2.0 单独分发，完整许可证在 `app/src/main/assets/licenses/gifsicle-GPL-2.0.txt`。
+
+**版本固定在 1.94**：1.96 起 `--lossy` 改成按 sRGB 色差衡量（`--gamma` 默认 sRGB），同样的 `--lossy=60` 会比旧版多出约 66% 的体积（512x446 贴纸：1.94 = 1,342,723 B，1.98 = 2,226,793 B；与 bot 输出逐字节一致的是 1.94）。1.94 也正是 Ubuntu 24.04 自带的版本，即 bot 实际运行的版本。
+
+```bash
+# NDK r27 + autotools（Linux 或 ubuntu:24.04 容器）
+curl -fsSL -o gifsicle.tar.gz https://github.com/kohler/gifsicle/archive/refs/tags/v1.94.tar.gz
+tar -xzf gifsicle.tar.gz && cd gifsicle-1.94
+autoreconf -fi
+CC=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang \
+  ./configure --host=aarch64-linux-android --without-x --disable-gifview --disable-gifdiff \
+  CFLAGS="-O2 -fPIE" LDFLAGS="-pie"
+make -j8
+cp src/gifsicle <moemo>/app/src/main/jniLibs/<abi>/libgifsicle.so
+```
 
 ### 一键编译并安装
 
