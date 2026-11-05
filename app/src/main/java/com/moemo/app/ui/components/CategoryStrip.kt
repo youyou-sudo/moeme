@@ -45,8 +45,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -62,6 +64,8 @@ import com.moemo.app.ui.theme.LocalReduceMotion
 import com.moemo.app.ui.theme.spatial
 import java.io.File
 import kotlinx.coroutines.flow.Flow
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 /**
  * Scope id for the unfiltered library: the leading tab of the strip, and the scope a grid starts
@@ -85,7 +89,16 @@ data class CategoryTab(
     val preview: CategoryPreview?,
     /** The glyph kept for a tab with no usable image — "all" gets one of its own. */
     val icon: ImageVector = Icons.Outlined.Folder,
-)
+) {
+    /**
+     * Whether this tab is backed by a row of `categories` — the only tabs a drag may move.
+     *
+     * The two pseudo-tabs are pinned in front of the categories: "全部" is the whole library and
+     * "未分类" is a bucket, so neither has a `sort_order`. There is no answer to give if a drop
+     * asked them to trade places with a category, so they never take part in the order at all.
+     */
+    val isCategory: Boolean get() = id != ALL_STICKERS_ID && id != UNCATEGORIZED_ID
+}
 
 /**
  * The tabs of the category strip: everything, the uncategorized bucket while it holds anything,
@@ -106,6 +119,42 @@ fun categoryTabs(
         add(CategoryTab(category.id, category.name, previews[category.id]))
     }
 }
+
+/**
+ * The category ids of [tabs], in the order they are drawn: exactly the tabs a drag may move.
+ *
+ * The pseudo-tabs are not part of it — see [CategoryTab.isCategory].
+ */
+internal fun categoryIdsOf(tabs: List<CategoryTab>): List<String> =
+    tabs.filter { it.isCategory }.map { it.id }
+
+/**
+ * [tabs] wearing [order]: the pinned pseudo-tabs stay in front, the categories follow [order], and
+ * any category [order] does not name keeps its place behind them.
+ *
+ * That last rule is what makes a drag safe against the database. An order is only a snapshot, so a
+ * category created while a write is in flight must not fall out of the strip; keeping it at its
+ * place is wrong for one frame at worst, while dropping it would make the tab disappear. A named
+ * category that no longer exists is ignored for the same reason in reverse.
+ */
+internal fun tabsInCategoryOrder(tabs: List<CategoryTab>, order: List<String>?): List<CategoryTab> {
+    if (order == null) return tabs
+    val byId = tabs.filter { it.isCategory }.associateBy { it.id }
+    val named = order.mapNotNull { byId[it] }
+    val namedIds = named.mapTo(HashSet()) { it.id }
+    return buildList(tabs.size) {
+        addAll(tabs.filter { !it.isCategory })
+        addAll(named)
+        addAll(tabs.filter { it.isCategory && it.id !in namedIds })
+    }
+}
+
+/**
+ * [order] with the category at [from] taken out and inserted at [to]. Both indexes count the
+ * categories only, not the pinned tabs in front of them.
+ */
+internal fun movedCategoryOrder(order: List<String>, from: Int, to: Int): List<String> =
+    order.toMutableList().apply { add(to, removeAt(from)) }
 
 /**
  * The stickers a grid shows for [scopeId]: the whole library, the uncategorized bucket, or one
@@ -179,6 +228,15 @@ val COMPACT_STRIP_METRICS = CategoryStripMetrics(
 )
 
 /**
+ * How much a tab grows while a finger holds it for a drag.
+ *
+ * Enough to read as "lifted off the row", and small enough that the plate still fits inside the
+ * slot it is drawn in: the row clips its children, so a plate that outgrew its slot would show a
+ * cut edge against its neighbour instead of a floating tab.
+ */
+private const val DRAGGED_TAB_SCALE = 1.1f
+
+/**
  * How strongly the plate of an unselected glyph tab is painted; the selected one is full tone.
  *
  * Nothing about a tab's size or its artwork's opacity answers the selection: the plate is the whole
@@ -238,12 +296,23 @@ internal fun categoryGlyphPlateCorner(progress: Float, metrics: CategoryStripMet
  * a row of controls before it is a selection indicator, and a shrunk, faded tab reads as disabled
  * instead of as merely unselected — twice over on the floating window's small bottom bar. The plate
  * alone says which tab the grid below is showing.
+ *
+ * A **category** can also be moved: a long press buzzes ([HapticFeedbackType.GestureThresholdActivate],
+ * the same threshold the category list uses) and the tab lifts off its place, then a drag puts it
+ * down somewhere else and every swap ticks. The two pseudo-tabs stay pinned, because they are not
+ * rows of `categories` and have no `sort_order` to write — see [CategoryTab.isCategory].
  */
 @Composable
 fun CategoryStrip(
     tabs: List<CategoryTab>,
     selectedId: String,
     onSelect: (String) -> Unit,
+    /**
+     * Persists a drag's result: the category ids, in the order the strip now draws them, without the
+     * pseudo-tabs. Called once per swap, not once per drop, so the order that survives a process
+     * death is always the one that was last under the finger.
+     */
+    onReorder: (categoryIds: List<String>) -> Unit,
     imageStore: ImageStore,
     modifier: Modifier = Modifier,
     metrics: CategoryStripMetrics = CATEGORY_STRIP_METRICS,
@@ -253,9 +322,15 @@ fun CategoryStrip(
      * 若照旧 animate=true 仍会解码头像动图——见 [categoryAvatarsAnimate]。
      */
     active: Boolean = true,
+    /**
+     * Whether a tab is being dragged. Only the floating window listens: its root arbitrates every
+     * drag that begins on the strip as a window resize, and a drag that already holds a tab must
+     * keep it even when the finger leans into the resize band (see `resizeGestures`).
+     */
+    onReorderDragState: ((dragging: Boolean) -> Unit)? = null,
 ) {
     // 头像动图的门控：页面活跃 + 窗口 resumed + 未开 reduceMotion，再与「拖动时不播」求与。
-    // 条本身不拖动，dragging 恒 false；分类列表行按自身拖动状态下传。
+    // 条本身不拖动时 dragging 恒 false；被拖的那一颗按自身拖动状态另算。
     val avatarsAnimate = categoryAvatarsAnimate(
         pageActive = active,
         windowResumed = rememberResumed(),
@@ -263,11 +338,46 @@ fun CategoryStrip(
         dragging = false,
     )
     val listState = rememberLazyListState()
+    val haptics = LocalHapticFeedback.current
+
+    // The strip draws [tabs] until a drag starts moving them; from then on the order lives here.
+    // The database is a round trip away and the finger is not, and waiting for it would make the
+    // tab under the finger lag a whole swap behind the one it just traded places with.
+    var draggedOrder by remember { mutableStateOf<List<String>?>(null) }
+    val displayedTabs = remember(tabs, draggedOrder) { tabsInCategoryOrder(tabs, draggedOrder) }
+    // Follow the database again once it has caught up. A change of membership also drops the local
+    // order: a category created or deleted elsewhere means this order was written against tabs that
+    // no longer exist, so it has nothing left to say about where the others go.
+    LaunchedEffect(tabs, draggedOrder) {
+        val order = draggedOrder ?: return@LaunchedEffect
+        val incoming = categoryIdsOf(tabs)
+        if (order == incoming || order.toSet() != incoming.toSet()) draggedOrder = null
+    }
+
+    val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
+        val order = draggedOrder ?: categoryIdsOf(tabs)
+        // A drag target is always another [ReorderableItem], so a pseudo-tab can neither be picked
+        // up nor dropped on; the indexes still count the pinned tabs in front of the categories.
+        val firstCategory = displayedTabs.count { !it.isCategory }
+        val fromIndex = from.index - firstCategory
+        val toIndex = to.index - firstCategory
+        if (fromIndex !in order.indices || toIndex !in order.indices || fromIndex == toIndex) {
+            return@rememberReorderableLazyListState
+        }
+        val next = movedCategoryOrder(order, fromIndex, toIndex)
+        draggedOrder = next
+        onReorder(next)
+        // One tick per place the tab passes, the same detent the category list gives a row that moves.
+        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+    }
 
     // Keeps the selected tab on screen: a screen comes back on whatever tab it was left on, which
     // may be scrolled past the edge the strip is currently showing.
-    LaunchedEffect(selectedId, tabs) {
-        val index = tabs.indexOfFirst { it.id == selectedId }
+    LaunchedEffect(selectedId, displayedTabs) {
+        // A drag is moving the row right now; scrolling it would pull the tab out from under the
+        // finger. A drop changes [displayedTabs] again, so this still runs once the strip is still.
+        if (reorderableState.isAnyItemDragging) return@LaunchedEffect
+        val index = displayedTabs.indexOfFirst { it.id == selectedId }
         if (index < 0) return@LaunchedEffect
         val visible = listState.layoutInfo.visibleItemsInfo
         val first = visible.firstOrNull()?.index ?: return@LaunchedEffect
@@ -292,15 +402,44 @@ fun CategoryStrip(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f),
         ) {
-            items(tabs, key = { it.id }) { tab ->
-                CategoryTabItem(
-                    tab = tab,
-                    selected = tab.id == selectedId,
-                    imageStore = imageStore,
-                    metrics = metrics,
-                    onClick = { onSelect(tab.id) },
-                    animate = avatarsAnimate,
-                )
+            items(displayedTabs, key = { it.id }) { tab ->
+                if (tab.isCategory) {
+                    ReorderableItem(reorderableState, key = tab.id) { isDragging ->
+                        CategoryTabItem(
+                            tab = tab,
+                            selected = tab.id == selectedId,
+                            imageStore = imageStore,
+                            metrics = metrics,
+                            onClick = { onSelect(tab.id) },
+                            // A dragged tab is moving under the finger already; its avatar settles
+                            // on the still poster, the same rule the category list's rows follow.
+                            animate = avatarsAnimate && !isDragging,
+                            dragging = isDragging,
+                            modifier = Modifier.longPressDraggableHandle(
+                                onDragStarted = {
+                                    // The buzz is what announces "this one can move now"; the
+                                    // drop itself is silent, the swaps after it tick.
+                                    onReorderDragState?.invoke(true)
+                                    haptics.performHapticFeedback(
+                                        HapticFeedbackType.GestureThresholdActivate,
+                                    )
+                                },
+                                onDragStopped = { onReorderDragState?.invoke(false) },
+                            ),
+                        )
+                    }
+                } else {
+                    // 全部 / 未分类: pinned. They still answer a tap, but there is no order to move
+                    // them into, so nothing lifts and nothing buzzes.
+                    CategoryTabItem(
+                        tab = tab,
+                        selected = tab.id == selectedId,
+                        imageStore = imageStore,
+                        metrics = metrics,
+                        onClick = { onSelect(tab.id) },
+                        animate = avatarsAnimate,
+                    )
+                }
             }
         }
         if (divider == StripDivider.BOTTOM) StripDividerLine()
@@ -338,6 +477,8 @@ private fun CategoryTabItem(
     onClick: () -> Unit,
     // 页面活跃态折出的「头像能不能播」，由 [CategoryStrip] 算好传下来。
     animate: Boolean,
+    modifier: Modifier = Modifier,
+    dragging: Boolean = false,
 ) {
     val progress = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
@@ -346,6 +487,13 @@ private fun CategoryTabItem(
         // when the platform asks for reduced motion.
         animationSpec = spatial<Float>(),
         label = "categoryTabSelection",
+    )
+    // The one statement that this tab has left its place: it grows a little while a finger holds it.
+    // Animated, unlike the press, because it is a transition into a mode rather than a touch echo.
+    val lift by animateFloatAsState(
+        targetValue = if (dragging) DRAGGED_TAB_SCALE else 1f,
+        animationSpec = spatial<Float>(),
+        label = "categoryTabLift",
     )
     val plateColor = MaterialTheme.colorScheme.secondaryContainer
     val interaction = remember { MutableInteractionSource() }
@@ -389,6 +537,9 @@ private fun CategoryTabItem(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
         tooltip = { PlainTooltip { Text(tab.name) } },
         state = rememberTooltipState(),
+        // A category's long press is the drag: the tooltip would fire on the same timeout and sit
+        // over the very tab being moved. The pinned tabs have no drag, so they keep the name.
+        enableUserInput = !tab.isCategory,
     ) {
     Box(
         modifier = Modifier
@@ -405,14 +556,21 @@ private fun CategoryTabItem(
                 indication = null,
                 role = Role.Tab,
                 onClick = onClick,
-            ),
+            )
+            // On the Box that carries the slot, not on the artwork: the handle measures the tab,
+            // and the tab is the whole touch target.
+            .then(modifier),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .size(metrics.plate)
                 .then(plateModifier)
-                .graphicsLayer { scaleX = if (pressed) 0.96f else 1f; scaleY = if (pressed) 0.96f else 1f },
+                .graphicsLayer {
+                    val scale = lift * if (pressed) 0.96f else 1f
+                    scaleX = scale
+                    scaleY = scale
+                },
             contentAlignment = Alignment.Center,
         ) {
             CategoryAvatar(

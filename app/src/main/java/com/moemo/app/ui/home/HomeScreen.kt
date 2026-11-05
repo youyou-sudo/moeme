@@ -267,6 +267,9 @@ fun HomeScreen(
                                     scope.launch { gridState.scrollToItem(0) }
                                 }
                             },
+                            // 长按拖动分类图标，落地的顺序写回同一张 categories 表：这里与
+                            // 分类页、悬浮窗底栏看到的是同一个 sort_order。
+                            onReorder = { ids -> scope.launch { container.categories.reorder(ids) } },
                             imageStore = container.images,
                             metrics = CATEGORY_STRIP_METRICS,
                             divider = StripDivider.BOTTOM,

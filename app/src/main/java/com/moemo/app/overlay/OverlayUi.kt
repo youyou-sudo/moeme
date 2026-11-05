@@ -385,6 +385,9 @@ fun OverlayWindowContent(
     var savedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Whether the little format list under the caption button is open. It is window chrome.
     var formatMenuOpen by remember { mutableStateOf(false) }
+    // Whether a category tab is being dragged. Hoisted out of the strip because the window's resize
+    // gesture is decided at the root: a drag that already holds a tab must not resize the window.
+    var reorderingTabs by remember { mutableStateOf(false) }
     val gridState = windowState.gridState
     // The search field tucks itself away while the grid is pulled up — the list travelling further
     // down — and slides back the moment it is pulled down, the way a phone's own toolbar behaves.
@@ -511,6 +514,9 @@ fun OverlayWindowContent(
             .fillMaxSize()
             .resizeGestures(
                 stripHeightPx = stripHeightPx,
+                // Read inside the gesture loop, so a drag that starts as a reorder keeps the strip
+                // even when the finger leans past the resize threshold.
+                stripReorderActive = { reorderingTabs },
                 onResizeStart = ::beginResize,
                 onResize = ::resizeBy,
                 onResizeEnd = ::endResize,
@@ -689,6 +695,8 @@ fun OverlayWindowContent(
                                 gridState.requestScrollToItem(0)
                             }
                         },
+                        // 长按拖动分类图标排序，与首页顶栏、分类页写的是同一张 categories 表。
+                        onReorder = { ids -> scope.launch { container.categories.reorder(ids) } },
                         imageStore = container.images,
                         metrics = COMPACT_STRIP_METRICS,
                         divider = StripDivider.TOP,
@@ -696,6 +704,9 @@ fun OverlayWindowContent(
                         // 了它何时可见，没有「被别的页盖住」这回事，所以这里恒为活跃。T1 的网格在
                         // 悬浮窗里也用默认 active=true，保持一致。
                         active = true,
+                        // 拖动分类时告诉窗口这一笔不属于缩放：底栏正好压着下边缘与两个下角的
+                        // 触发带，手指稍微斜一点就会把排序变成改窗口大小。
+                        onReorderDragState = { reorderingTabs = it },
                     )
                 }
                 }
@@ -1076,10 +1087,13 @@ internal const val HEADER_ZONE_DP = WINDOW_MARGIN_DP + HEADER_HEIGHT_DP
  *
  * [stripHeightPx] is the height of the window's tab strip, or 0 when it has none. A drag that begins
  * inside the strip's row is arbitrated by direction, so the strip keeps its swipe and the bottom
- * corners it covers keep their resize.
+ * corners it covers keep their resize. [stripReorderActive] is that arbitration's second half: once
+ * a tab has been picked up by a long press, the strip owns the touch outright — a reorder that leans
+ * into the resize band must move the tab, not the window.
  */
 private fun Modifier.resizeGestures(
     stripHeightPx: Float,
+    stripReorderActive: () -> Boolean,
     onResizeStart: (ResizeHandle, Offset) -> Unit,
     onResize: (ResizeHandle, Offset) -> Unit,
     onResizeEnd: () -> Unit,
@@ -1125,8 +1139,11 @@ private fun Modifier.resizeGestures(
                 val dx = screen.x - downScreen.x
                 val dy = screen.y - downScreen.y
                 if (abs(dx) < slop && abs(dy) < slop) continue
-                // A swipe along the tabs: hand it to the strip rather than claiming the corner.
-                if (startsOnStrip && swipeAlongStrip(dx, dy)) return@awaitEachGesture
+                // A swipe along the tabs, or a tab already picked up for a reorder: hand the touch
+                // to the strip rather than claiming this edge for a resize.
+                if (startsOnStrip && (stripReorderActive() || swipeAlongStrip(dx, dy))) {
+                    return@awaitEachGesture
+                }
                 started = true
                 onResizeStart(handle, screen)
             }

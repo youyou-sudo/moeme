@@ -1,11 +1,14 @@
 package com.moemo.app.data.repo
 
+import androidx.room.withTransaction
 import com.moemo.app.data.db.CategoryEntity
 import com.moemo.app.data.db.MoemoDatabase
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
 
 class CategoryRepository(db: MoemoDatabase) {
+
+    private val database = db
 
     private val dao = db.categories()
 
@@ -44,9 +47,18 @@ class CategoryRepository(db: MoemoDatabase) {
         return true
     }
 
+    /**
+     * Writes [ids] as the whole order, in one transaction.
+     *
+     * One transaction rather than N independent updates because a drag writes once per swap: two
+     * overlapping writes would interleave their per-id updates and leave the table in an order no
+     * finger ever asked for. Room serialises transactions, so the last completed order wins.
+     */
     suspend fun reorder(ids: List<String>) {
         val now = System.currentTimeMillis()
-        ids.forEachIndexed { index, id -> dao.setSortOrder(id, index, now) }
+        database.withTransaction {
+            ids.forEachIndexed { index, id -> dao.setSortOrder(id, index, now) }
+        }
     }
 
     /** Stickers of a deleted category become uncategorised through the FK's SET NULL. */
