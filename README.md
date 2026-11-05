@@ -39,6 +39,16 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 依赖仓库在国内优先走阿里云镜像（见 `settings.gradle.kts`）。
 
+### 性能基准
+
+纯 Kotlin 热路径（OCR 检测框解码、CTC 解码、GIF 编码）的耗时与分配量。它只打印数字、不设阈值——机器噪声不该让构建变红——所以默认跳过，需要手动打开：
+
+```bash
+./gradlew :app:testDebugUnitTest --tests "com.moemo.app.perf.*" -PmoemoBench=true
+```
+
+检测框那一组会同时测 `ReferenceDetBoxDecoder`（改造前的实现）与 `DetBoxDecoder`，两个实现跑在同一个 JVM 里，前后对比不依赖两次运行之间机器状态一致。
+
 ### FFmpegKitNext（GIF 转换）
 
 webm / 动图 → GIF 交给 [FFmpegKitNext](https://github.com/arthenica/ffmpeg-kit-next)（FFmpegKit 的官方续作）。它不发布 Maven 包，必须本地构建 AAR 后放进 `third_party/ffmpeg-kit-next-maven/`（该目录是构建产物，不进版本库）：

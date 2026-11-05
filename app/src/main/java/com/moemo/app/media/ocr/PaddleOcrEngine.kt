@@ -36,6 +36,15 @@ class PaddleOcrEngine private constructor(
 
     override val available: Boolean get() = true
 
+    /**
+     * One decoder scratch per worker thread: [DetBoxDecoder.decode] reuses its bitmap and stack, and
+     * the OCR pass runs on [Dispatchers.Default], whose threads are a small reused pool.
+     */
+    private val detWorkspaces: ThreadLocal<DetBoxDecoder.Workspace> =
+        object : ThreadLocal<DetBoxDecoder.Workspace>() {
+            override fun initialValue(): DetBoxDecoder.Workspace = DetBoxDecoder.Workspace()
+        }
+
     override suspend fun recognize(file: File): String? = withContext(Dispatchers.Default) {
         val bitmap = decode(file) ?: return@withContext null
         try {
@@ -95,7 +104,13 @@ class PaddleOcrEngine private constructor(
                 data = data,
                 shape = longArrayOf(1, 3, source.height.toLong(), source.width.toLong()),
             )
-            return DetBoxDecoder.decode(output, shape, bitmap.width, bitmap.height)
+            return DetBoxDecoder.decode(
+                output,
+                shape,
+                bitmap.width,
+                bitmap.height,
+                detWorkspaces.get(),
+            )
         } finally {
             scaled?.recycle()
         }

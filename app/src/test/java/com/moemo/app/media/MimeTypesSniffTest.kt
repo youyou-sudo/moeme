@@ -91,6 +91,39 @@ class MimeTypesSniffTest {
         assertEquals(listOf("image/*", "video/webm"), MimeTypes.IMPORT_SOURCES.toList())
     }
 
+    /**
+     * The container predicates compare without lowercasing (they run per tile per recomposition),
+     * so what has to stay pinned is the part that is behaviour: the case a sender chose never
+     * decides whether moemo can read the file.
+     */
+    @Test
+    fun `container predicates ignore the case the sender used`() {
+        assertTrue(MimeTypes.isWebm("VIDEO/WEBM"))
+        assertTrue(MimeTypes.isWebm("Video/WebM"))
+        assertFalse(MimeTypes.isWebm("video/mp4"))
+        assertFalse(MimeTypes.isWebm(null))
+
+        assertTrue(MimeTypes.isCanonical("IMAGE/WEBP"))
+        assertTrue(MimeTypes.isCanonical("video/webm"))
+        assertFalse(MimeTypes.isCanonical("image/png"))
+        assertFalse(MimeTypes.isCanonical(null))
+
+        assertTrue(MimeTypes.isSvg("IMAGE/SVG+XML"))
+        assertFalse(MimeTypes.isSvg("image/png"))
+    }
+
+    /** The same for the extension rule: an unhelpful name must still land on the declared type. */
+    @Test
+    fun `extFrom falls back to the declared type in any case`() {
+        // No extension at all: the declared type decides, whatever case the sender used.
+        assertEquals("webm", MimeTypes.extFrom("clip", "VIDEO/WEBM"))
+        assertEquals("jpg", MimeTypes.extFrom("clip", "IMAGE/JPEG"))
+        assertEquals("heic", MimeTypes.extFrom("clip", "image/heif"))
+        assertEquals("png", MimeTypes.extFrom("clip", null))
+        // A usable extension still wins over the declared type.
+        assertEquals("png", MimeTypes.extFrom("photo.PNG", "video/webm"))
+    }
+
     private fun header(vararg bytes: Int): ByteArray = ByteArray(bytes.size) { bytes[it].toByte() }
 
     private fun ftyp(brand: String): ByteArray =

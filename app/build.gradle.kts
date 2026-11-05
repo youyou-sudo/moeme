@@ -90,6 +90,13 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     }
 }
 
+// The hot-path benchmark is opt-in (`-PmoemoBench=true`) so the ordinary test run stays fast and
+// free of timing noise; the flag is forwarded to the test JVM because the daemon's environment is
+// not where the switch lives.
+tasks.withType<Test>().configureEach {
+    systemProperty("moemo.bench", providers.gradleProperty("moemoBench").getOrElse("false"))
+}
+
 dependencies {
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)

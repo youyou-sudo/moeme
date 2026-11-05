@@ -5,8 +5,14 @@ object MimeTypes {
     /**
      * Lower-cased like the other checks here: a sender that declares `IMAGE/PNG` means the same
      * thing, and dropping its file would look like the app refusing a picture it can read.
+     *
+     * Compared without lowercasing: these predicates run per tile per recomposition (see
+     * [com.moemo.app.ui.components.StickerImage]), and `lowercase()` allocated a fresh `String` on
+     * every one of those calls. `equals`/`startsWith` with `ignoreCase` answer the same question
+     * without an allocation.
      */
-    fun isImage(mimeType: String?): Boolean = mimeType?.lowercase()?.startsWith("image/") == true
+    fun isImage(mimeType: String?): Boolean =
+        mimeType != null && mimeType.startsWith("image/", ignoreCase = true)
 
     /**
      * True for everything the library can store as a sticker: a picture, or WebM — the canonical
@@ -16,20 +22,23 @@ object MimeTypes {
      */
     fun isStickerSource(mimeType: String?): Boolean = isImage(mimeType) || isWebm(mimeType)
 
-    fun isSvg(mimeType: String?): Boolean = mimeType?.lowercase() == "image/svg+xml"
+    fun isSvg(mimeType: String?): Boolean =
+        mimeType != null && mimeType.equals("image/svg+xml", ignoreCase = true)
 
     /** Extension used for stored files, mirroring the previous `extFrom` helper. */
     fun extFrom(name: String, mimeType: String?): String {
         val fromName = name.substringAfterLast('.', "").lowercase().let { if (it == "jpeg") "jpg" else it }
         if (fromName.length in 1..5 && fromName.all { it.isLetterOrDigit() }) return fromName
-        return when (mimeType?.lowercase()) {
-            "image/jpeg" -> "jpg"
-            "image/png" -> "png"
-            "image/gif" -> "gif"
-            "image/webp" -> "webp"
-            "image/bmp" -> "bmp"
-            "image/heic", "image/heif" -> "heic"
-            WEBM -> "webm"
+        return when {
+            mimeType == null -> "png"
+            mimeType.equals("image/jpeg", ignoreCase = true) -> "jpg"
+            mimeType.equals("image/png", ignoreCase = true) -> "png"
+            mimeType.equals("image/gif", ignoreCase = true) -> "gif"
+            mimeType.equals("image/webp", ignoreCase = true) -> "webp"
+            mimeType.equals("image/bmp", ignoreCase = true) -> "bmp"
+            mimeType.equals("image/heic", ignoreCase = true) -> "heic"
+            mimeType.equals("image/heif", ignoreCase = true) -> "heic"
+            mimeType.equals(WEBM, ignoreCase = true) -> "webm"
             else -> "png"
         }
     }
@@ -88,9 +97,11 @@ object MimeTypes {
 
     /** True for the two canonical containers an import is stored as. */
     fun isCanonical(mimeType: String?): Boolean =
-        mimeType?.lowercase() == WEBP || mimeType?.lowercase() == WEBM
+        mimeType != null &&
+            (mimeType.equals(WEBP, ignoreCase = true) || mimeType.equals(WEBM, ignoreCase = true))
 
-    fun isWebm(mimeType: String?): Boolean = mimeType?.lowercase() == WEBM
+    fun isWebm(mimeType: String?): Boolean =
+        mimeType != null && mimeType.equals(WEBM, ignoreCase = true)
 
     /**
      * The media type of [file] according to its first bytes: an image type as [sniffImage] reads,
