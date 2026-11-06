@@ -52,6 +52,14 @@ interface StickerDao {
     fun observeCategoryCounts(): Flow<List<CategoryCount>>
 
     /**
+     * The sum of `use_count` per category — a category's usage frequency, which 分类动态顺序 sorts
+     * by. `SUM` of an empty set would be 0, but a category with no stickers has no row at all, so
+     * the caller treats a missing id as zero.
+     */
+    @Query("SELECT category_id AS categoryId, SUM(use_count) AS uses FROM stickers GROUP BY category_id")
+    fun observeCategoryUses(): Flow<List<CategoryUse>>
+
+    /**
      * One row per category: the sticker whose tile shows first in it. The grid orders by
      * `created_at DESC`, so that is the newest row, with insertion order breaking same-millisecond
      * ties (an import stamps its files `baseTime + index`, so ties are rare but possible).

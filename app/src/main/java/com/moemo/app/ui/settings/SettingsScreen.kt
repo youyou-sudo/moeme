@@ -80,6 +80,8 @@ fun SettingsScreen(
     val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
     val hideFromRecents by container.settings.hideFromRecents
         .collectAsStateWithLifecycle(initialValue = false)
+    val categoryDynamicOrder by container.settings.categoryDynamicOrder
+        .collectAsStateWithLifecycle(initialValue = false)
     // Measured when this tab becomes the one on screen, not once at composition: the pager keeps
     // every tab composed, so a number read on first launch would describe a library the user has
     // since imported into or deleted from.
@@ -129,6 +131,21 @@ fun SettingsScreen(
                     onClick = onOpenFloatingBall,
                 )
             }
+        }
+
+        SettingsSection("分类") {
+            SettingsRow(
+                title = "分类动态顺序",
+                subtitle = "按分类的使用频率自动排序；手动拖动顺序后自动关闭",
+                action = {
+                    Switch(
+                        checked = categoryDynamicOrder,
+                        onCheckedChange = { enabled ->
+                            scope.launch { container.settings.setCategoryDynamicOrder(enabled) }
+                        },
+                    )
+                },
+            )
         }
 
         SettingsSection("保存") {

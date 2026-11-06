@@ -59,6 +59,15 @@ class StickerRepository(
         dao.observeCategoryCounts().map { counts -> counts.associate { it.categoryId to it.count } }
 
     /**
+     * Category id → summed `use_count` of its stickers, for 分类动态顺序. Uncategorized usage is
+     * dropped: the 未分类 bucket is pinned and never takes part in the sort.
+     */
+    fun observeCategoryUsage(): Flow<Map<String, Long>> =
+        dao.observeCategoryUses().map { rows ->
+            rows.mapNotNull { row -> row.categoryId?.let { id -> id to row.uses } }.toMap()
+        }
+
+    /**
      * The sticker standing in for each category in the category list, keyed by category id. A
      * category with no renderable image is simply absent, and the UI falls back to its default icon.
      */

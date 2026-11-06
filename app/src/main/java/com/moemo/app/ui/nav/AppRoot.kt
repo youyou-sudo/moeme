@@ -362,6 +362,7 @@ fun AppRoot(container: AppContainer) {
                         onOpenCategory = { categoryId, initiallyEmpty ->
                             pushDetail(CategoryDetailRoute(categoryId, initiallyEmpty))
                         },
+                        onOpenSettings = { selectTab(TopLevelDestination.Settings) },
                         onOpenAppearance = { pushDetail(AppearanceRoute) },
                         onOpenFloatingBall = { pushDetail(FloatingBallRoute) },
                         onOpenStorage = { pushDetail(StorageRoute) },
@@ -604,6 +605,7 @@ private fun SwipeableTabs(
     // How much of the tab shell is visible: 0 while a detail covers it, 1 when it is back.
     reveal: FloatState,
     onOpenCategory: (categoryId: String, initiallyEmpty: Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenFloatingBall: () -> Unit,
     onOpenStorage: () -> Unit,
@@ -643,6 +645,7 @@ private fun SwipeableTabs(
             TopLevelDestination.Home -> HomeScreen(
                 container = container,
                 chromeSlot = ChromeSlot.Tab(TopLevelDestination.Home),
+                onOpenSettings = onOpenSettings,
                 // Only the page the user is on, and only while no detail covers it, may animate:
                 // the pager keeps all three composed, so this is what stops 首页's grid decoding
                 // while the user sits on 设置.
@@ -652,6 +655,7 @@ private fun SwipeableTabs(
             TopLevelDestination.Categories -> CategoriesScreen(
                 container = container,
                 onOpenCategory = onOpenCategory,
+                onOpenSettings = onOpenSettings,
                 // 与 首页 同一条理由：三页始终 composed，只有用户正看着的这一页（且没有被详情盖住）
                 // 才允许分类头像播动图，否则停设置页时这里仍在解码。
                 active = currentTab == TopLevelDestination.Categories && !covered,

@@ -9,12 +9,12 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import com.materialkolor.hct.Hct
-import com.materialkolor.scheme.DynamicScheme
+import com.materialkolor.dynamiccolor.DynamicScheme
 import com.materialkolor.scheme.SchemeExpressive
 import com.materialkolor.scheme.SchemeMonochrome
 import com.materialkolor.scheme.SchemeTonalSpot
 import com.materialkolor.scheme.SchemeVibrant
-import com.materialkolor.scheme.Variant
+import com.materialkolor.dynamiccolor.Variant
 import androidx.compose.ui.graphics.lerp
 import com.moemo.app.data.repo.DarkSurface
 import com.moemo.app.data.repo.ThemeSettings

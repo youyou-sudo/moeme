@@ -73,6 +73,17 @@ data class CategoryCount(
 )
 
 /**
+ * How often one category has been used: the sum of its stickers' `use_count`.
+ *
+ * This is the number 分类动态顺序 sorts by. It lives beside [CategoryCount] rather than being
+ * derived in the UI because it is a grouped aggregate of `stickers`, exactly as the count is.
+ */
+data class CategoryUse(
+    val categoryId: String?,
+    val uses: Long,
+)
+
+/**
  * The sticker a category is represented by in the category list: its newest one, which is also the
  * first tile the category's own grid shows. Only the fields needed to pick and draw that avatar.
  *

@@ -65,6 +65,13 @@ data class OverlaySettings(
      * 3–9 列的下限放在这里会挤成一团，所以窗口允许到 2 列。
      */
     val windowColumns: Int = DEFAULT_WINDOW_COLUMNS,
+    /**
+     * 小窗是否实时跟随主列表的图片列数。
+     *
+     * 开启后小窗忽略 [windowColumns]，直接画 [GridSettings.columns]，并随它变化；关闭时两处仍是
+     * 各自独立的设置。默认关闭，保留原来的行为。
+     */
+    val syncWindowColumnsWithGrid: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_WINDOW_COLUMNS = 4
@@ -105,6 +112,14 @@ data class OverlaySettings(
             (cornerDp * 200f / ballSizeDp.coerceAtLeast(1)).roundToInt(),
         )
     }
+
+    /**
+     * 小窗实际绘制的列数：同步开启时取主列表的列数，否则用它自己的。
+     *
+     * 放在模型里而不是 UI 里，是因为「同步到底听谁的」是这个设置唯一的语义，值得单独被单测钉住。
+     */
+    fun drawnWindowColumns(gridColumns: Int): Int =
+        if (syncWindowColumnsWithGrid) gridColumns else windowColumns
 }
 
 /**
@@ -183,8 +198,11 @@ class SettingsRepository(private val context: Context) {
 
         val GRID_COLUMNS = intPreferencesKey("grid.columns")
         val OVERLAY_WINDOW_COLUMNS = intPreferencesKey("overlay.windowColumns")
+        val OVERLAY_SYNC_WINDOW_COLUMNS = booleanPreferencesKey("overlay.syncWindowColumnsWithGrid")
 
         val HIDE_FROM_RECENTS = booleanPreferencesKey("privacy.hideFromRecents")
+
+        val CATEGORY_DYNAMIC_ORDER = booleanPreferencesKey("categories.dynamicOrder")
     }
 
     // region theme
@@ -343,6 +361,7 @@ class SettingsRepository(private val context: Context) {
             windowColumns = OverlaySettings.clampWindowColumns(
                 prefs[Keys.OVERLAY_WINDOW_COLUMNS] ?: OverlaySettings.DEFAULT_WINDOW_COLUMNS,
             ),
+            syncWindowColumnsWithGrid = prefs[Keys.OVERLAY_SYNC_WINDOW_COLUMNS] ?: false,
             hideBallOnWindowOpen = prefs[Keys.OVERLAY_HIDE_BALL] ?: true,
             edgeHalfHide = prefs[Keys.OVERLAY_EDGE_HALF_HIDE] ?: true,
             ballSizeDp = ballSize,
@@ -421,6 +440,28 @@ class SettingsRepository(private val context: Context) {
     suspend fun setWindowColumns(columns: Int) = context.settingsDataStore.edit { prefs ->
         prefs[Keys.OVERLAY_WINDOW_COLUMNS] = OverlaySettings.clampWindowColumns(columns)
     }
+
+    /** 小窗是否实时跟随主列表的列数；不影响 [windowColumns]，关掉同步就回到它。 */
+    suspend fun setSyncWindowColumnsWithGrid(enabled: Boolean) =
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.OVERLAY_SYNC_WINDOW_COLUMNS] = enabled
+        }
+
+    // endregion
+
+    // region categories
+
+    /**
+     * 设置 → 分类的「分类动态顺序」。
+     *
+     * 开启时，分类在首页标签条、分类页与悬浮窗底栏都按「使用频率」（该分类所有表情的 `use_count`
+     * 之和）排序；这只是显示层的一种排序，不写回 `sort_order`，所以关掉后总能恢复用户手动排好的顺序。
+     */
+    val categoryDynamicOrder: Flow<Boolean> =
+        context.settingsDataStore.data.map { it[Keys.CATEGORY_DYNAMIC_ORDER] ?: false }
+
+    suspend fun setCategoryDynamicOrder(enabled: Boolean) =
+        context.settingsDataStore.edit { it[Keys.CATEGORY_DYNAMIC_ORDER] = enabled }
 
     // endregion
 

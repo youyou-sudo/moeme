@@ -83,6 +83,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.moemo.app.AppContainer
 import com.moemo.app.data.db.StickerEntity
+import com.moemo.app.data.repo.GridSettings
 import com.moemo.app.data.repo.OverlaySettings
 import com.moemo.app.data.repo.SaveSettings
 import com.moemo.app.data.repo.ThemeSettings
@@ -98,6 +99,7 @@ import com.moemo.app.ui.components.LongPressTimeout
 import com.moemo.app.ui.components.StripDivider
 import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.StickerGrid
+import com.moemo.app.ui.components.categoriesInDisplayOrder
 import com.moemo.app.ui.components.categoryTabs
 import com.moemo.app.ui.components.observeScope
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
@@ -364,18 +366,35 @@ fun OverlayWindowContent(
         flow.first()
         ready = true
     }
-    // The window keeps its own column count: a pinch here changes this window, not the main list,
-    // whose floor is 3 columns and whose density is a different question from a floating panel's.
+    // 小窗默认用自己的列数：捏合改的是这个窗口，不是主列表——主列表下限 3 列，而窗口的密度
+    // 是另一回事。打开「同步小窗与主应用的图片列数」后，小窗实时跟随主列表的列数，两处共用一个数。
     val windowSettings by container.settings.overlay
         .collectAsStateWithLifecycle(initialValue = OverlaySettings())
+    val gridSettings by container.settings.grid
+        .collectAsStateWithLifecycle(initialValue = GridSettings())
+    // 同步时列的取值范围也跟着换成主列表的 3..9：小窗自己的 2 列下限在主列表里没有对应档位，
+    // 写进去会被 clamp 掉，两边就对不上了。
+    val windowColumns = windowSettings.drawnWindowColumns(gridSettings.columns)
+    val windowColumnRange = if (windowSettings.syncWindowColumnsWithGrid) {
+        GridSettings.MIN_COLUMNS..GridSettings.MAX_COLUMNS
+    } else {
+        OverlaySettings.MIN_WINDOW_COLUMNS..OverlaySettings.MAX_WINDOW_COLUMNS
+    }
     val saveSettings by container.settings.save.collectAsStateWithLifecycle(initialValue = SaveSettings())
     val categories by container.categories.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val categoryDynamicOrder by container.settings.categoryDynamicOrder
+        .collectAsStateWithLifecycle(initialValue = false)
+    val categoryUsage by container.stickers.observeCategoryUsage()
+        .collectAsStateWithLifecycle(initialValue = emptyMap())
     val previews by container.stickers.observeCategoryPreviews()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
     val categoryCounts by container.stickers.observeCategoryCounts()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
-    val tabs = remember(categories, previews, categoryCounts) {
-        categoryTabs(categories, previews, categoryCounts[null] ?: 0)
+    val orderedCategories = remember(categories, categoryUsage, categoryDynamicOrder) {
+        categoriesInDisplayOrder(categories, categoryUsage, categoryDynamicOrder)
+    }
+    val tabs = remember(orderedCategories, previews, categoryCounts) {
+        categoryTabs(orderedCategories, previews, categoryCounts[null] ?: 0)
     }
     val scope = rememberCoroutineScope()
     // The message is kept after it hides so the exit animation still has something to draw. A new
@@ -592,15 +611,13 @@ fun OverlayWindowContent(
                 ) {
                     // The same list the home screen draws: the shared StickerGrid, so the window
                     // gets the library's tiles, gaps, motion, poster prefetch and pinch instead of a
-                    // second copy of them. The count is the one saved for the whole app — a pinch
-                    // here is the same choice as the appearance slider, and a layout picked in the
-                    // window is the one the full-screen library opens with.
+                    // second copy of them. With 同步 on, the count is the main list's and a pinch
+                    // here writes it back; otherwise the window keeps its own count.
                     LongPressTimeout {
                             if (!ready) {
                                 SkeletonGrid(
-                                    columns = windowSettings.windowColumns,
-                                    columnRange = OverlaySettings.MIN_WINDOW_COLUMNS..
-                                        OverlaySettings.MAX_WINDOW_COLUMNS,
+                                    columns = windowColumns,
+                                    columnRange = windowColumnRange,
                                 )
                             } else {
                                 StickerGrid(
@@ -617,12 +634,18 @@ fun OverlayWindowContent(
                             onPreviewStart = onPreviewStart,
                             onPreviewChange = onPreviewChange,
                             onPreviewEnd = onPreviewEnd,
-                            columns = windowSettings.windowColumns,
+                            columns = windowColumns,
                             onColumnsChange = { columns ->
-                                scope.launch { container.settings.setWindowColumns(columns) }
+                                // 同步时小窗和主列表是同一个数，捏合就写回主列表；否则只改窗口。
+                                scope.launch {
+                                    if (windowSettings.syncWindowColumnsWithGrid) {
+                                        container.settings.setGridColumns(columns)
+                                    } else {
+                                        container.settings.setWindowColumns(columns)
+                                    }
+                                }
                             },
-                            columnRange = OverlaySettings.MIN_WINDOW_COLUMNS..
-                                OverlaySettings.MAX_WINDOW_COLUMNS,
+                            columnRange = windowColumnRange,
                             // The floating search bar's band, always reserved so hiding the bar
                             // moves nothing. Scrolled tiles pass under it like any other floating
                             // header.
@@ -696,7 +719,15 @@ fun OverlayWindowContent(
                             }
                         },
                         // 长按拖动分类图标排序，与首页顶栏、分类页写的是同一张 categories 表。
-                        onReorder = { ids -> scope.launch { container.categories.reorder(ids) } },
+                        // 开了分类动态顺序时，手动拖动先落地用户拖出来的顺序，再关掉动态顺序；
+                        // 悬浮窗是独立窗口，只给提示，没有可跳回的应用内设置页。
+                        onReorder = { ids ->
+                            scope.launch {
+                                if (container.categories.reorderManually(ids)) {
+                                    showMessage("已关闭分类动态顺序", OverlayMessageKind.INFO)
+                                }
+                            }
+                        },
                         imageStore = container.images,
                         metrics = COMPACT_STRIP_METRICS,
                         divider = StripDivider.TOP,

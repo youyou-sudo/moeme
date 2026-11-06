@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -34,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -61,8 +63,19 @@ import kotlinx.coroutines.launch
  */
 enum class MessageKind { SUCCESS, INFO, ERROR }
 
-/** One notice and the tone it speaks in. */
-data class Message(val text: String, val kind: MessageKind)
+/**
+ * One notice and the tone it speaks in.
+ *
+ * [actionLabel] and [onAction] go together and are opt-in: a notice that offers a way somewhere
+ * ("去设置") fills them in, everything else leaves them null and stays non-interactive, so a tap on
+ * an ordinary notice still reaches whatever is beneath the pill.
+ */
+data class Message(
+    val text: String,
+    val kind: MessageKind,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
+)
 
 /**
  * App-wide transient notices — the successor to the toast layer, and no longer a `Snackbar`.
@@ -101,6 +114,12 @@ class MessageHost(private val scope: CoroutineScope) {
         private set
 
     private var timer: Job? = null
+
+    /** Hides the pill immediately — used when the user taps its action, before the action runs. */
+    fun dismiss() {
+        timer?.cancel()
+        visible = false
+    }
 
     fun show(message: Message) {
         current = message
@@ -186,7 +205,15 @@ fun MessagePillHost(host: MessageHost) {
             contentAlignment = Alignment.BottomCenter,
             label = "notice-swap",
         ) { notice ->
-            notice?.let { MessagePill(it.message) }
+            notice?.let {
+                MessagePill(
+                    message = it.message,
+                    onAction = {
+                        host.dismiss()
+                        it.message.onAction?.invoke()
+                    },
+                )
+            }
         }
     }
 }
@@ -202,12 +229,15 @@ private data class Notice(val message: Message, val sequence: Long)
 /**
  * The notice itself: one line of text, an icon and a tone, on a full-corner pill.
  *
- * It carries no click target at all, which is the point: taps inside its bounds reach the sticker
- * underneath it, so a notice that happens to sit over the grid never makes a tile untappable.
+ * It has no click target of its own, which is the point: taps inside its bounds reach the sticker
+ * underneath it, so a notice that happens to sit over the grid never makes a tile untappable. The
+ * one exception is a notice that offers somewhere to go — only its trailing action word is a target,
+ * so the rest of the pill still passes taps through.
  */
 @Composable
 private fun MessagePill(
     message: Message,
+    onAction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val container: Color
@@ -264,6 +294,19 @@ private fun MessagePill(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val actionLabel = message.actionLabel
+            if (actionLabel != null && message.onAction != null) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = content,
+                    modifier = Modifier
+                        .padding(start = 2.dp)
+                        // Only this word is a target; the rest of the pill still lets taps through.
+                        .clickable(role = Role.Button, onClick = onAction),
+                )
+            }
         }
     }
 }

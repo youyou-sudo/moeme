@@ -77,7 +77,7 @@ class AppContainer(context: Context) {
 
     val stickers: StickerRepository by lazy { StickerRepository(database, images, fillConverter.cache) }
 
-    val categories: CategoryRepository by lazy { CategoryRepository(database) }
+    val categories: CategoryRepository by lazy { CategoryRepository(database, settings) }
 
     val legacyImporter: LegacyImporter by lazy { LegacyImporter(context, database, settings, images) }
 

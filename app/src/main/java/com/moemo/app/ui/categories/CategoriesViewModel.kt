@@ -7,6 +7,7 @@ import com.moemo.app.data.db.CategoryEntity
 import com.moemo.app.data.db.CategoryPreview
 import com.moemo.app.ui.components.Message
 import com.moemo.app.ui.components.MessageKind
+import com.moemo.app.ui.components.categoriesInDisplayOrder
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -52,11 +54,21 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
     private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 8)
     val messages: SharedFlow<Message> = _messages.asSharedFlow()
 
+    /** Emits when a manual reorder turned 分类动态顺序 off; the screen shows the notice + 去设置. */
+    private val _dynamicOrderDisabled = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val dynamicOrderDisabled: SharedFlow<Unit> = _dynamicOrderDisabled.asSharedFlow()
+
     private var writeInFlight = false
 
     init {
         viewModelScope.launch {
-            container.categories.observeAll().collect { list ->
+            combine(
+                container.categories.observeAll(),
+                container.stickers.observeCategoryUsage(),
+                container.settings.categoryDynamicOrder,
+            ) { list, usage, dynamicOrder ->
+                categoriesInDisplayOrder(list, usage, dynamicOrder)
+            }.collect { list ->
                 if (!writeInFlight) _categories.value = list
                 if (!_ready.value) _ready.value = true
             }
@@ -94,9 +106,13 @@ class CategoriesViewModel(private val container: AppContainer) : ViewModel() {
         _categories.value = list
         writeInFlight = true
         viewModelScope.launch {
-            container.categories.reorder(list.map { it.id })
+            // The list it moved in is the one on screen — with 分类动态顺序 on that is usage-ordered.
+            // Saving these ids first and then turning the setting off keeps the user's drop exactly:
+            // the list falls back to the saved order rather than snapping to the old manual one.
+            val turnedOff = container.categories.reorderManually(list.map { it.id })
             writeInFlight = false
             _categories.value = container.categories.observeAll().first()
+            if (turnedOff) _dynamicOrderDisabled.emit(Unit)
         }
     }
 }

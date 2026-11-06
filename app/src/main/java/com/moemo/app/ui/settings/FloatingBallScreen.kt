@@ -269,6 +269,21 @@ fun FloatingBallScreen(
             )
         }
 
+        SettingsSection("悬浮窗") {
+            SettingsRow(
+                title = "同步小窗与主应用的图片列数",
+                subtitle = "实时跟随主界面的每行图片数量；关闭时小窗单独设置（捏合 2–9 列）",
+                action = {
+                    StateSwitch(
+                        checked = overlay.syncWindowColumnsWithGrid,
+                        onCheckedChange = { sync ->
+                            scope.launch { container.settings.setSyncWindowColumnsWithGrid(sync) }
+                        },
+                    )
+                },
+            )
+        }
+
         SettingsSection("权限") {
             // Only while it is missing: once granted, a row that only ever says "已开启" is a row the
             // user learns to swipe past. The divider hangs off this row rather than sitting between

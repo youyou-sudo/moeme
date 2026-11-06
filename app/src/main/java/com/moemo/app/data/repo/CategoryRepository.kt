@@ -4,9 +4,10 @@ import androidx.room.withTransaction
 import com.moemo.app.data.db.CategoryEntity
 import com.moemo.app.data.db.MoemoDatabase
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import java.util.UUID
 
-class CategoryRepository(db: MoemoDatabase) {
+class CategoryRepository(db: MoemoDatabase, private val settings: SettingsRepository) {
 
     private val database = db
 
@@ -61,6 +62,25 @@ class CategoryRepository(db: MoemoDatabase) {
         }
     }
 
+    /**
+     * A reorder the user performed by hand: persists [ids] as the whole order and, if 分类动态顺序
+     * was on, turns it off. Returns whether it was on, so the caller can show the
+     * 「已关闭分类动态顺序」 notice (the UI owns the words and the jump to 设置).
+     *
+     * The ids are the order that was on screen. When dynamic order was on that screen order came
+     * from usage, so persisting it first is what keeps the row under the finger where the user
+     * dropped it: the setting then flips to off and the list falls back to this saved order instead
+     * of jumping back to the old manual one.
+     */
+    suspend fun reorderManually(ids: List<String>): Boolean {
+        val wasDynamic = settings.categoryDynamicOrder.first()
+        reorder(ids)
+        if (wasDynamic) settings.setCategoryDynamicOrder(false)
+        return wasDynamic
+    }
+
     /** Stickers of a deleted category become uncategorised through the FK's SET NULL. */
     suspend fun delete(id: String) = dao.deleteById(id)
 }
+
+// I have nothing but my burger and I want nothing more

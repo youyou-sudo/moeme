@@ -63,6 +63,8 @@ import com.moemo.app.ui.components.CategoryAvatar
 import com.moemo.app.ui.components.categoryAvatarsAnimate
 import com.moemo.app.ui.components.rememberResumed
 import com.moemo.app.ui.components.LocalMessages
+import com.moemo.app.ui.components.Message
+import com.moemo.app.ui.components.MessageKind
 import com.moemo.app.ui.components.MoemoTopAppBar
 import com.moemo.app.ui.components.PredictiveBackAlertDialog
 import com.moemo.app.ui.components.SkeletonGrid
@@ -77,6 +79,8 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 fun CategoriesScreen(
     container: AppContainer,
     onOpenCategory: (categoryId: String, initiallyEmpty: Boolean) -> Unit,
+    /** 从「分类动态顺序」的提示跳回设置页。 */
+    onOpenSettings: () -> Unit,
     /**
      * 这一页是否当前正在显示（当前 tab 且没有被详情盖住）。三页始终 composed，分类头像要靠它停下
      * 非当前页的动图解码——见 [categoryAvatarsAnimate]。
@@ -101,6 +105,18 @@ fun CategoriesScreen(
     var nameInput by remember { mutableStateOf("") }
 
     LaunchedEffect(viewModel) { viewModel.messages.collect { messages.show(it) } }
+    LaunchedEffect(viewModel) {
+        viewModel.dynamicOrderDisabled.collect {
+            messages.show(
+                Message(
+                    text = "已关闭分类动态顺序",
+                    kind = MessageKind.INFO,
+                    actionLabel = "去设置",
+                    onAction = onOpenSettings,
+                ),
+            )
+        }
+    }
 
     // 分类头像的页面级门控：复用网格同一套判定（当前页 + 窗口前台 + 未开 reduceMotion），列表行再把
     // 自己的拖动状态与它求与（见 [categoryAvatarsAnimate]）。

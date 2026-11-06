@@ -54,6 +54,8 @@ import com.moemo.app.ui.components.IndexingProgressPill
 import com.moemo.app.ui.components.ImportSheet
 import com.moemo.app.ui.components.LibraryEmptyState
 import com.moemo.app.ui.components.LocalMessages
+import com.moemo.app.ui.components.Message
+import com.moemo.app.ui.components.MessageKind
 import com.moemo.app.ui.components.LongPressTimeout
 import com.moemo.app.ui.components.MoemoTopAppBar
 import com.moemo.app.ui.components.PredictiveBackAlertDialog
@@ -64,6 +66,7 @@ import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.StripDivider
 import com.moemo.app.ui.components.STICKER_GRID_PADDING
 import com.moemo.app.ui.components.StickerGrid
+import com.moemo.app.ui.components.categoriesInDisplayOrder
 import com.moemo.app.ui.components.categoryTabs
 import com.moemo.app.ui.components.CornerAction
 import com.moemo.app.ui.components.cornerActionTransform
@@ -82,6 +85,8 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     container: AppContainer,
     chromeSlot: ChromeSlot,
+    /** 从「分类动态顺序」的提示跳回设置页。 */
+    onOpenSettings: () -> Unit,
     /**
      * 这一页是否当前正在显示（当前 tab 且没有被详情盖住）。三张顶层页始终 composed，所以网格要靠
      * 这个开关在用户切走之后停下动画——见 [com.moemo.app.ui.components.stickerAnimationsAllowed]。
@@ -102,13 +107,21 @@ fun HomeScreen(
     val progress by viewModel.importProgress.collectAsStateWithLifecycle()
     val enrichment by container.enrichment.collectAsStateWithLifecycle()
     val categories by container.categories.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val categoryDynamicOrder by container.settings.categoryDynamicOrder
+        .collectAsStateWithLifecycle(initialValue = false)
+    val categoryUsage by container.stickers.observeCategoryUsage()
+        .collectAsStateWithLifecycle(initialValue = emptyMap())
     val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
     val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
     val previews by container.stickers.observeCategoryPreviews()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
     val scopeId by viewModel.scopeId.collectAsStateWithLifecycle()
-    val tabs = remember(categories, previews, categoryCounts) {
-        categoryTabs(categories, previews, categoryCounts[null] ?: 0)
+    // 分类动态顺序只改展示顺序：分类页、首页标签条与悬浮窗底栏都从这里取同一份排序。
+    val orderedCategories = remember(categories, categoryUsage, categoryDynamicOrder) {
+        categoriesInDisplayOrder(categories, categoryUsage, categoryDynamicOrder)
+    }
+    val tabs = remember(orderedCategories, previews, categoryCounts) {
+        categoryTabs(orderedCategories, previews, categoryCounts[null] ?: 0)
     }
 
     val messages = LocalMessages.current
@@ -268,8 +281,22 @@ fun HomeScreen(
                                 }
                             },
                             // 长按拖动分类图标，落地的顺序写回同一张 categories 表：这里与
-                            // 分类页、悬浮窗底栏看到的是同一个 sort_order。
-                            onReorder = { ids -> scope.launch { container.categories.reorder(ids) } },
+                            // 分类页、悬浮窗底栏看到的是同一个 sort_order。开启动态顺序时，一次
+                            // 手动拖动会先落地用户拖出来的顺序，再顺手关掉动态顺序并给出提示。
+                            onReorder = { ids ->
+                                scope.launch {
+                                    if (container.categories.reorderManually(ids)) {
+                                        messages.show(
+                                            Message(
+                                                text = "已关闭分类动态顺序",
+                                                kind = MessageKind.INFO,
+                                                actionLabel = "去设置",
+                                                onAction = onOpenSettings,
+                                            ),
+                                        )
+                                    }
+                                }
+                            },
                             imageStore = container.images,
                             metrics = CATEGORY_STRIP_METRICS,
                             divider = StripDivider.BOTTOM,

@@ -121,6 +121,29 @@ fun categoryTabs(
 }
 
 /**
+ * The categories in the order the UI should draw them.
+ *
+ * With 分类动态顺序 off, this is exactly the list handed in — the user's saved `sort_order`. With
+ * it on, the most-used category comes first and the rest follow by summed `use_count`. A category
+ * that has never been used has no entry in [usage]; it counts as 0 and keeps its relative place.
+ *
+ * The sort is stable, which is the second half of that promise: categories with equal usage keep
+ * the saved order among themselves, so enabling the feature and using nothing does not shuffle the
+ * list, and disabling it always returns to the order the user chose.
+ *
+ * Pure and display-only on purpose: dynamic order is a *view* of the table, not a write. It never
+ * persists a new `sort_order`, which is why turning it off can always restore the manual order.
+ */
+fun categoriesInDisplayOrder(
+    categories: List<CategoryEntity>,
+    usage: Map<String, Long>,
+    dynamicOrder: Boolean,
+): List<CategoryEntity> {
+    if (!dynamicOrder) return categories
+    return categories.sortedByDescending { usage[it.id] ?: 0L }
+}
+
+/**
  * The category ids of [tabs], in the order they are drawn: exactly the tabs a drag may move.
  *
  * The pseudo-tabs are not part of it — see [CategoryTab.isCategory].
