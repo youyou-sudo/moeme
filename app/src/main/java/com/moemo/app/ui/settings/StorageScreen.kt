@@ -3,6 +3,8 @@ package com.moemo.app.ui.settings
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -14,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.moemo.app.media.StorageUsage
 import com.moemo.app.media.measureStorageUsage
+import com.moemo.app.ui.components.SettingsNavRow
 import com.moemo.app.ui.components.SettingsRow
 import com.moemo.app.ui.components.SettingsSection
 import com.moemo.app.ui.detail.formatBytes
@@ -27,12 +30,14 @@ import com.moemo.app.ui.detail.formatBytes
  * becomes active, so 设置's entry and this page both show a number measured for the visit rather
  * than one from whenever the screen was first composed.
  *
- * Nothing here is a control. The two things a person might want back — the model and the fill
- * cache — already have their own switches (`资源` 的删除, and the cache's own size bound), and
- * duplicating them here would make this page a second way to do the same thing.
+ * Almost nothing here is a control. The two things a person might want back — the model and the
+ * fill cache — already have their own switches (`资源` 的删除, and the cache's own size bound), and
+ * duplicating them here would make this page a second way to do the same thing. The one action is
+ * 优化图片 at the bottom: the breakdown answers "on what", and that page is where bytes can
+ * actually be reclaimed, which is why the entry belongs here and not beside 设置's other entries.
  */
 @Composable
-fun StorageScreen(onBack: () -> Unit) {
+fun StorageScreen(onBack: () -> Unit, onOpenImageOptimization: () -> Unit) {
     val usage = rememberStorageUsage()
 
     SettingsSubPage(title = STORAGE_TITLE, onBack = onBack) {
@@ -61,6 +66,16 @@ fun StorageScreen(onBack: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
+
+        Spacer(Modifier.height(8.dp))
+        SettingsSection("整理") {
+            SettingsNavRow(
+                title = "优化图片",
+                subtitle = "按类型和大小筛选，压缩后可对比画质再替换原文件",
+                icon = Icons.Outlined.AutoFixHigh,
+                onClick = onOpenImageOptimization,
+            )
+        }
     }
 }
 

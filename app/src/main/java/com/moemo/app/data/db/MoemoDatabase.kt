@@ -9,8 +9,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [StickerEntity::class, CategoryEntity::class],
-    version = 6,
+    entities = [StickerEntity::class, CategoryEntity::class, OptimizationEntity::class],
+    version = 7,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -19,6 +19,8 @@ abstract class MoemoDatabase : RoomDatabase() {
     abstract fun stickers(): StickerDao
 
     abstract fun categories(): CategoryDao
+
+    abstract fun optimizations(): OptimizationDao
 
     companion object {
         const val NAME = "moemo.db"
@@ -168,9 +170,61 @@ abstract class MoemoDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the 图片优化 table.
+         *
+         * An optimisation names a file in `files/optimize` while it is pending, and none at all once
+         * applied; the bytes then live at the sticker's own key. The table therefore owns no bytes of
+         * its own, but it is what lets the user close the app with results waiting and still find
+         * them — and what makes 压缩记录 survive the original file being replaced.
+         *
+         * The foreign key cascades like the sticker's own category link. It has to be declared in
+         * SQL as well as in the entity: Room validates the migrated shape against the entity at
+         * open time and would otherwise rebuild the table on every launch.
+         */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `optimizations` (
+                        `id` TEXT NOT NULL,
+                        `sticker_id` TEXT NOT NULL,
+                        `created_at` INTEGER NOT NULL,
+                        `quality` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `optimized_key` TEXT,
+                        `mime_type` TEXT NOT NULL,
+                        `file_ext` TEXT NOT NULL,
+                        `original_bytes` INTEGER NOT NULL,
+                        `optimized_bytes` INTEGER NOT NULL,
+                        `params` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`sticker_id`) REFERENCES `stickers`(`id`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_optimizations_sticker_id`" +
+                        " ON `optimizations` (`sticker_id`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_optimizations_created_at`" +
+                        " ON `optimizations` (`created_at`)",
+                )
+            }
+        }
+
         fun build(context: Context, name: String = NAME): MoemoDatabase =
             Room.databaseBuilder(context, MoemoDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                )
                 .build()
     }
 }

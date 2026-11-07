@@ -91,6 +91,7 @@ import com.moemo.app.ui.settings.FontScreen
 import com.moemo.app.ui.settings.FloatingBallScreen
 import com.moemo.app.ui.settings.SettingsScreen
 import com.moemo.app.ui.settings.StorageScreen
+import com.moemo.app.ui.optimization.ImageOptimizationScreen
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -461,7 +462,17 @@ fun AppRoot(container: AppContainer) {
                             }
                             composable<StorageRoute> {
                                 DetailLayer {
-                                    StorageScreen(onBack = back)
+                                    StorageScreen(
+                                        onBack = back,
+                                        onOpenImageOptimization = {
+                                            pushDetail(ImageOptimizationRoute)
+                                        },
+                                    )
+                                }
+                            }
+                            composable<ImageOptimizationRoute> {
+                                DetailLayer {
+                                    ImageOptimizationScreen(container = container, onBack = back)
                                 }
                             }
                             composable<ResourcesRoute> {

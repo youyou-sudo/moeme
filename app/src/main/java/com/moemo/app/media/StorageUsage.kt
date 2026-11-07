@@ -62,6 +62,10 @@ internal fun measureStorage(
         StoragePart("表情原图", directBytes(stickers)),
         StoragePart("缩略图", totalBytes(File(filesRoot, ImageStore.THUMB_DIR))),
         StoragePart("动图小副本", totalBytes(File(filesRoot, ImageStore.DISPLAY_DIR))),
+        // Pending 图片优化 results are real bytes the user can still discard, so hiding them in 其他
+        // would make the page claim the feature never costs anything. Saving one moves its bytes
+        // into 表情原图, which is why the number drops when the scratch directory is emptied.
+        StoragePart("图片优化暂存", totalBytes(File(filesRoot, ImageStore.OPTIMIZE_DIR))),
         StoragePart("缓存", totalBytes(cacheRoot)),
         StoragePart("文字识别模型", totalBytes(ocrModelsRoot)),
         StoragePart("数据库", totalBytes(databasesRoot)),

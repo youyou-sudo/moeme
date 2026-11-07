@@ -15,6 +15,10 @@ import org.junit.Test
  * The second is the one that is easy to break: counting `stickers/` recursively would put posters
  * and display copies in 表情原图 *and* in their own rows, inflating the breakdown past the total,
  * while leaving bytes nobody named would make the app look smaller than it is.
+ *
+ * The optimization scratch directory is itemised like any other part: a pending 图片优化 result is
+ * real usage the user can still discard, and hiding it inside 其他 would let the page claim the
+ * feature never costs anything until it is saved.
  */
 class StorageUsageTest {
 
@@ -33,6 +37,7 @@ class StorageUsageTest {
             // What an earlier build left behind, and the poster / settings files that have no row
             // of their own: all of it is real usage, and all of it belongs in 其他.
             write(File(files, "stickers/anim/old.webp"), 7)
+            write(File(files, "optimize/kitty-1.webp"), 20)
             write(File(files, "overlay/ball.png"), 3)
             write(File(files, "datastore/moemo_settings.preferences_pb"), 2)
             write(File(models, "rec/inference.onnx"), 1000)
@@ -50,11 +55,12 @@ class StorageUsageTest {
             assertEquals(100L, usage.bytesOf("表情原图"))
             assertEquals(10L, usage.bytesOf("缩略图"))
             assertEquals(5L, usage.bytesOf("动图小副本"))
+            assertEquals(20L, usage.bytesOf("图片优化暂存"))
             assertEquals(500L, usage.bytesOf("缓存"))
             assertEquals(1000L, usage.bytesOf("文字识别模型"))
             assertEquals(50L, usage.bytesOf("数据库"))
             assertEquals(12L, usage.bytesOf("其他"))
-            assertEquals(1677L, usage.total)
+            assertEquals(1697L, usage.total)
             assertEquals(usage.total, usage.parts.sumOf { it.bytes })
         } finally {
             data.deleteRecursively()

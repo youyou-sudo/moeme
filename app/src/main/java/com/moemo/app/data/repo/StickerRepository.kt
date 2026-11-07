@@ -35,6 +35,12 @@ class StickerRepository(
 ) {
     private val dao = db.stickers()
 
+    /**
+     * Only for the hard delete: an optimisation row cascades away with its sticker, but the pending
+     * file it pointed at is not reachable through SQL and has to be collected before the cascade.
+     */
+    private val optimizations = db.optimizations()
+
     fun observe(query: String): Flow<List<StickerEntity>> {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return dao.observeAll()
@@ -201,12 +207,19 @@ class StickerRepository(
      * The fill cache goes with them. It used to be left behind, which on a real library meant the
      * biggest file of every deleted animation — a GIF several megabytes larger than the sticker —
      * stayed in `cacheDir/fill` for good, with no row left to name it.
+     *
+     * Pending 图片优化 results go too. Their rows cascade with the sticker (the entity's foreign key),
+     * but the files they name live in `files/optimize` and no constraint could ever point at them, so
+     * they are read first and deleted with the rest. Without this a deleted sticker would leave a
+     * full-size encoded copy behind that no screen can even name.
      */
     suspend fun delete(ids: Collection<String>) {
         if (ids.isEmpty()) return
         val stickers = dao.findByIds(ids.toList())
+        val pendingOptimizations = optimizations.withFilesForStickers(ids.toList())
         dao.deleteByIds(ids)
         stickers.forEach { images.deleteStickerFiles(it.storageKey, it.thumbnailKey, it.animatedKey) }
+        pendingOptimizations.forEach { images.deleteFile(listOf(it.optimizedKey)) }
         fills?.deleteAll(stickers.map { it.id })
     }
 

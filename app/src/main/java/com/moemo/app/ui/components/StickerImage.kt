@@ -135,9 +135,25 @@ internal fun stickerStillRequest(
         .precision(Precision.INEXACT)
         .decoderFactory(BitmapFactoryDecoder.Factory())
         // The size is part of the key: one file is decoded at 256 for a tile and at screen
-        // resolution for the detail sheet, and neither entry may answer the other.
-        .memoryCacheKey("moemo:still:$decodeMax:$key")
+        // resolution for the detail sheet, and neither entry may answer the other. The file's
+        // version is part of it because 图片优化 can replace the bytes under the same key; a
+        // request built before that save would otherwise keep answering the old bitmap.
+        .memoryCacheKey("moemo:still:$decodeMax:$key:" + stickerFileVersion(imageStore, key))
         .build()
+
+/**
+ * The on-disk version of a sticker file, folded into its memory-cache key.
+ *
+ * A sticker's key does not change when 图片优化 saves a result over the original — a GIF optimized
+ * to GIF stays `stickers/<id>.gif` — so Coil would hand every later request the bitmap it decoded
+ * before the save. Length and mtime are the cheap pair that changes exactly when the bytes did; a
+ * missing file gets its own marker instead of the previous file's version. The long-press overlay
+ * preview uses the same pair, so it cannot show the pre-save artwork either.
+ */
+internal fun stickerFileVersion(imageStore: ImageStore, key: String): String {
+    val file = File(imageStore.root, key)
+    return if (file.isFile) file.length().toString() + "-" + file.lastModified() else "missing"
+}
 
 /** How big a category avatar is decoded, at 4x the 40dp icon so it survives any screen density. */
 internal const val CATEGORY_AVATAR_DECODE_MAX = 160
@@ -230,6 +246,8 @@ fun StickerImage(
         sticker.thumbnailKey,
         sticker.storageKey,
         sticker.mimeType,
+        sticker.fileSize,
+        sticker.updatedAt,
         imageStore,
         context,
         decodeMax,
@@ -356,13 +374,25 @@ fun StickerImage(
                 )
             }
         } else if (animatedKey != null) {
-            val animatedRequest = remember(animatedKey, imageStore, context) {
+            // updatedAt/fileSize are remember keys for the same reason as on the poster: a save
+            // can put new bytes at the same key, and the request has to be rebuilt for the new
+            // version to enter the cache key.
+            val animatedRequest = remember(
+                animatedKey,
+                sticker.fileSize,
+                sticker.updatedAt,
+                imageStore,
+                context,
+            ) {
                 ImageRequest.Builder(context)
                     .data(File(imageStore.root, animatedKey))
                     .size(decodeMax)
                     .precision(Precision.INEXACT)
                     // Size in the key for the same reason as the poster above.
-                    .memoryCacheKey("moemo:anim:$decodeMax:$animatedKey")
+                    .memoryCacheKey(
+                        "moemo:anim:$decodeMax:$animatedKey:" +
+                            stickerFileVersion(imageStore, animatedKey),
+                    )
                     .build()
             }
             // Drawn over the poster: transparent until it has loaded, and the poster is hidden the

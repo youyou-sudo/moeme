@@ -92,6 +92,18 @@ data object FloatingBallRoute
 data object StorageRoute
 
 /**
+ * 优化图片 — filter the library by type and size, compress chosen images, and keep the results
+ * around to be compared against their originals before either saving or discarding them.
+ *
+ * It is reached from the bottom of 存储使用量 rather than from 设置 directly: the number that made
+ * someone open that page is the byte count, and this is the one place in the app where it can be
+ * made smaller. It is a task page, not a report, so it is allowed to be a stack of controls
+ * (filters, a list, a full-screen comparison) in a way 存储使用量 deliberately is not.
+ */
+@Serializable
+data object ImageOptimizationRoute
+
+/**
  * 字体 — the face list, one level under 外观.
  *
  * Pushed rather than shown inline for the reason [FontScreen] gives: a font cannot be judged from a
@@ -163,6 +175,7 @@ internal val COVERING_ROUTES: List<KClass<*>> = listOf(
     AppearanceRoute::class,
     FloatingBallRoute::class,
     StorageRoute::class,
+    ImageOptimizationRoute::class,
     FontRoute::class,
     ResourcesRoute::class,
     AboutRoute::class,

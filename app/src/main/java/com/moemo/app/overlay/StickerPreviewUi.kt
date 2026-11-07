@@ -32,6 +32,7 @@ import com.moemo.app.media.ImageStore
 import com.moemo.app.media.MimeTypes
 import com.moemo.app.ui.components.WebmSticker
 import com.moemo.app.ui.components.stickerStillKey
+import com.moemo.app.ui.components.stickerFileVersion
 import com.moemo.app.ui.components.stickerStillRequest
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
 import com.moemo.app.ui.theme.EmphasizedAccelerateEasing
@@ -90,7 +91,7 @@ private fun previewRequest(context: Context, imageStore: ImageStore, key: String
         .data(File(imageStore.root, key))
         .size(PREVIEW_DECODE_MAX)
         .precision(Precision.INEXACT)
-        .memoryCacheKey("moemo:preview:" + key)
+        .memoryCacheKey("moemo:preview:" + key + ":" + stickerFileVersion(imageStore, key))
         .build()
 
 /**

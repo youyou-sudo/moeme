@@ -56,9 +56,29 @@ internal object AnimatedGifConverter {
     internal const val FILTER_GRAPH =
         "split[a][b];[a]palettegen=max_colors=" + MAX_COLORS + "[p];[b][p]paletteuse=dither=atkinson"
 
-    /** Converts [source] into the GIF [target], or throws with FFmpeg's own message. */
-    fun write(context: Context, source: File, mimeType: String?, target: File) {
-        val session = FFmpegKit.execute(buildCommand(source, mimeType, target))
+    /**
+     * [FILTER_GRAPH] for an arbitrary palette size.
+     *
+     * 图片优化's medium/low profiles keep the bot's split/palettegen/paletteuse structure and only
+     * lower the colour count; building both sizes from one expression is what stops the atkinson
+     * half from drifting between them (a typo there would be a silently different picture).
+     */
+    internal fun filterGraph(colors: Int): String =
+        "split[a][b];[a]palettegen=max_colors=" + colors + "[p];[b][p]paletteuse=dither=atkinson"
+
+    /** Converts [source] into the GIF [target] with the bot's parameters exactly. */
+    fun write(context: Context, source: File, mimeType: String?, target: File) =
+        write(context, source, mimeType, target, MAX_COLORS, GifsicleOptimizer.LOSSY_LEVEL)
+
+    /**
+     * [write] with the palette size and gifsicle lossy budget a quality profile carries.
+     *
+     * The high profile passes [MAX_COLORS] and [GifsicleOptimizer.LOSSY_LEVEL], which is literally
+     * the bot's command line; medium and low trade further palette entries and a larger lossy
+     * budget for bytes.
+     */
+    fun write(context: Context, source: File, mimeType: String?, target: File, colors: Int, lossy: Int) {
+        val session = FFmpegKit.execute(buildCommand(source, mimeType, target, colors))
         if (!ReturnCode.isSuccess(session.getReturnCode())) {
             val reason = session.getFailStackTrace()?.trim()?.takeIf { it.isNotEmpty() }
                 ?: session.getOutput().trim().takeIf { it.isNotEmpty() }
@@ -66,8 +86,9 @@ internal object AnimatedGifConverter {
         }
         if (!target.exists() || target.length() == 0L) error("无法转换为 GIF")
         // The optimiser is the bot's second step but never a correctness requirement: when it is
-        // unavailable the FFmpeg file is still a valid GIF, so a fill must not fail over it.
-        GifsicleOptimizer.optimize(context, target)
+        // unavailable the FFmpeg file is still a valid GIF, so an optimisation must not fail over it
+        // (the FFmpeg output is a valid GIF, just larger).
+        GifsicleOptimizer.optimize(context, target, lossy)
     }
 
     /**
@@ -77,7 +98,11 @@ internal object AnimatedGifConverter {
      * native VP9 decoder drop the alpha channel a sticker stores in the container, while libvpx
      * returns the frames with it.
      */
-    internal fun buildCommand(source: File, mimeType: String?, target: File): String {
+    internal fun buildCommand(source: File, mimeType: String?, target: File): String =
+        buildCommand(source, mimeType, target, MAX_COLORS)
+
+    /** [buildCommand] with an explicit palette size; the rest of the bot's command is unchanged. */
+    internal fun buildCommand(source: File, mimeType: String?, target: File, colors: Int): String {
         val sniffed = MimeTypes.sniffMedia(source) ?: mimeType
         val decoder = if (MimeTypes.isWebm(sniffed) || MimeTypes.isWebm(mimeType)) {
             "-c:v libvpx-vp9 "
@@ -86,7 +111,7 @@ internal object AnimatedGifConverter {
         }
         return "-hide_banner " + decoder +
             "-i \"" + source.absolutePath + "\" " +
-            "-lavfi \"" + FILTER_GRAPH + "\" " +
+            "-lavfi \"" + filterGraph(colors) + "\" " +
             // The fill path hands over a ".part" name and renames it into place, so the container
             // cannot be inferred from the extension: name the muxer explicitly.
             "-loglevel error -f gif -y \"" + target.absolutePath + "\""

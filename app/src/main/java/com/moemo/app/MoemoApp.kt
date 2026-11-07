@@ -9,11 +9,13 @@ import com.moemo.app.core.ShareIntake
 import com.moemo.app.data.db.MoemoDatabase
 import com.moemo.app.data.migration.LegacyImporter
 import com.moemo.app.data.repo.CategoryRepository
+import com.moemo.app.data.repo.ImageOptimizationRepository
 import com.moemo.app.data.repo.SettingsRepository
 import com.moemo.app.data.repo.StickerRepository
 import com.moemo.app.media.FillConverter
 import com.moemo.app.media.FillFormat
 import com.moemo.app.media.FolderScanner
+import com.moemo.app.media.ImageOptimizer
 import com.moemo.app.media.ImageStore
 import com.moemo.app.media.ImportEngine
 import com.moemo.app.media.MetadataBackfill
@@ -76,6 +78,23 @@ class AppContainer(context: Context) {
     val database: MoemoDatabase by lazy { MoemoDatabase.build(context) }
 
     val stickers: StickerRepository by lazy { StickerRepository(database, images, fillConverter.cache) }
+
+    /**
+     * 图片优化's encoder. It reuses the app's own pipelines — the bot's GIF conversion for animations
+     * and libwebp for stills — so an optimisation produces the same kind of file the library would
+     * have stored itself, and a saved result is indistinguishable from an ordinary sticker.
+     */
+    val imageOptimizer: ImageOptimizer by lazy { ImageOptimizer(context, images) }
+
+    /**
+     * The pending and applied optimisation results of 图片优化.
+     *
+     * Shares the fill cache with [stickers] so saving a result can drop the conversions that were
+     * made from the picture it replaced; without that a fill would keep handing out the old artwork.
+     */
+    val optimizations: ImageOptimizationRepository by lazy {
+        ImageOptimizationRepository(database, images, imageOptimizer, stickers, fillConverter.cache)
+    }
 
     val categories: CategoryRepository by lazy { CategoryRepository(database, settings) }
 
@@ -190,6 +209,10 @@ class AppContainer(context: Context) {
             // Then reclaim the fill cache an earlier build never bounded: conversions of stickers
             // that no longer exist, and enough of the rest to get back under the size limit.
             runCatching { stickers.pruneFillCache() }
+            // 图片优化 results survive a restart on purpose, but a crash between the file write and
+            // its row (or between the save and the copy's deletion) leaves pairs that no screen can
+            // use. Sweeping here means 优化列表 never draws a row whose file is already gone.
+            runCatching { optimizations.prune() }
             // Posters first: they are what the grid shows, and a missing one costs a decode of the
             // full-size original every time its tile scrolls into view.
             thumbnailBackfill.run()

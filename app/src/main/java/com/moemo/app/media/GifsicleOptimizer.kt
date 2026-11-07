@@ -31,6 +31,9 @@ internal object GifsicleOptimizer {
     /** gifsicle's maximum optimisation level, the one the bot passes. */
     internal const val BEST_COMPRESSION = "-O2"
 
+    /** The bot's lossy budget, as the number a quality profile carries. */
+    internal const val LOSSY_LEVEL = 60
+
     /** The bot's lossy level; higher shrinks more and drifts further from the source colours. */
     internal const val LOSSY = "--lossy=60"
 
@@ -40,15 +43,21 @@ internal object GifsicleOptimizer {
         return file.takeIf { it.isFile && it.canExecute() }
     }
 
+    /** [optimize] at the bot's own lossy budget (the one the fill path uses). */
+    fun optimize(context: Context, gif: File): Boolean = optimize(context, gif, LOSSY_LEVEL)
+
     /**
      * Rewrites [gif] in place. Returns false when gifsicle is unavailable or failed: the FFmpeg
      * output is still a valid GIF, so a fill must never fail because of the optimiser.
+     *
+     * [lossy] lets 图片优化's medium/low profiles shrink further than the bot's budget; every caller
+     * that does not ask passes [LOSSY_LEVEL], so the fill path keeps the bot's exact output.
      */
-    fun optimize(context: Context, gif: File): Boolean {
+    fun optimize(context: Context, gif: File, lossy: Int): Boolean {
         if (!gif.isFile || gif.length() == 0L) return false
         val binary = binary(context) ?: return false
         return runCatching {
-            val process = ProcessBuilder(arguments(binary, gif))
+            val process = ProcessBuilder(arguments(binary, gif, lossy))
                 .redirectErrorStream(true)
                 .start()
             // Drain the pipe while the process runs: gifsicle writes a warning per odd frame, and a
@@ -75,6 +84,15 @@ internal object GifsicleOptimizer {
         "--batch",
         BEST_COMPRESSION,
         LOSSY,
+        gif.absolutePath,
+    )
+
+    /** [arguments] with an explicit lossy budget, for the profiles that shrink further. */
+    internal fun arguments(binary: File, gif: File, lossy: Int): List<String> = listOf(
+        binary.absolutePath,
+        "--batch",
+        BEST_COMPRESSION,
+        "--lossy=$lossy",
         gif.absolutePath,
     )
 }

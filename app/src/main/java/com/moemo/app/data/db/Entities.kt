@@ -67,6 +67,77 @@ data class StickerEntity(
     @ColumnInfo(name = "updated_at") val updatedAt: Long?,
 )
 
+/**
+ * One 图片优化 attempt of a sticker, and what became of it.
+ *
+ * A pending row names a file in `files/optimize`; an applied row is history that 优化列表's 压缩记录
+ * keeps and names no file at all, because its bytes replaced the sticker's own original. The original
+ * size stays on every row even after that file is gone: it is the only thing that can still say
+ * "原 4.2 MB ⇒ 1.1 MB" once the comparison is over.
+ *
+ * The foreign key cascades, so deleting a sticker cannot leave an optimisation row pointing at
+ * nothing. Its pending *file* is not covered by SQL, which is why StickerRepository.delete removes
+ * those files itself.
+ */
+@Entity(
+    tableName = "optimizations",
+    indices = [Index("sticker_id"), Index("created_at")],
+    foreignKeys = [
+        ForeignKey(
+            entity = StickerEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sticker_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class OptimizationEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "sticker_id") val stickerId: String,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    /** [com.moemo.app.media.OptimizationQuality.name]: HIGH/MEDIUM/LOW, so history outlives a rename. */
+    val quality: String,
+    /** [STATUS_PENDING] or [STATUS_APPLIED]; never a third value. */
+    val status: String,
+    @ColumnInfo(name = "optimized_key") val optimizedKey: String?,
+    @ColumnInfo(name = "mime_type") val mimeType: String,
+    @ColumnInfo(name = "file_ext") val fileExt: String,
+    @ColumnInfo(name = "original_bytes") val originalBytes: Long,
+    @ColumnInfo(name = "optimized_bytes") val optimizedBytes: Long,
+    /** Human-readable record of the compression, shown verbatim in 压缩记录. */
+    val params: String,
+) {
+    companion object {
+        /** Waiting for the user to save or discard; [optimizedKey] points into files/optimize. */
+        const val STATUS_PENDING = "pending"
+
+        /** Saved: the optimised bytes are the sticker's original now, and this row is history. */
+        const val STATUS_APPLIED = "applied"
+    }
+}
+
+/**
+ * Row 优化列表 draws: an optimisation plus the sticker facts it shows beside the picture.
+ *
+ * Projected in SQL rather than assembled in Kotlin so one observation of the table keeps every row
+ * in step with its sticker; the title and filename are the sticker's, the sizes are the optimisation's.
+ */
+data class PendingOptimization(
+    val id: String,
+    val stickerId: String,
+    val title: String,
+    val originalFilename: String,
+    val createdAt: Long,
+    val quality: String,
+    val optimizedKey: String,
+    val mimeType: String,
+    val fileExt: String,
+    val originalBytes: Long,
+    val optimizedBytes: Long,
+    val params: String,
+    val stickerCreatedAt: Long,
+)
+
 data class CategoryCount(
     val categoryId: String?,
     val count: Int,
