@@ -243,7 +243,14 @@ fun AppRoot(container: AppContainer) {
         { route ->
             // Read the controller rather than a captured flag: a second navigation can be requested
             // before this composition catches up, and only the first one starts a push.
-            if (navController.currentDestination?.coversTabs() != true) detailMotion.beginPush()
+            if (navController.currentDestination?.coversTabs() != true) {
+                detailMotion.beginPush()
+            } else {
+                // A row can be tapped again while the page above it is still on its way back out.
+                // That return would have popped this composition's page, and the pop would take
+                // the one this tap is about to push — see [DetailMotion.cancelReturn].
+                detailMotion.cancelReturn()
+            }
             navController.navigate(route)
         }
     }

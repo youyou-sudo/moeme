@@ -108,11 +108,14 @@ class DetailMotion internal constructor(
     /** How far the return has come: 0f at [origin], 1f once the page has left. */
     private var exit = 0f
 
-    /** The timeline when the gesture started, which a cancelled gesture winds back to. */
-    private var gestureTimeline = 1f
-
-    /** Whether the gesture interrupted a push, which a cancel has to finish. */
-    private var gestureInterruptedPush = false
+    /**
+     * The timeline of the push this return interrupted, or null when it interrupted none.
+     *
+     * It belongs to the return rather than to the gesture that may have started it: both the arrow
+     * button and the system's gesture can call a return off, and a return that is called off has to
+     * finish the push it cut short or the layer would stop half way between the two pages.
+     */
+    private var resumesPush: Float? = null
 
     private var job: Job? = null
 
@@ -156,6 +159,12 @@ class DetailMotion internal constructor(
         if (phase == Phase.Returning || phase == Phase.Revealed) return
         job?.cancel()
         startReturn()
+        // The arrow starts the same return the gesture does, so it has to leave the layer in the
+        // same state: [Phase.Returning] for as long as the page is on its way out. Without it the
+        // layer claims to be at rest while it is leaving, and everything that asks "is a return
+        // playing" — a gesture that arrives mid-way, a navigation that would otherwise be popped
+        // from under itself — is told no.
+        phase = Phase.Returning
         job = scope.launch { runReturn(0f) }
     }
 
@@ -170,9 +179,6 @@ class DetailMotion internal constructor(
     fun gestureStarted() {
         if (phase == Phase.Returning || phase == Phase.Revealed) return
         job?.cancel()
-        // Read the phase before the return takes the layer over.
-        gestureInterruptedPush = phase == Phase.Pushing
-        gestureTimeline = timeline
         startReturn()
         phase = Phase.Gesture
         gestureState.floatValue = 0f
@@ -200,11 +206,42 @@ class DetailMotion internal constructor(
      */
     fun gestureCancelled() {
         if (phase != Phase.Gesture) return
+        windBack()
+    }
+
+    /**
+     * A navigation arrived while the return was still playing.
+     *
+     * The return is there to pop the screen it plays out, and the pop takes whatever is on top of
+     * the stack — which, once a tap has navigated, is the screen that tap just pushed. The return
+     * therefore has to be called off: left running, it pops the new entry and then parks the layer
+     * in its *revealed* position while a covering destination is still current, and from there the
+     * shell believes the tabs are covered (bar gone, grid inert, everything hidden from a screen
+     * reader) while the page that would justify it is not drawn at all — every menu row then pushes
+     * a page nobody can see.
+     *
+     * Winding back rather than finishing is what keeps that mismatch from ever existing: the stack
+     * still has this screen on it, so the layer returns to covering it and the push plays on top as
+     * a move between two pushed pages.
+     */
+    fun cancelReturn() {
+        if (phase != Phase.Returning && phase != Phase.Gesture) return
+        windBack()
+    }
+
+    /**
+     * Takes the layer back to the covering position from wherever the return got to, for a return
+     * that is no longer wanted. Shared by the cancelled gesture and the interrupted return so the
+     * two cannot drift apart: both end with the layer at rest over the tabs, and both finish the
+     * push they cut short.
+     */
+    private fun windBack() {
+        job?.cancel()
         phase = Phase.Returning
         job = scope.launch {
             animateExit(exit, 0f, durationFor(exit * widthLeft()), FastOutSlowInEasing)
             gestureState.floatValue = 0f
-            if (gestureInterruptedPush) runPush(gestureTimeline)
+            resumesPush?.let { runPush(it) }
             phase = Phase.Covered
         }
     }
@@ -212,6 +249,8 @@ class DetailMotion internal constructor(
     /** Captures where the layer is; the return blends out of it. */
     private fun startReturn() {
         origin = DetailVisuals(offsetState.floatValue, alphaState.floatValue, revealState.floatValue)
+        // Read the phase before the return takes the layer over.
+        resumesPush = if (phase == Phase.Pushing) timeline else null
         exit = 0f
     }
 
@@ -263,6 +302,7 @@ class DetailMotion internal constructor(
     }
 
     private fun finishReturn() {
+        resumesPush = null
         popDetail()
         phase = Phase.Revealed
         timeline = 0f
