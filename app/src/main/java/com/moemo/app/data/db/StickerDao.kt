@@ -48,6 +48,37 @@ interface StickerDao {
     )
     fun observeMatchingUncategorized(query: String): Flow<List<StickerEntity>>
 
+    /**
+     * The stickers the user has reached for, newest use first — 最近使用. A sticker joins this list
+     * the first time it is 装填 or 下载 ([recordUse]), and every later use moves it back to the
+     * front: `last_used_at` is the ordering key, so the list answers "what did I use just now".
+     *
+     * The tie-break is the import order: a batch is recorded with one timestamp for all of its
+     * stickers, and ordering those by when they arrived is the only stable answer.
+     */
+    @Query(
+        "SELECT * FROM stickers WHERE last_used_at IS NOT NULL" +
+            " ORDER BY last_used_at DESC, created_at DESC, rowid DESC",
+    )
+    fun observeRecentlyUsed(): Flow<List<StickerEntity>>
+
+    /** [observeRecentlyUsed] narrowed by a search term, the same fields [observeMatching] searches. */
+    @Query(
+        "SELECT * FROM stickers WHERE last_used_at IS NOT NULL" +
+            " AND (search_text LIKE '%' || :query || '%'" +
+            " OR LOWER(ocr_text) LIKE '%' || :query || '%')" +
+            " ORDER BY last_used_at DESC, created_at DESC, rowid DESC",
+    )
+    fun observeRecentlyUsedMatching(query: String): Flow<List<StickerEntity>>
+
+    /**
+     * How many stickers have ever been used — the 最近使用 tab exists only while this is above
+     * zero. Unlike 未分类, an empty recent bucket is not something the user can add to, so the tab
+     * would be a door that never opens.
+     */
+    @Query("SELECT COUNT(*) FROM stickers WHERE last_used_at IS NOT NULL")
+    fun observeUsedCount(): Flow<Int>
+
     @Query("SELECT category_id AS categoryId, COUNT(*) AS count FROM stickers GROUP BY category_id")
     fun observeCategoryCounts(): Flow<List<CategoryCount>>
 

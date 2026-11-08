@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -74,45 +75,61 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 const val ALL_STICKERS_ID = "__all__"
 
 /**
+ * Scope id for 最近使用 — the stickers the user has reached for, newest first. It is a view over
+ * `stickers.last_used_at` rather than a row of `categories`, so the strip, the grid and the search
+ * each have to name it. Category ids are UUIDs, so nothing can collide with it.
+ */
+const val RECENT_ID = "__recent__"
+
+/**
  * Scope id for the "未分类" bucket — stickers that belong to no category. It is not a row of
  * `categories`, so the strip, the category list and the detail route each have to name it.
  */
 const val UNCATEGORIZED_ID = "__uncategorized__"
 
-/** One tab of the strip: a pseudo-tab ([ALL_STICKERS_ID] / [UNCATEGORIZED_ID]) or a category. */
+/** One tab of the strip: a pseudo-tab ([ALL_STICKERS_ID] / [RECENT_ID] / [UNCATEGORIZED_ID]) or a category. */
 data class CategoryTab(
-    /** [ALL_STICKERS_ID], [UNCATEGORIZED_ID], or a category id. */
+    /** [ALL_STICKERS_ID], [RECENT_ID], [UNCATEGORIZED_ID], or a category id. */
     val id: String,
     /** The tab's name. The strip itself is icon-only, so this is what it answers to. */
     val name: String,
     /** The still drawn as the tab's icon; null falls back to the folder glyph. */
     val preview: CategoryPreview?,
-    /** The glyph kept for a tab with no usable image — "all" gets one of its own. */
+    /** The glyph kept for a tab with no usable image — "all" and 最近使用 get one of their own. */
     val icon: ImageVector = Icons.Outlined.Folder,
 ) {
     /**
      * Whether this tab is backed by a row of `categories` — the only tabs a drag may move.
      *
-     * The two pseudo-tabs are pinned in front of the categories: "全部" is the whole library and
-     * "未分类" is a bucket, so neither has a `sort_order`. There is no answer to give if a drop
-     * asked them to trade places with a category, so they never take part in the order at all.
+     * The pseudo-tabs are pinned in front of the categories: "全部" is the whole library, 最近使用
+     * is the same library ordered by use, and "未分类" is a bucket — none has a `sort_order`. There
+     * is no answer to give if a drop asked them to trade places with a category, so they never
+     * take part in the order at all.
      */
-    val isCategory: Boolean get() = id != ALL_STICKERS_ID && id != UNCATEGORIZED_ID
+    val isCategory: Boolean get() = id != ALL_STICKERS_ID && id != RECENT_ID && id != UNCATEGORIZED_ID
 }
 
 /**
- * The tabs of the category strip: everything, the uncategorized bucket while it holds anything,
- * then the categories in their own saved order.
+ * The tabs of the category strip: everything, 最近使用 while anything has been used, the
+ * uncategorized bucket while it holds anything, then the categories in their own saved order.
  *
  * A category is drawn as its newest sticker ([previews]), which is the same image the category list
  * shows for it, so a tab and a row of one category never disagree about what it looks like.
+ *
+ * [usedCount] makes 最近使用 conditional for the same reason 未分类 is: nothing can be imported
+ * into that scope from the tab itself, so an empty one would be a door that never opens. A library
+ * nothing has been used from yet shows neither.
  */
 fun categoryTabs(
     categories: List<CategoryEntity>,
     previews: Map<String, CategoryPreview>,
     uncategorizedCount: Int,
+    usedCount: Int,
 ): List<CategoryTab> = buildList {
     add(CategoryTab(ALL_STICKERS_ID, "全部", null, Icons.Outlined.GridView))
+    // 最近使用 is a whole-library view like 全部, so it sits right beside it. The clock is a glyph
+    // of its own: it is not a category and has no newest sticker to be drawn as.
+    if (usedCount > 0) add(CategoryTab(RECENT_ID, "最近使用", null, Icons.Outlined.Schedule))
     // 未分类 earns a tab only while it holds something; the categories below are always listed.
     if (uncategorizedCount > 0) add(CategoryTab(UNCATEGORIZED_ID, "未分类", null))
     categories.forEach { category ->
@@ -180,13 +197,14 @@ internal fun movedCategoryOrder(order: List<String>, from: Int, to: Int): List<S
     order.toMutableList().apply { add(to, removeAt(from)) }
 
 /**
- * The stickers a grid shows for [scopeId]: the whole library, the uncategorized bucket, or one
- * category. Search stays inside whatever the strip has selected, so the tab a user is looking at
- * never disagrees with the results under it.
+ * The stickers a grid shows for [scopeId]: the whole library, the recently used ones, the
+ * uncategorized bucket, or one category. Search stays inside whatever the strip has selected, so
+ * the tab a user is looking at never disagrees with the results under it.
  */
 fun StickerRepository.observeScope(query: String, scopeId: String): Flow<List<StickerEntity>> =
     when (scopeId) {
         ALL_STICKERS_ID -> observe(query)
+        RECENT_ID -> observeRecentlyUsed(query)
         UNCATEGORIZED_ID -> observeUncategorized(query)
         else -> observeInCategory(scopeId, query)
     }

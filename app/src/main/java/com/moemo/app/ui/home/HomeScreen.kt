@@ -112,6 +112,8 @@ fun HomeScreen(
     val categoryUsage by container.stickers.observeCategoryUsage()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
     val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
+    // Whether 最近使用 has anything to show; the tab exists only after the first use.
+    val usedCount by container.stickers.observeUsedCount().collectAsStateWithLifecycle(initialValue = 0)
     val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
     val previews by container.stickers.observeCategoryPreviews()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
@@ -120,8 +122,8 @@ fun HomeScreen(
     val orderedCategories = remember(categories, categoryUsage, categoryDynamicOrder) {
         categoriesInDisplayOrder(categories, categoryUsage, categoryDynamicOrder)
     }
-    val tabs = remember(orderedCategories, previews, categoryCounts) {
-        categoryTabs(orderedCategories, previews, categoryCounts[null] ?: 0)
+    val tabs = remember(orderedCategories, previews, categoryCounts, usedCount) {
+        categoryTabs(orderedCategories, previews, categoryCounts[null] ?: 0, usedCount)
     }
 
     val messages = LocalMessages.current

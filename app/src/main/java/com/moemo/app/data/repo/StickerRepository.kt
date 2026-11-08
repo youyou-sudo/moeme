@@ -61,6 +61,20 @@ class StickerRepository(
         return dao.observeMatchingUncategorized(trimmed.lowercase())
     }
 
+    /**
+     * [observe] narrowed to the stickers that have been used — the 最近使用 tab. Ordered by when
+     * they were last reached for rather than when they were imported, because that is the question
+     * the tab answers.
+     */
+    fun observeRecentlyUsed(query: String = ""): Flow<List<StickerEntity>> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return dao.observeRecentlyUsed()
+        return dao.observeRecentlyUsedMatching(trimmed.lowercase())
+    }
+
+    /** How many stickers have ever been used; 最近使用 earns a tab only while this is non-zero. */
+    fun observeUsedCount(): Flow<Int> = dao.observeUsedCount()
+
     fun observeCategoryCounts(): Flow<Map<String?, Int>> =
         dao.observeCategoryCounts().map { counts -> counts.associate { it.categoryId to it.count } }
 

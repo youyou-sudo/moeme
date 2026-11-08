@@ -2,6 +2,7 @@ package com.moemo.app.ui.components
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Schedule
 import com.moemo.app.data.db.CategoryEntity
 import com.moemo.app.data.db.CategoryPreview
 import org.junit.Assert.assertEquals
@@ -10,8 +11,9 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * The tab strip is the app's answer to "which pack am I looking at": everything first, the unfiled
- * bucket only while it holds something, then the categories in their saved order.
+ * The tab strip is the app's answer to "which pack am I looking at": everything first, 最近使用
+ * once anything has been used, the unfiled bucket only while it holds something, then the
+ * categories in their saved order.
  */
 class CategoryTabsTest {
 
@@ -61,11 +63,42 @@ class CategoryTabsTest {
         assertNotSame(Icons.Outlined.Folder, tabsOf().first().icon)
     }
 
+    @Test
+    fun `recently used is the tab right after everything, once a sticker has been used`() {
+        assertEquals(
+            listOf(ALL_STICKERS_ID, RECENT_ID, "cat"),
+            tabsOf(category("cat"), used = 2).map { it.id },
+        )
+    }
+
+    /** A recent tab with nothing behind it is a door that never opens, so it is not drawn. */
+    @Test
+    fun `recently used has no tab while nothing has ever been used`() {
+        assertEquals(listOf(ALL_STICKERS_ID), tabsOf(used = 0).map { it.id })
+    }
+
+    @Test
+    fun `recently used comes before the unfiled bucket`() {
+        val ids = tabsOf(category("cat"), uncategorized = 3, used = 2).map { it.id }
+
+        assertEquals(listOf(ALL_STICKERS_ID, RECENT_ID, UNCATEGORIZED_ID, "cat"), ids)
+    }
+
+    /** The clock is 最近使用's own glyph: it is not a category and has no sticker to be drawn as. */
+    @Test
+    fun `recently used wears a clock glyph and no preview`() {
+        val tab = tabsOf(used = 1).single { it.id == RECENT_ID }
+
+        assertEquals(Icons.Outlined.Schedule, tab.icon)
+        assertNull(tab.preview)
+    }
+
     private fun tabsOf(
         vararg categories: CategoryEntity,
         uncategorized: Int = 0,
+        used: Int = 0,
         previews: Map<String, CategoryPreview> = emptyMap(),
-    ) = categoryTabs(categories.toList(), previews, uncategorized)
+    ) = categoryTabs(categories.toList(), previews, uncategorized, used)
 
     private fun category(id: String) = CategoryEntity(
         id = id,

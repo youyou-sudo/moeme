@@ -17,6 +17,7 @@ import com.moemo.app.media.resolvePickedFile
 import com.moemo.app.ui.components.ALL_STICKERS_ID
 import com.moemo.app.ui.components.Message
 import com.moemo.app.ui.components.MessageKind
+import com.moemo.app.ui.components.RECENT_ID
 import com.moemo.app.ui.components.selection.SelectionState
 import com.moemo.app.ui.components.UNCATEGORIZED_ID
 import com.moemo.app.ui.components.observeScope
@@ -45,8 +46,8 @@ import kotlinx.coroutines.withContext
  * Backs both the home grid and a category's grid. Selection lives here so it survives
  * configuration changes and sheet round-trips.
  *
- * One scope at a time: [ALL_STICKERS_ID], [UNCATEGORIZED_ID], or a category. The home screen lets
- * its tab strip switch it; a category screen is created with its own and does not move.
+ * One scope at a time: [ALL_STICKERS_ID], [RECENT_ID], [UNCATEGORIZED_ID], or a category. The home
+ * screen lets its tab strip switch it; a category screen is created with its own and does not move.
  */
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class LibraryViewModel(
@@ -60,8 +61,9 @@ class LibraryViewModel(
     private val _scopeId = MutableStateFlow(initialScopeId)
 
     /**
-     * The slice of the library the grid shows: [ALL_STICKERS_ID], [UNCATEGORIZED_ID], or a category.
-     * Kept here rather than in the screen so the chosen tab comes back when the screen does.
+     * The slice of the library the grid shows: [ALL_STICKERS_ID], [RECENT_ID], [UNCATEGORIZED_ID],
+     * or a category. Kept here rather than in the screen so the chosen tab comes back when the
+     * screen does.
      */
     val scopeId: StateFlow<String> = _scopeId.asStateFlow()
 
@@ -244,11 +246,11 @@ class LibraryViewModel(
 
     /**
      * The category an import started from this screen lands in: the tab it is showing, or none.
-     * The pseudo-tabs mean "no category" — that is what 未分类 is, and what 全部 imports have always
-     * been.
+     * The pseudo-tabs mean "no category" — that is what 未分类 is, and what 全部 and 最近使用
+     * imports have always been (neither tab is a place a sticker can be filed into).
      */
     private fun scopeCategoryId(): String? =
-        _scopeId.value.takeIf { it != ALL_STICKERS_ID && it != UNCATEGORIZED_ID }
+        _scopeId.value.takeIf { it != ALL_STICKERS_ID && it != RECENT_ID && it != UNCATEGORIZED_ID }
 
     /**
      * [lead] is how the counts below are reported — 已导入 for a batch the user picked inside the app,

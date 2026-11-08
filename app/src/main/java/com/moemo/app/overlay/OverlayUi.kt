@@ -390,11 +390,13 @@ fun OverlayWindowContent(
         .collectAsStateWithLifecycle(initialValue = emptyMap())
     val categoryCounts by container.stickers.observeCategoryCounts()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
+    // Whether 最近使用 has anything to show; the tab exists only after the first use.
+    val usedCount by container.stickers.observeUsedCount().collectAsStateWithLifecycle(initialValue = 0)
     val orderedCategories = remember(categories, categoryUsage, categoryDynamicOrder) {
         categoriesInDisplayOrder(categories, categoryUsage, categoryDynamicOrder)
     }
-    val tabs = remember(orderedCategories, previews, categoryCounts) {
-        categoryTabs(orderedCategories, previews, categoryCounts[null] ?: 0)
+    val tabs = remember(orderedCategories, previews, categoryCounts, usedCount) {
+        categoryTabs(orderedCategories, previews, categoryCounts[null] ?: 0, usedCount)
     }
     val scope = rememberCoroutineScope()
     // The message is kept after it hides so the exit animation still has something to draw. A new
