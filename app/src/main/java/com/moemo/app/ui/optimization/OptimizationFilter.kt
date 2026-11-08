@@ -7,13 +7,13 @@ import com.moemo.app.media.MimeTypes
 /**
  * The unit a size preset names: a binary megabyte, the same one `formatBytes` shows a file in, so
  * 「≥2 MB」 means the number a tile prints is at least 2.0 MB rather than 2 000 000 bytes. If the
- * preset and the label disagreed, a 1.9 MB tile would sit under a chip reading 「≥2 MB」 and the
+ * preset and the label disagreed, a 1.9 MB tile would sit under a select reading 「≥2 MB」 and the
  * filter would look broken to the one person it is supposed to help.
  */
 internal const val MEGABYTE_BYTES: Long = 1024L * 1024L
 
 /**
- * The file-type chips above the grid.
+ * The file-type options in the 类型 select above the grid.
  *
  * 静态/动图 ask about motion and the rest ask about the container, because both are questions
  * someone opening a "make these smaller" page actually asks: 动图 finds the animations, whose
@@ -33,11 +33,11 @@ enum class OptimizationTypeFilter(val label: String) {
 }
 
 /**
- * The size chips.
+ * The size options in the 大小 select.
  *
  * Every preset is a **minimum**, not a band: this page exists to reclaim bytes, so 「≥4 MB」 means
  * "show me everything big enough to be worth compressing". A file larger than the preset is exactly
- * what the user came to find; a band would hide the 8 MB file behind a 「≥4 MB」 chip, which is the
+ * what the user came to find; a band would hide the 8 MB file behind a 「≥4 MB」 preset, which is the
  * opposite of useful.
  */
 enum class OptimizationSizeFilter(val label: String, val megabytes: Double?) {

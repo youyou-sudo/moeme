@@ -2,8 +2,6 @@ package com.moemo.app.ui.optimization
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -11,8 +9,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -20,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,15 +38,17 @@ import java.math.BigDecimal
 /**
  * The 筛选 tab's control panel: what type and what minimum size the grid below is showing.
  *
- * The type and size rows are chips rather than dropdowns because both lists are short and the
- * whole point of the page is trying combinations — a chip row answers "which combination am I
- * looking at" in one glance, where two closed dropdowns would answer it only after two taps.
+ * Both questions are one select each, on one row, opening a menu of their presets. This used to be
+ * two chip rows: chips showed every option at once, which is what a page about trying combinations
+ * wants, but a long type row wrapped into a second line at small widths and the two rows cost the
+ * height the grid needs. Two selects state the current combination in a single row and hand the
+ * screen back to the grid — at the price of one extra tap per change.
  *
  * The panel owns the custom-size dialog, but not the number: the confirmed value goes up to the
  * ViewModel's filter so it survives the dialog closing and describes the query even while the
  * dialog is gone.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun OptimizationFilterPanel(
     filter: OptimizationFilter,
@@ -56,49 +64,45 @@ internal fun OptimizationFilterPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            // A cap rather than an unconstrained column: in landscape or at a large font scale the
-            // two chip rows can otherwise eat the whole screen and leave the grid a hairline. The
-            // panel scrolls instead, and stays untouched at normal portrait sizes.
+            // A cap rather than an unconstrained column: at a large font scale the controls can
+            // otherwise eat the whole screen and leave the grid a hairline. The panel scrolls
+            // instead, and stays untouched at normal portrait sizes.
             .heightIn(max = 240.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        FilterCaption("类型")
-        FlowRow(
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            OptimizationTypeFilter.entries.forEach { type ->
-                FilterChip(
-                    selected = filter.type == type,
-                    onClick = { onTypeChange(type) },
-                    label = { Text(type.label) },
-                )
-            }
-        }
-
-        FilterCaption("大小")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            OptimizationSizeFilter.entries.forEach { size ->
-                FilterChip(
-                    selected = filter.size == size,
-                    // 自定义 is the one chip that is a question rather than an answer: tapping it
-                    // always opens the dialog, even when it is already selected, so the number can
-                    // be edited instead of the only path being deselect and tap again.
-                    onClick = {
-                        if (size == OptimizationSizeFilter.CUSTOM) {
-                            customDialogOpen = true
-                        } else {
-                            onSizeChange(size)
-                        }
-                    },
-                    label = { Text(size.label) },
-                )
-            }
+            FilterSelect(
+                label = "类型",
+                value = filter.type.label,
+                options = OptimizationTypeFilter.entries,
+                optionLabel = { it.label },
+                selected = { it == filter.type },
+                onPick = onTypeChange,
+                modifier = Modifier.weight(1f),
+            )
+            FilterSelect(
+                label = "大小",
+                value = sizeSelectValue(filter),
+                options = OptimizationSizeFilter.entries,
+                optionLabel = { it.label },
+                selected = { it == filter.size },
+                // 自定义 is the one preset that is a question rather than an answer: picking it
+                // always opens the dialog, even when it is already selected, so the number can be
+                // edited instead of the only path being deselect and pick again.
+                onPick = { size ->
+                    if (size == OptimizationSizeFilter.CUSTOM) {
+                        customDialogOpen = true
+                    } else {
+                        onSizeChange(size)
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -131,14 +135,79 @@ internal fun OptimizationFilterPanel(
     }
 }
 
+/**
+ * The 大小 select's face: the chosen preset, or the number 自定义 is filtering to.
+ *
+ * 自定义's own label says what the control is, not what it filters to, so a closed select reading
+ * 「自定义」 would leave the one number the page turns on inside a dialog that is not on screen.
+ */
+private fun sizeSelectValue(filter: OptimizationFilter): String {
+    if (filter.size != OptimizationSizeFilter.CUSTOM) return filter.size.label
+    val megabytes = filter.customMegabytes ?: return filter.size.label
+    return "≥${formatMegabytesInput(megabytes)} MB"
+}
+
+/**
+ * One filter control: a read-only field stating the current choice, over a menu of the presets.
+ *
+ * Generic over the preset type rather than two hand-written selects, so the read-only field, the
+ * dropdown arrow, the menu and the closing after a pick are owned in one place and a caller only
+ * says what the options are and what picking one means.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FilterCaption(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 4.dp),
-    )
+private fun <T> FilterSelect(
+    label: String,
+    value: String,
+    options: List<T>,
+    optionLabel: (T) -> String,
+    selected: (T) -> Boolean,
+    onPick: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        modifier = modifier,
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+            modifier = Modifier
+                // A select, not a text entry: the keyboard must never open on this field.
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            options.forEach { option ->
+                val picked = selected(option)
+                DropdownMenuItem(
+                    text = { Text(optionLabel(option)) },
+                    // Closing is the menu's own job: a read-only anchor field does not dismiss the
+                    // menu the way an editable one would, so the pick has to say so.
+                    onClick = {
+                        expanded = false
+                        onPick(option)
+                    },
+                    trailingIcon = if (picked) {
+                        { Icon(Icons.Filled.Check, contentDescription = null) }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -200,3 +269,5 @@ private fun formatMegabytesInput(megabytes: Double): String =
         // rounding 1.25 to 1.3 on reopen would make the stored filter and its field disagree.
         BigDecimal.valueOf(megabytes).stripTrailingZeros().toPlainString()
     }
+
+// I have nothing but my burger and I want nothing more
