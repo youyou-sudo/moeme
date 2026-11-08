@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -46,11 +47,13 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.moemo.app.AppContainer
 import com.moemo.app.data.db.PendingOptimization
 import com.moemo.app.data.db.StickerEntity
+import com.moemo.app.data.repo.GridSettings
 import com.moemo.app.media.ImageStore
 import com.moemo.app.ui.components.LocalMessages
 import com.moemo.app.ui.components.MoemoTopAppBar
 import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.selection.SelectionState
+import kotlinx.coroutines.launch
 
 /**
  * 优化图片 — the page behind 存储使用量's bottom entry.
@@ -82,6 +85,12 @@ fun ImageOptimizationScreen(container: AppContainer, onBack: () -> Unit) {
     val compareError by viewModel.compareError.collectAsStateWithLifecycle()
     val applying by viewModel.applyingOptimizations.collectAsStateWithLifecycle()
     val loadError by viewModel.loadError.collectAsStateWithLifecycle()
+    // 网格列数和首页、分类页是同一个设置：同一个图库不该有两套密度。
+    val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
+    val scope = rememberCoroutineScope()
+    val onColumnsChange: (Int) -> Unit = { columns ->
+        scope.launch { container.settings.setGridColumns(columns) }
+    }
 
     val messages = LocalMessages.current
     LaunchedEffect(viewModel) {
@@ -135,6 +144,8 @@ fun ImageOptimizationScreen(container: AppContainer, onBack: () -> Unit) {
                     filter = filter,
                     imageStore = container.images,
                     selection = viewModel.selection,
+                    columns = grid.columns,
+                    onColumnsChange = onColumnsChange,
                     onOpenDetail = viewModel::openDetail,
                     onReset = viewModel::resetFilter,
                 )
@@ -144,6 +155,8 @@ fun ImageOptimizationScreen(container: AppContainer, onBack: () -> Unit) {
                     pending = pending.orEmpty(),
                     imageStore = container.images,
                     selection = viewModel.pendingSelection,
+                    columns = grid.columns,
+                    onColumnsChange = onColumnsChange,
                     onOpenCompare = viewModel::openCompare,
                     onOpenFilter = { viewModel.selectTab(OptimizationTab.FILTER) },
                 )
@@ -226,12 +239,14 @@ private fun FilterContent(
     filter: OptimizationFilter,
     imageStore: ImageStore,
     selection: SelectionState,
+    columns: Int,
+    onColumnsChange: (Int) -> Unit,
     onOpenDetail: (StickerEntity) -> Unit,
     onReset: () -> Unit,
 ) {
     when {
         loading -> SkeletonGrid(
-            columns = OPTIMIZATION_GRID_COLUMNS,
+            columns = columns,
             contentPadding = OPTIMIZATION_GRID_PADDING,
         )
 
@@ -253,6 +268,8 @@ private fun FilterContent(
             stickers = filtered,
             imageStore = imageStore,
             selection = selection,
+            columns = columns,
+            onColumnsChange = onColumnsChange,
             onTap = { sticker ->
                 if (selection.selecting) selection.toggle(sticker.id) else onOpenDetail(sticker)
             },
@@ -267,12 +284,14 @@ private fun PendingContent(
     pending: List<PendingOptimization>,
     imageStore: ImageStore,
     selection: SelectionState,
+    columns: Int,
+    onColumnsChange: (Int) -> Unit,
     onOpenCompare: (String) -> Unit,
     onOpenFilter: () -> Unit,
 ) {
     when {
         loading -> SkeletonGrid(
-            columns = OPTIMIZATION_GRID_COLUMNS,
+            columns = columns,
             contentPadding = OPTIMIZATION_GRID_PADDING,
         )
 
@@ -289,6 +308,8 @@ private fun PendingContent(
             pending = pending,
             imageStore = imageStore,
             selection = selection,
+            columns = columns,
+            onColumnsChange = onColumnsChange,
             onTap = { result ->
                 if (selection.selecting) selection.toggle(result.id) else onOpenCompare(result.id)
             },

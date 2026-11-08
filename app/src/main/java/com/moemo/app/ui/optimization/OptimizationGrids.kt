@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,16 +47,13 @@ import com.moemo.app.media.MimeTypes
 import com.moemo.app.ui.components.LongPressTimeout
 import com.moemo.app.ui.components.StickerImage
 import com.moemo.app.ui.components.WebmSticker
+import com.moemo.app.ui.components.rememberGridGestures
 import com.moemo.app.ui.components.selection.SelectionState
 import com.moemo.app.ui.detail.formatBytes
 import com.moemo.app.ui.theme.LocalReduceMotion
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
-
-/** Three across, the same density StickerGrid uses at its default: the filters narrow the list; they
- * do not ask for thumbnails large enough to replace the comparison. */
-internal const val OPTIMIZATION_GRID_COLUMNS = 3
 
 private val GRID_GAP = 4.dp
 
@@ -74,43 +72,83 @@ internal val OPTIMIZATION_GRID_PADDING = PaddingValues(start = 16.dp, end = 16.d
 private const val OPTIMIZED_DECODE_MAX = 1024
 
 /**
- * The tile-sized decode for the same files. A three-column tile is ~100-160dp wide, so decoding an
- * animated GIF at [OPTIMIZED_DECODE_MAX] would keep a screenful of oversized frames in memory for
- * pixels nothing can show. The two sizes have different request keys, so the comparison can still
- * ask for the large one without evicting the tiles.
+ * The tile-sized decode for the same files. A tile is ~90-160dp wide across the counts a pinch can
+ * pick, so decoding an animated GIF at [OPTIMIZED_DECODE_MAX] would keep a screenful of oversized
+ * frames in memory for pixels nothing can show. The two sizes have different request keys, so the
+ * comparison can still ask for the large one without evicting the tiles.
  */
 private const val OPTIMIZED_TILE_DECODE_MAX = 256
 
 /** How much the selection scrim dims the artwork — the same weight StickerGrid uses. */
 private const val SELECTED_SCRIM_ALPHA = 0.32f
 
-/** The 筛选 grid: the filterable library, three square tiles across. */
+/**
+ * The shape both tabs share: a lazy grid of square tiles that pinches for a column count and sweeps
+ * a selection, exactly as the library's grid does on the home page. Only the tile differs between
+ * 筛选 and 优化列表, so only the tile is per-tab.
+ *
+ * The pinch writes the count the home grid and 外观 also use: these pages show the same library, so
+ * they share one density instead of keeping two copies of it in step.
+ */
+@Composable
+private fun <T> OptimizationGrid(
+    rows: List<T>,
+    key: (T) -> String,
+    selection: SelectionState,
+    columns: Int,
+    onColumnsChange: (Int) -> Unit,
+    tile: @Composable (T) -> Unit,
+) {
+    val state = rememberLazyGridState()
+    val gestures = rememberGridGestures(
+        storedColumns = columns,
+        selection = selection,
+        state = state,
+        ids = { rows.map(key) },
+        contentPadding = OPTIMIZATION_GRID_PADDING,
+        onColumnsChange = onColumnsChange,
+    )
+    LongPressTimeout {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(gestures.columns),
+            state = state,
+            contentPadding = OPTIMIZATION_GRID_PADDING,
+            horizontalArrangement = Arrangement.spacedBy(GRID_GAP),
+            verticalArrangement = Arrangement.spacedBy(GRID_GAP),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(gestures.modifier),
+        ) {
+            items(items = rows, key = key) { row -> tile(row) }
+        }
+    }
+}
+
+/** The 筛选 grid: the filterable library as a grid of square tiles. */
 @Composable
 internal fun OptimizationStickerGrid(
     stickers: List<StickerEntity>,
     imageStore: ImageStore,
     selection: SelectionState,
+    columns: Int,
+    onColumnsChange: (Int) -> Unit,
     onTap: (StickerEntity) -> Unit,
     onLongPress: (StickerEntity) -> Unit,
 ) {
-    LongPressTimeout {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(OPTIMIZATION_GRID_COLUMNS),
-            contentPadding = OPTIMIZATION_GRID_PADDING,
-            horizontalArrangement = Arrangement.spacedBy(GRID_GAP),
-            verticalArrangement = Arrangement.spacedBy(GRID_GAP),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            items(items = stickers, key = { it.id }) { sticker ->
-                StickerFilterTile(
-                    sticker = sticker,
-                    imageStore = imageStore,
-                    selected = sticker.id in selection.selectedIds,
-                    onClick = { onTap(sticker) },
-                    onLongPress = { onLongPress(sticker) },
-                )
-            }
-        }
+    OptimizationGrid(
+        rows = stickers,
+        key = { it.id },
+        selection = selection,
+        columns = columns,
+        onColumnsChange = onColumnsChange,
+    ) { sticker ->
+        StickerFilterTile(
+            sticker = sticker,
+            imageStore = imageStore,
+            selected = sticker.id in selection.selectedIds,
+            onClick = { onTap(sticker) },
+            onLongPress = { onLongPress(sticker) },
+        )
     }
 }
 
@@ -120,31 +158,29 @@ internal fun OptimizationPendingGrid(
     pending: List<PendingOptimization>,
     imageStore: ImageStore,
     selection: SelectionState,
+    columns: Int,
+    onColumnsChange: (Int) -> Unit,
     onTap: (PendingOptimization) -> Unit,
     onLongPress: (PendingOptimization) -> Unit,
 ) {
     // A grid of pending results is rows to compare, not a gallery to watch: reduced-motion users
     // asked for posters everywhere, and the compare dialog is where moving pictures belong.
     val animate = !LocalReduceMotion.current
-    LongPressTimeout {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(OPTIMIZATION_GRID_COLUMNS),
-            contentPadding = OPTIMIZATION_GRID_PADDING,
-            horizontalArrangement = Arrangement.spacedBy(GRID_GAP),
-            verticalArrangement = Arrangement.spacedBy(GRID_GAP),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            items(items = pending, key = { it.id }) { result ->
-                PendingTile(
-                    pending = result,
-                    imageStore = imageStore,
-                    animate = animate,
-                    selected = result.id in selection.selectedIds,
-                    onClick = { onTap(result) },
-                    onLongPress = { onLongPress(result) },
-                )
-            }
-        }
+    OptimizationGrid(
+        rows = pending,
+        key = { it.id },
+        selection = selection,
+        columns = columns,
+        onColumnsChange = onColumnsChange,
+    ) { result ->
+        PendingTile(
+            pending = result,
+            imageStore = imageStore,
+            animate = animate,
+            selected = result.id in selection.selectedIds,
+            onClick = { onTap(result) },
+            onLongPress = { onLongPress(result) },
+        )
     }
 }
 
