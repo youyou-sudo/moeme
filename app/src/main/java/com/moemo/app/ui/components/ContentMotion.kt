@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import com.moemo.app.ui.theme.DURATION_MEDIUM2_MS
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
@@ -68,6 +69,16 @@ import com.moemo.app.ui.theme.spatial
 fun Modifier.rememberPressFeedback(
     interactionSource: InteractionSource,
     pressedScale: Float = 0.96f,
+    /**
+     * The shape to clip the surface to, for a caller that would otherwise follow this modifier with
+     * its own `clip()`.
+     *
+     * A `clip` is a graphics layer of its own, so a grid tile that draws into this modifier and then
+     * clips was carrying two layers where one does the same job: the clip goes inside the scale, and
+     * the tile is still clipped before it is scaled. That matters where it is multiplied by the
+     * number of tiles on screen — see [StickerGrid], which carries one of these per tile.
+     */
+    clipShape: Shape? = null,
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val scale = animateFloatAsState(
@@ -78,6 +89,10 @@ fun Modifier.rememberPressFeedback(
     return graphicsLayer {
         scaleX = scale.value
         scaleY = scale.value
+        if (clipShape != null) {
+            shape = clipShape
+            clip = true
+        }
     }
 }
 
@@ -185,3 +200,5 @@ fun cornerActionTransform(): ContentTransform {
 
     return enter togetherWith exit
 }
+
+// I have nothing but my burger and I want nothing more

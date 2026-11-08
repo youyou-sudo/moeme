@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
@@ -29,8 +28,31 @@ import java.io.File
 /**
  * Posters are at most [Thumbnailer.THUMB_MAX] wide, so a tile never needs a bigger decode. Capping
  * here also keeps a sticker that has no poster yet from being decoded at full resolution.
+ *
+ * This is the ceiling, not the size a tile usually asks for: a grid tile passes its own measured
+ * width through [tileDecodeMax], because a 9-column tile is a sixth of the screen wide and decoding
+ * a 256px bitmap for it is memory and decode time nothing on screen can show.
  */
 internal const val STICKER_DECODE_MAX = Thumbnailer.THUMB_MAX
+
+/**
+ * The decode size for a tile of [widthPx]: the tile's own width rounded to a 32px step, capped at
+ * [STICKER_DECODE_MAX].
+ *
+ * Rounding to a step keeps the number of Coil memory-cache entries small — the size is part of the
+ * key ([stickerStillRequest]), so a continuous size would give every window resize its own entry and
+ * make a pinch re-decode the visible screen. 16 is fine enough that the bitmap is within 8px of what
+ * the tile can show at every column count (96 for this screen's 9-column tile, 112 at 8, 128 at 7,
+ * 160 at 6), and coarse enough that only the handful of sizes a phone actually lands on exist.
+ */
+private const val TILE_DECODE_QUANTUM = 16
+
+internal fun tileDecodeMax(widthPx: Int): Int {
+    val wanted = widthPx.coerceIn(1, STICKER_DECODE_MAX)
+    val stepped =
+        ((wanted + TILE_DECODE_QUANTUM / 2) / TILE_DECODE_QUANTUM) * TILE_DECODE_QUANTUM
+    return stepped.coerceIn(TILE_DECODE_QUANTUM, STICKER_DECODE_MAX)
+}
 
 /**
  * What a surface that draws one sticker large decodes at: the detail sheet, which can be most of a
@@ -122,6 +144,7 @@ internal fun stickerAnimatedKey(
  * The decoder is pinned to the still one for the reason [categoryAvatarRequest] pins it: the file
  * can be an animated GIF or WebP, and the registry's decoder would hand back a running animation for
  * a surface that is paused or selecting.
+ *
  */
 internal fun stickerStillRequest(
     context: Context,
@@ -316,15 +339,17 @@ fun StickerImage(
     var animatedReady by remember(sticker.id, sticker.storageKey, animatedKey) { mutableStateOf(false) }
 
     Box(modifier) {
-        // The poster holds the tile until the first frame is ready, so it never blanks.
-        if (stillPainter != null) {
+        // The poster holds the tile until the first frame is ready, so it never blanks. Once a frame
+        // exists it leaves the composition instead of staying at alpha 0: a transparent image is
+        // still a graphics layer in the draw tree, and a dense grid was carrying one of those per
+        // animated tile — a layer the render thread replays every frame for a picture that is not
+        // visible under the animation.
+        if (stillPainter != null && !animatedReady) {
             Image(
                 painter = stillPainter,
                 contentDescription = null,
                 contentScale = contentScale,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = if (animatedReady) 0f else 1f },
+                modifier = Modifier.fillMaxSize(),
             )
         }
         if (webmFile != null) {

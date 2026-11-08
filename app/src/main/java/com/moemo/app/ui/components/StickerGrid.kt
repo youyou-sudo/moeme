@@ -13,8 +13,10 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -96,6 +98,16 @@ private const val SWEEP_TICK_MS = 16L
 private const val PREFETCH_ROWS = 8
 private const val PREFETCH_ROWS_IDLE = 24
 
+/**
+ * Ceiling on how many items one look-ahead warms, whatever the column count.
+ *
+ * The rows above are the unit the look-ahead was written in, but a row is not a fixed amount of work:
+ * at 9 columns 24 rows is 216 decodes where at 3 columns it is 72, and every one of them is a bitmap
+ * the user may never scroll to. The cap keeps the idle warm-up proportional to the screen instead of
+ * to the column count.
+ */
+private const val PREFETCH_MAX_ITEMS = 96
+
 /** Long press timeout used across the app: the same 450ms the gesture controllers use. */
 @Composable
 fun LongPressTimeout(content: @Composable () -> Unit) {
@@ -171,15 +183,6 @@ fun StickerGrid(
         reduceMotion = reduceMotion,
     )
 
-    // An import is already saturating the decoder; a selection wants the grid to answer instantly.
-    PrefetchStickerPosters(
-        state = state,
-        stickers = stickers,
-        imageStore = imageStore,
-        columns = columnCount,
-        enabled = !selecting && !importing,
-    )
-
     val latestStickers = rememberUpdatedState(stickers)
     // The preview callbacks can change between recompositions while the finger stays down, so the
     // gesture reads them through updated state instead of the values it was built with.
@@ -195,7 +198,30 @@ fun StickerGrid(
     val startPaddingPx = with(density) { contentPadding.calculateStartPadding(layoutDirection).toPx() }
     val topPaddingPx = with(density) { contentPadding.calculateTopPadding().toPx() }
 
-    Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // The pixels a tile is actually drawn at, measured from the grid's own width rather than
+        // assumed from the screen: a 9-column tile is ~101px here where a 3-column one is ~325px,
+        // and the floating window's grid is narrower than the screen at the same column count.
+        // StickerImage decodes at this size instead of at the 256px poster file, which at 9 columns
+        // is 6.4x the pixels of what is on screen — per tile, on every newly visible tile.
+        val gapPx = with(density) { GAP.toPx() }
+        val endPaddingPx = with(density) { contentPadding.calculateEndPadding(layoutDirection).toPx() }
+        val tileWidthPx = (
+            (constraints.maxWidth - startPaddingPx - endPaddingPx - gapPx * (columnCount - 1)) /
+                columnCount
+            ).toInt().coerceAtLeast(1)
+        val decodeMax = remember(tileWidthPx) { tileDecodeMax(tileWidthPx) }
+
+        // An import is already saturating the decoder; a selection wants the grid to answer instantly.
+        PrefetchStickerPosters(
+            state = state,
+            stickers = stickers,
+            imageStore = imageStore,
+            columns = columnCount,
+            decodeMax = decodeMax,
+            enabled = !selecting && !importing,
+        )
+
         StickerGridLayer(
             stickers = stickers,
             imageStore = imageStore,
@@ -203,6 +229,7 @@ fun StickerGrid(
             animate = animate,
             savedIds = savedIds,
             columns = columnCount,
+            decodeMax = decodeMax,
             contentPadding = contentPadding,
             state = state,
             modifier = Modifier
@@ -250,6 +277,7 @@ private fun StickerGridLayer(
     animate: Boolean,
     savedIds: Set<String>,
     columns: Int,
+    decodeMax: Int,
     contentPadding: PaddingValues,
     state: LazyGridState,
     modifier: Modifier,
@@ -281,6 +309,7 @@ private fun StickerGridLayer(
                 imageStore = imageStore,
                 selected = selection?.selectedIds?.contains(sticker.id) == true,
                 animate = animate,
+                decodeMax = decodeMax,
                 saved = savedIds.contains(sticker.id),
                 onClick = { onTap(sticker) },
                 onLongPress = { onLongPress(sticker) },
@@ -301,6 +330,8 @@ fun StickerTile(
     imageStore: ImageStore,
     selected: Boolean,
     animate: Boolean,
+    // How large this tile is drawn, so the artwork is not decoded at the poster file's full 256px.
+    decodeMax: Int = STICKER_DECODE_MAX,
     saved: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
@@ -311,7 +342,11 @@ fun StickerTile(
     // One source for both gestures: the press feedback reads the same press the click consumes, so a
     // tap is answered once instead of a second detector guessing at it.
     val interaction = remember { MutableInteractionSource() }
-    val press = Modifier.rememberPressFeedback(interaction)
+    // The press scale and the rounded clip share one graphics layer. A separate `clip()` is a second
+    // layer, and this grid has one tile per sticker — a screen of them at 9 columns is ~150 layers
+    // the render thread replays per frame, which is exactly the "slow issue draw commands" measured
+    // there. Clipping inside the scale is what the two modifiers meant together anyway.
+    val press = Modifier.rememberPressFeedback(interaction, clipShape = shape)
 
     Box(
         modifier = modifier
@@ -319,7 +354,6 @@ fun StickerTile(
             // Outside the clip so the whole rounded tile scales under the finger, background and
             // ripple included, instead of its contents moving inside a fixed plate.
             .then(press)
-            .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .semantics { if (selected) stateDescription = "已选中" }
             .then(
@@ -338,6 +372,7 @@ fun StickerTile(
             sticker = sticker,
             imageStore = imageStore,
             animate = animate,
+            decodeMax = decodeMax,
             // A tile is a clickable node, so it needs a name even when the sticker has no title.
             contentDescription = sticker.title.ifBlank { "表情" },
             modifier = Modifier.fillMaxSize(),
@@ -431,8 +466,10 @@ internal fun stickerAnimationsAllowed(
  * into view, instead of decoding on the frame it first appears. This is what keeps the first pass
  * over a freshly opened library from stuttering.
  *
- * The request is built by the same helper the tile uses, so the warm entry is the one the tile
- * reads; otherwise the look-ahead would decode an image the tile then decodes again.
+ * The request is built by the same helper the tile uses, including the same decode size, so the
+ * warm entry is the one the tile reads; otherwise the look-ahead would decode an image the tile then
+ * decodes again. That size is part of Coil's memory-cache key, so the two must be handed the same
+ * number and cannot each derive their own.
  */
 @Composable
 private fun PrefetchStickerPosters(
@@ -440,6 +477,7 @@ private fun PrefetchStickerPosters(
     stickers: List<StickerEntity>,
     imageStore: ImageStore,
     columns: Int,
+    decodeMax: Int,
     enabled: Boolean,
 ) {
     val context = LocalContext.current
@@ -448,6 +486,7 @@ private fun PrefetchStickerPosters(
     val warmed = remember(state) { mutableSetOf<String>() }
     // 列数不进 key，只在 flow 里读：换列只多发一次值，由 distinctUntilChanged 去重。
     val currentColumns by rememberUpdatedState(columns)
+    val currentDecodeMax by rememberUpdatedState(decodeMax)
 
     LaunchedEffect(state, enabled, imageLoader, context) {
         if (!enabled) return@LaunchedEffect
@@ -460,14 +499,18 @@ private fun PrefetchStickerPosters(
                 if (lastVisible < 0) return@collect
                 val items = latestStickers.value
                 val ahead = if (scrolling) PREFETCH_ROWS else PREFETCH_ROWS_IDLE
-                val end = minOf(items.size, lastVisible + 1 + cols * ahead)
+                val width = minOf(cols * ahead, PREFETCH_MAX_ITEMS)
+                val end = minOf(items.size, lastVisible + 1 + width)
+                val size = currentDecodeMax
                 withContext(Dispatchers.IO) {
                     for (index in (lastVisible + 1) until end) {
                         val sticker = items.getOrNull(index) ?: continue
                         val key = stickerStillKey(imageStore, sticker) ?: continue
-                        if (!warmed.add(key)) continue
+                        // The decode size is part of the key the tile will read, so a warm entry at
+                        // one size does not cover a tile that is now drawn at another.
+                        if (!warmed.add("$size:$key")) continue
                         if (warmed.size > 500) warmed.clear()
-                        imageLoader.enqueue(stickerStillRequest(context, imageStore, key))
+                        imageLoader.enqueue(stickerStillRequest(context, imageStore, key, size))
                     }
                 }
             }
