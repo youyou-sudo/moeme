@@ -33,7 +33,7 @@ private const val SWEEP_TICK_MS = 16L
  *
  * Both gestures share one modifier because they share the same grid and the same fingers. The pinch
  * watches the touch on the Initial pass, so a two-finger gesture is never also read as a sweep; the
- * sweep only arms once the selection it paints into exists. A caller that built them separately
+ * sweep only arms once the selection it paints into or erases exists. A caller that built them separately
  * would have to restate that ordering, and the content-padding arithmetic the sweep's hit test
  * depends on. See [rememberGridGestures].
  */
@@ -108,6 +108,10 @@ fun rememberGridGestures(
  * selected before the sweep began, so a reversal feels like undoing the same drag instead of
  * growing a second run. Holding near an edge scrolls the grid.
  *
+ * A press that lands on an already-selected tile sweeps the other way: the run under the finger is
+ * erased from the selection, and dragging back restores it. One gesture therefore both adds and
+ * removes, so a selection made earlier can be trimmed without tapping every tile it should lose.
+ *
  * The sweep listens even on a grid that is not selecting. There the tile's own long press opens the
  * selection under the finger and this gesture picks the hold up from the selection state: the run
  * the finger already covers is applied the moment the sweep arms, so a hold that grows into a drag
@@ -128,14 +132,22 @@ private fun Modifier.sweepSelect(
         val down = awaitFirstDown(requireUnconsumed = false)
         val startIndex = gridState.indexAt(down.position, startPaddingPx, topPaddingPx)
             ?: return@awaitEachGesture
-        if (startIndex !in idsProvider().indices) return@awaitEachGesture
+        val idsAtDown = idsProvider()
+        if (startIndex !in idsAtDown.indices) return@awaitEachGesture
 
         // A press inside a selection sweeps at once; a press on a bare grid waits for the tile's
         // long press, the only thing that can open a selection there.
         val selectingAtDown = selection.selecting
+        // Which way this sweep runs is decided by the tile the press landed on: a selected one is
+        // erased, a bare one is painted. Read from the selection at the press rather than at the
+        // arm — a long press on a bare grid selects its tile halfway through the gesture, and that
+        // is still a paint.
+        val base = selection.selectedIds
+        val pressedId = idsAtDown.getOrNull(startIndex)
+        val erasing = selectingAtDown && pressedId != null && pressedId in base
         var anchor = startIndex
         var focus = startIndex
-        var painted = selection.selectedIds
+        var painted = base
         var armed = false
         var scrollDirection = 0
         var lastPosition = down.position
@@ -145,13 +157,18 @@ private fun Modifier.sweepSelect(
             armed = true
             anchor = gridState.indexAt(down.position, startPaddingPx, topPaddingPx) ?: startIndex
             val ids = idsProvider()
-            // The anchor joins the sweep: pressing a tile inside a selection picks that tile, and
-            // the long press that opened the selection picked it already. A run step alone would
-            // not do it — while the finger is still on the anchor the run is empty — so the press
-            // makes it selected here.
-            painted = selection.selectedIds + listOfNotNull(ids.getOrNull(anchor))
             focus = gridState.indexAt(lastPosition, startPaddingPx, topPaddingPx) ?: anchor
-            painted = sweepRange(painted, ids, anchor, anchor, focus)
+            painted = if (erasing) {
+                // A press that has not left its tile has not asked for anything to be erased yet;
+                // [erasedRange] keeps the run empty while the finger sits on the anchor.
+                erasedRange(base, ids, anchor, focus)
+            } else {
+                // The anchor joins the sweep: pressing a tile inside a selection picks that tile,
+                // and the long press that opened the selection picked it already. A run step alone
+                // would not do it — while the finger is still on the anchor the run is empty — so
+                // the press makes it selected here.
+                sweepRange(base + listOfNotNull(ids.getOrNull(anchor)), ids, anchor, anchor, focus)
+            }
             selection.setSelection(painted)
         }
 
@@ -196,7 +213,11 @@ private fun Modifier.sweepSelect(
                 event.changes.forEach { it.consume() }
                 val index = gridState.indexAt(change.position, startPaddingPx, topPaddingPx)
                 if (index != null && index != focus) {
-                    painted = sweepRange(painted, idsProvider(), anchor, focus, index)
+                    painted = if (erasing) {
+                        erasedRange(base, idsProvider(), anchor, index)
+                    } else {
+                        sweepRange(painted, idsProvider(), anchor, focus, index)
+                    }
                     focus = index
                     selection.setSelection(painted)
                 }
@@ -247,6 +268,31 @@ internal fun sweepRange(
     }
     for (index in newFrom..newTo) out.add(ids[index])
     return out
+}
+
+/**
+ * One step of an erasing sweep: the run between [anchor] and [to] taken out of [base], the selection
+ * the press landed on.
+ *
+ * Recomputed from [base] on every step rather than from the previous step, because erasing is a
+ * subtraction: dragging back over the run has to put those rows back exactly as they were, where
+ * [sweepRange]'s incremental "the run changed" would erase whatever the finger has just moved onto.
+ *
+ * The anchor's own row stays out of the run while the finger is still on it: arming the gesture is
+ * not yet a request to erase anything, so a press that starts on a selected tile and lifts without
+ * travelling must leave the selection alone.
+ */
+internal fun erasedRange(
+    base: Set<String>,
+    ids: List<String>,
+    anchor: Int,
+    to: Int,
+): Set<String> {
+    if (ids.isEmpty() || anchor == to) return base
+    val last = ids.lastIndex
+    val from = minOf(anchor, to).coerceIn(0, last)
+    val until = maxOf(anchor, to).coerceIn(0, last)
+    return base - ids.subList(from, until + 1).toSet()
 }
 
 /** One visible tile as hit testing sees it: its list index and its bounds in the content area. */

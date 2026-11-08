@@ -6,6 +6,10 @@ import org.junit.Test
 /**
  * 长按滑动选择：滑出去选中的是一段，滑回来就把这段收回去，收回来的格子取消选择。
  *
+ * The same gesture runs the other way when the press starts on an already-selected tile: the run is
+ * taken out of the selection, and sliding back restores it. That is what lets a selection be trimmed
+ * by dragging over it instead of tapping each tile.
+ *
  * The run is between the anchor and the finger in either direction, which is why the first drag may
  * go up-left as well as down-right; and it is recomputed against the selection it was given, which
  * is what lets a reversal retract rows that were already selected before the sweep began. The anchor
@@ -106,5 +110,50 @@ class SweepSelectionTest {
     @Test
     fun `a finger that stays on its row changes nothing`() {
         assertEquals(setOf("s3"), sweepRange(setOf("s3"), ids, anchor = 3, from = 3, to = 3))
+    }
+
+    @Test
+    fun `a sweep that starts on a selected tile erases the run`() {
+        assertEquals(
+            setOf("s1"),
+            erasedRange(setOf("s1", "s3", "s4", "s5"), ids, anchor = 3, to = 5),
+        )
+    }
+
+    @Test
+    fun `erasing takes only the rows in the run`() {
+        // s4 was not selected before the sweep; the eraser neither adds nor invents a change for it.
+        assertEquals(
+            setOf("s2"),
+            erasedRange(setOf("s2", "s5"), ids, anchor = 5, to = 3),
+        )
+    }
+
+    @Test
+    fun `a finger that has not left its tile erases nothing`() {
+        assertEquals(setOf("s3"), erasedRange(setOf("s3"), ids, anchor = 3, to = 3))
+    }
+
+    @Test
+    fun `dragging back restores the erased run`() {
+        val base = setOf("s5", "s6", "s7", "s8")
+        assertEquals(setOf("s8"), erasedRange(base, ids, anchor = 5, to = 7))
+        assertEquals(base, erasedRange(base, ids, anchor = 5, to = 5))
+    }
+
+    @Test
+    fun `an erasing sweep may cross the anchor`() {
+        assertEquals(
+            setOf("s0", "s6", "s8"),
+            erasedRange(setOf("s0", "s4", "s5", "s6", "s8"), ids, anchor = 5, to = 4),
+        )
+    }
+
+    @Test
+    fun `a drag past the last row erases every row in between`() {
+        assertEquals(
+            setOf("s0"),
+            erasedRange(setOf("s0", "s9", "s10", "s11"), ids, anchor = 9, to = 20),
+        )
     }
 }
