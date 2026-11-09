@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [StickerEntity::class, CategoryEntity::class, OptimizationEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -215,6 +215,24 @@ abstract class MoemoDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds 最近使用's display sort key.
+         *
+         * `last_used_at` stays the truth and keeps being written on every use; `recent_order_at` is
+         * what the tab sorts by, refreshed only when the tab is opened (see
+         * [StickerDao.commitRecentOrder]). The backfill hands existing rows the order they already
+         * had on screen, so an upgrade does not shuffle the tab.
+         */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE stickers ADD COLUMN recent_order_at INTEGER")
+                db.execSQL(
+                    "UPDATE stickers SET recent_order_at = last_used_at" +
+                        " WHERE last_used_at IS NOT NULL",
+                )
+            }
+        }
+
         fun build(context: Context, name: String = NAME): MoemoDatabase =
             Room.databaseBuilder(context, MoemoDatabase::class.java, name)
                 .addMigrations(
@@ -224,6 +242,7 @@ abstract class MoemoDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
+                    MIGRATION_7_8,
                 )
                 .build()
     }

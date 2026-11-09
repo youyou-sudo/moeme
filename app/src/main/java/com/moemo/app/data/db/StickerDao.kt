@@ -49,16 +49,25 @@ interface StickerDao {
     fun observeMatchingUncategorized(query: String): Flow<List<StickerEntity>>
 
     /**
-     * The stickers the user has reached for, newest use first — 最近使用. A sticker joins this list
-     * the first time it is 装填 or 下载 ([recordUse]), and every later use moves it back to the
-     * front: `last_used_at` is the ordering key, so the list answers "what did I use just now".
+     * The stickers the user has reached for — 最近使用. A sticker joins this list the first time it
+     * is 装填 or 下载 ([recordUse]), and every later use moves it back to the front of the order the
+     * tab will have the *next* time it is opened.
      *
-     * The tie-break is the import order: a batch is recorded with one timestamp for all of its
-     * stickers, and ordering those by when they arrived is the only stable answer.
+     * The tab sorts by `recent_order_at`, a snapshot of `last_used_at` taken by [commitRecentOrder]
+     * when the tab is opened — not by the live timestamp. Ordering by the live one made every tap
+     * re-order the grid under the finger (the tile moves to the front, every tile between shifts one
+     * slot, and the grid animates all of them). A use recorded while the tab is on screen therefore
+     * leaves its place alone; the next open picks it up. `last_used_at` itself is still written on
+     * every use, so the detail sheet keeps showing the real time of the last use.
+     *
+     * `COALESCE` sorts a sticker whose first use happened while the tab was open to the end, where
+     * it disturbs nothing, until the next snapshot. The tie-break is the import order: a batch is
+     * recorded with one timestamp for all of its stickers, and ordering those by when they arrived
+     * is the only stable answer.
      */
     @Query(
         "SELECT * FROM stickers WHERE last_used_at IS NOT NULL" +
-            " ORDER BY last_used_at DESC, created_at DESC, rowid DESC",
+            " ORDER BY COALESCE(recent_order_at, 0) DESC, created_at DESC, rowid DESC",
     )
     fun observeRecentlyUsed(): Flow<List<StickerEntity>>
 
@@ -67,9 +76,25 @@ interface StickerDao {
         "SELECT * FROM stickers WHERE last_used_at IS NOT NULL" +
             " AND (search_text LIKE '%' || :query || '%'" +
             " OR LOWER(ocr_text) LIKE '%' || :query || '%')" +
-            " ORDER BY last_used_at DESC, created_at DESC, rowid DESC",
+            " ORDER BY COALESCE(recent_order_at, 0) DESC, created_at DESC, rowid DESC",
     )
     fun observeRecentlyUsedMatching(query: String): Flow<List<StickerEntity>>
+
+    /**
+     * Freezes 最近使用's display order at the current point in time.
+     *
+     * The tab is ordered by `recent_order_at`, a copy of `last_used_at` taken here rather than on
+     * every use, so [recordUse] cannot move a tile that is already on screen. Call it right before
+     * the tab is shown, and once when the app goes to the background: the next open then shows the
+     * real MRU order — which is what "recent" means — without ever re-ordering under the finger.
+     * Only rows whose timestamp actually changed are touched, so committing on every open is cheap.
+     */
+    @Query(
+        "UPDATE stickers SET recent_order_at = last_used_at" +
+            " WHERE last_used_at IS NOT NULL" +
+            " AND (recent_order_at IS NULL OR recent_order_at != last_used_at)",
+    )
+    suspend fun commitRecentOrder()
 
     /**
      * How many stickers have ever been used — the 最近使用 tab exists only while this is above
@@ -184,3 +209,5 @@ interface StickerDao {
     @Query("DELETE FROM stickers WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: Collection<String>)
 }
+
+// I have nothing but my burger and I want nothing more

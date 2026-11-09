@@ -91,6 +91,7 @@ import com.moemo.app.data.repo.WindowBounds
 import com.moemo.app.media.FillFormat
 import com.moemo.app.media.SaveMode
 import com.moemo.app.ui.components.ALL_STICKERS_ID
+import com.moemo.app.ui.components.RECENT_ID
 import com.moemo.app.ui.components.COMPACT_STRIP_METRICS
 import com.moemo.app.ui.components.CategoryStrip
 import com.moemo.app.ui.components.COMPACT_SEARCH_FIELD_HEIGHT
@@ -441,6 +442,11 @@ fun OverlayWindowContent(
     // reduced-motion flag itself.
     val appearSpec = expressiveSpatialSpring<Float>().whenMotionEnabled()
     LaunchedEffect(open) {
+        if (open && scopeId == RECENT_ID) {
+            // Reopening the window on 最近使用 is opening that tab again: settle its order before the
+            // grid comes on screen (the window keeps its last scroll position, but not a stale order).
+            container.stickers.commitRecentOrder()
+        }
         if (open) {
             hasOpened = true
             // Geometry takes the M3 expressive spatial spring and lands with a little bounce,
@@ -711,13 +717,28 @@ fun OverlayWindowContent(
                         selectedId = scopeId,
                         onSelect = { id ->
                             if (id != scopeId) {
-                                scopeId = id
                                 // A new tab is a new list: show it from its first row. The scroll is
                                 // *requested* for the next measure rather than run on the spot: a
                                 // request lands together with the new items, whereas scrolling now
                                 // measured and drew the old list again on the same frame the
                                 // selection animation started on.
-                                gridState.requestScrollToItem(0)
+                                if (id == RECENT_ID) {
+                                    // 最近使用 is ordered by a snapshot of the real use times: take it
+                                    // before switching, or the first frame would draw the previous
+                                    // order and then re-order itself.
+                                    val from = scopeId
+                                    scope.launch {
+                                        container.stickers.commitRecentOrder()
+                                        // A slow snapshot must not override a tab picked meanwhile.
+                                        if (scopeId == from) {
+                                            scopeId = id
+                                            gridState.requestScrollToItem(0)
+                                        }
+                                    }
+                                } else {
+                                    scopeId = id
+                                    gridState.requestScrollToItem(0)
+                                }
                             }
                         },
                         // 长按拖动分类图标排序，与首页顶栏、分类页写的是同一张 categories 表。

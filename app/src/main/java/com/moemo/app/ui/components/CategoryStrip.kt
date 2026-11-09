@@ -76,8 +76,9 @@ const val ALL_STICKERS_ID = "__all__"
 
 /**
  * Scope id for 最近使用 — the stickers the user has reached for, newest first. It is a view over
- * `stickers.last_used_at` rather than a row of `categories`, so the strip, the grid and the search
- * each have to name it. Category ids are UUIDs, so nothing can collide with it.
+ * `stickers.last_used_at` (ordered by its `recent_order_at` snapshot) rather than a row of
+ * `categories`, so the strip, the grid and the search each have to name it. Category ids are
+ * UUIDs, so nothing can collide with it.
  */
 const val RECENT_ID = "__recent__"
 

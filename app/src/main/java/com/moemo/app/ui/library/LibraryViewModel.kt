@@ -24,6 +24,7 @@ import com.moemo.app.ui.components.observeScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -72,9 +73,33 @@ class LibraryViewModel(
     var savedIds by mutableStateOf<Set<String>>(emptySet())
         private set
 
-    /** Switches the grid to another tab. The search box keeps its text and re-runs inside the new scope. */
+    /**
+     * The in-flight tab switch. Only a switch that has to take a 最近使用 snapshot is async: the
+     * snapshot must land before the grid is handed the new scope, or the first frame would draw the
+     * previous order and then re-order itself.
+     */
+    private var scopeSwitch: Job? = null
+
+    /**
+     * Switches the grid to another tab. The search box keeps its text and re-runs inside the new scope.
+     *
+     * Opening 最近使用 first snapshots the real use times ([com.moemo.app.data.repo.StickerRepository.commitRecentOrder])
+     * and only then changes the scope. The tab is ordered by that snapshot, so a sticker used while
+     * it is on screen keeps its place instead of re-ordering the grid on every tap.
+     */
     fun selectScope(id: String) {
-        if (id != _scopeId.value) _scopeId.value = id
+        if (id == _scopeId.value) return
+        scopeSwitch?.cancel()
+        if (id != RECENT_ID) {
+            _scopeId.value = id
+            return
+        }
+        val from = _scopeId.value
+        scopeSwitch = viewModelScope.launch {
+            container.stickers.commitRecentOrder()
+            // A slow snapshot must not override a tab the user has already picked instead.
+            if (_scopeId.value == from) _scopeId.value = id
+        }
     }
 
     /**

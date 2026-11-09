@@ -64,7 +64,8 @@ class StickerRepository(
     /**
      * [observe] narrowed to the stickers that have been used — the 最近使用 tab. Ordered by when
      * they were last reached for rather than when they were imported, because that is the question
-     * the tab answers.
+     * the tab answers — but by a snapshot of that order, not the live timestamps: see
+     * [commitRecentOrder]. Read this flow only after the snapshot for the open that shows it.
      */
     fun observeRecentlyUsed(query: String = ""): Flow<List<StickerEntity>> {
         val trimmed = query.trim()
@@ -214,6 +215,17 @@ class StickerRepository(
         if (ids.isEmpty()) return
         dao.recordUse(ids, now())
     }
+
+    /**
+     * Freezes 最近使用's display order at the real last-use times of this moment.
+     *
+     * [recordUse] writes the truth on every use; the tab sorts by a snapshot of it instead, so a
+     * tap cannot re-order tiles that are already on screen. Take the snapshot right before the tab
+     * is shown (the view model and the floating window do) and once when the app goes to the
+     * background: the next open then shows the true MRU order without ever shuffling under the
+     * finger. See [com.moemo.app.data.db.StickerDao.commitRecentOrder].
+     */
+    suspend fun commitRecentOrder() = dao.commitRecentOrder()
 
     /**
      * Hard delete: rows and their files. Deleted stickers no longer block re-imports.

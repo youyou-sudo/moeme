@@ -62,6 +62,18 @@ data class StickerEntity(
     @ColumnInfo(name = "is_favorite") val isFavorite: Boolean,
     @ColumnInfo(name = "use_count") val useCount: Long,
     @ColumnInfo(name = "last_used_at") val lastUsedAt: Long?,
+
+    /**
+     * 最近使用's display sort key: a snapshot of [lastUsedAt] taken when that tab is opened.
+     *
+     * `last_used_at` is the truth and keeps being written on every use, but sorting the tab by it
+     * made the grid re-order on every tap — the tile under the finger moves to the front and every
+     * tile in between shifts one slot, which the grid animates. This column is what the tab sorts
+     * by instead, so a use recorded while the tab is on screen leaves the order alone until the tab
+     * is opened again (see [com.moemo.app.data.db.StickerDao.commitRecentOrder]). Null until the
+     * sticker has been part of a snapshot; the tab sorts those last.
+     */
+    @ColumnInfo(name = "recent_order_at") val recentOrderAt: Long? = null,
     val source: String,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long?,

@@ -20,7 +20,8 @@ import org.junit.runner.RunWith
  * The oldest schema still in the wild is version 2 (before the vector columns existed), so the test
  * starts there and lets the app's own builder run the whole chain to the current version. That also
  * exercises both table rebuilds: version 5 drops the per-sticker vector columns, version 6 drops
- * the cloud-sync marker.
+ * the cloud-sync marker, and version 8 adds 最近使用's display sort key, which has to be backfilled
+ * from `last_used_at` so the upgrade does not shuffle the tab.
  */
 @RunWith(AndroidJUnit4::class)
 class MoemoDatabaseMigrationTest {
@@ -89,9 +90,9 @@ class MoemoDatabaseMigrationTest {
         FrameworkSQLiteOpenHelperFactory().create(configuration).writableDatabase.use { db ->
             db.execSQL(
                 "INSERT INTO stickers (id, title, original_filename, mime_type, file_ext," +
-                    " is_animated, tags, search_text, ocr_text, is_favorite, use_count, source," +
-                    " created_at) VALUES ('s1', '哭泣的猫', 'cat.png', 'image/png', 'png', 0," +
-                    " '[\"猫\"]', '哭泣的猫 猫', '恭喜发财', 0, 3, 'local', 1000)",
+                    " is_animated, tags, search_text, ocr_text, is_favorite, use_count, last_used_at," +
+                    " source, created_at) VALUES ('s1', '哭泣的猫', 'cat.png', 'image/png', 'png', 0," +
+                    " '[\"猫\"]', '哭泣的猫 猫', '恭喜发财', 0, 3, 5000, 'local', 1000)",
             )
         }
     }
@@ -119,6 +120,10 @@ class MoemoDatabaseMigrationTest {
             assertFalse(columns.contains("embed_model"))
             assertFalse(columns.contains("embed_source"))
             assertFalse("the sync marker should be gone", columns.contains("cloud_synced_at"))
+            assertTrue(
+                "the recent tab's sort key should be there",
+                columns.contains("recent_order_at"),
+            )
 
             runBlocking {
                 val sticker = database.stickers().findById("s1")
@@ -127,6 +132,9 @@ class MoemoDatabaseMigrationTest {
                 assertEquals(listOf("猫"), sticker.tags)
                 assertEquals("恭喜发财", sticker.ocrText)
                 assertEquals(3L, sticker.useCount)
+                // The version 8 backfill hands the tab the order it already had on screen.
+                assertEquals(5000L, sticker.lastUsedAt)
+                assertEquals(5000L, requireNotNull(sticker.recentOrderAt))
             }
         } finally {
             database.close()

@@ -83,6 +83,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         container.foreground.onStop()
+        // 最近使用 is ordered by a snapshot of `last_used_at`; settle it as the app goes away too, so
+        // the order is already current even if the process is reclaimed before the tab is opened
+        // again. This is a flush, not the source of truth: opening the tab takes the same snapshot,
+        // so a missed run cannot lose the usage order.
+        container.applicationScope.launch { container.stickers.commitRecentOrder() }
         super.onStop()
     }
 
