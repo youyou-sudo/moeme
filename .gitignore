@@ -13,6 +13,8 @@ dist-ssr
 __unconfig*
 todos.json
 .agents
+.dsh
+.dshwolf
 
 # Local scratch files (screenshots, probe scripts)
 .scratch/

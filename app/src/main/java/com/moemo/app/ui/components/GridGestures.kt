@@ -63,6 +63,12 @@ fun rememberGridGestures(
     contentPadding: PaddingValues,
     onColumnsChange: ((Int) -> Unit)? = null,
     columnRange: IntRange = GridSettings.MIN_COLUMNS..GridSettings.MAX_COLUMNS,
+    /**
+     * Maps a lazy item index to the index of the sticker it draws, or null when the item is not a
+     * sticker. Identity on a flat grid; the sectioned long list interleaves title rows with tiles,
+     * so its two index spaces differ and the hit test has to translate.
+     */
+    itemToSticker: (Int) -> Int? = { it },
 ): GridGestures {
     val pinch = if (onColumnsChange != null) {
         rememberPinchedColumns(
@@ -87,12 +93,16 @@ fun rememberGridGestures(
     // The list changes under a live selection all the time — a filter, a row saved away — and the
     // gesture's coroutine is not torn down for it: read the ids through updated state instead.
     val currentIds = rememberUpdatedState(ids)
+    // The mapping is read through updated state as well: the sweep's coroutine outlives the
+    // recomposition that started it, and the long list can re-group under a live gesture.
+    val currentItem = rememberUpdatedState(itemToSticker)
     val sweep = Modifier.sweepSelect(
         gridState = state,
         selectionState = selection,
         idsProvider = { currentIds.value() },
         startPaddingPx = startPaddingPx,
         topPaddingPx = topPaddingPx,
+        itemToSticker = { index -> currentItem.value(index) },
     )
 
     return GridGestures(
@@ -125,13 +135,17 @@ private fun Modifier.sweepSelect(
     idsProvider: () -> List<String>,
     startPaddingPx: Float,
     topPaddingPx: Float,
+    itemToSticker: (Int) -> Int?,
 ): Modifier = this.pointerInput(selectionState, startPaddingPx, topPaddingPx) {
     val selection = selectionState ?: return@pointerInput
+    // A title row is not a tile: hit testing names a lazy item, and only a sticker item can be
+    // swept or scrolled into. Null ends the gesture where it began.
+    fun stickerAt(position: Offset): Int? =
+        gridState.indexAt(position, startPaddingPx, topPaddingPx)?.let(itemToSticker)
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        val startIndex = gridState.indexAt(down.position, startPaddingPx, topPaddingPx)
-            ?: return@awaitEachGesture
+        val startIndex = stickerAt(down.position) ?: return@awaitEachGesture
         val idsAtDown = idsProvider()
         if (startIndex !in idsAtDown.indices) return@awaitEachGesture
 
@@ -155,9 +169,9 @@ private fun Modifier.sweepSelect(
 
         fun arm() {
             armed = true
-            anchor = gridState.indexAt(down.position, startPaddingPx, topPaddingPx) ?: startIndex
+            anchor = stickerAt(down.position) ?: startIndex
             val ids = idsProvider()
-            focus = gridState.indexAt(lastPosition, startPaddingPx, topPaddingPx) ?: anchor
+            focus = stickerAt(lastPosition) ?: anchor
             painted = if (erasing) {
                 // A press that has not left its tile has not asked for anything to be erased yet;
                 // [erasedRange] keeps the run empty while the finger sits on the anchor.
@@ -211,7 +225,7 @@ private fun Modifier.sweepSelect(
 
             if (armed) {
                 event.changes.forEach { it.consume() }
-                val index = gridState.indexAt(change.position, startPaddingPx, topPaddingPx)
+                val index = stickerAt(change.position)
                 if (index != null && index != focus) {
                     painted = if (erasing) {
                         erasedRange(base, idsProvider(), anchor, index)

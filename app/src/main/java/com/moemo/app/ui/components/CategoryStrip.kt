@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -69,8 +68,10 @@ import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
 /**
- * Scope id for the unfiltered library: the leading tab of the strip, and the scope a grid starts
- * on. Category ids are UUIDs, so nothing can collide with it.
+ * Scope id for the unfiltered library: the scope a library view model starts on. It is not a tab
+ * any more — the grid it backs is the whole library as one long sectioned list, so "everything" is
+ * what the screen already shows rather than a place the strip could point at. Category ids are
+ * UUIDs, so nothing can collide with it.
  */
 const val ALL_STICKERS_ID = "__all__"
 
@@ -88,37 +89,40 @@ const val RECENT_ID = "__recent__"
  */
 const val UNCATEGORIZED_ID = "__uncategorized__"
 
-/** One tab of the strip: a pseudo-tab ([ALL_STICKERS_ID] / [RECENT_ID] / [UNCATEGORIZED_ID]) or a category. */
+/** One tab of the strip: a pseudo-tab ([RECENT_ID] / [UNCATEGORIZED_ID]) or a category. */
 data class CategoryTab(
-    /** [ALL_STICKERS_ID], [RECENT_ID], [UNCATEGORIZED_ID], or a category id. */
+    /** [RECENT_ID], [UNCATEGORIZED_ID], or a category id. */
     val id: String,
     /** The tab's name. The strip itself is icon-only, so this is what it answers to. */
     val name: String,
     /** The still drawn as the tab's icon; null falls back to the folder glyph. */
     val preview: CategoryPreview?,
-    /** The glyph kept for a tab with no usable image — "all" and 最近使用 get one of their own. */
+    /** The glyph kept for a tab with no usable image — 最近使用 gets one of its own. */
     val icon: ImageVector = Icons.Outlined.Folder,
 ) {
     /**
      * Whether this tab is backed by a row of `categories` — the only tabs a drag may move.
      *
-     * The pseudo-tabs are pinned in front of the categories: "全部" is the whole library, 最近使用
-     * is the same library ordered by use, and "未分类" is a bucket — none has a `sort_order`. There
-     * is no answer to give if a drop asked them to trade places with a category, so they never
-     * take part in the order at all.
+     * The pseudo-tabs are pinned in front of the categories: 最近使用 is the library ordered by use,
+     * and "未分类" is a bucket — neither has a `sort_order`. There is no answer to give if a drop
+     * asked them to trade places with a category, so they never take part in the order at all.
      */
     val isCategory: Boolean get() = id != ALL_STICKERS_ID && id != RECENT_ID && id != UNCATEGORIZED_ID
 }
 
 /**
- * The tabs of the category strip: everything, 最近使用 while anything has been used, the
- * uncategorized bucket while it holds anything, then the categories in their own saved order.
+ * The tabs of the category strip: 最近使用 while anything has been used, the uncategorized bucket
+ * while it holds anything, then the categories in their own saved order.
+ *
+ * The strip is the long library list's table of contents: each tab is the title row of one run of
+ * that list, and tapping it jumps there. There is no 全部 tab — the list already is everything, so
+ * a tab pointing at the whole of it would have nowhere to go.
  *
  * A category is drawn as its newest sticker ([previews]), which is the same image the category list
  * shows for it, so a tab and a row of one category never disagree about what it looks like.
  *
  * [usedCount] makes 最近使用 conditional for the same reason 未分类 is: nothing can be imported
- * into that scope from the tab itself, so an empty one would be a door that never opens. A library
+ * into that run from the tab itself, so an empty one would be a door that never opens. A library
  * nothing has been used from yet shows neither.
  */
 fun categoryTabs(
@@ -127,9 +131,8 @@ fun categoryTabs(
     uncategorizedCount: Int,
     usedCount: Int,
 ): List<CategoryTab> = buildList {
-    add(CategoryTab(ALL_STICKERS_ID, "全部", null, Icons.Outlined.GridView))
-    // 最近使用 is a whole-library view like 全部, so it sits right beside it. The clock is a glyph
-    // of its own: it is not a category and has no newest sticker to be drawn as.
+    // 最近使用 leads. The clock is a glyph of its own: it is not a category and has no newest
+    // sticker to be drawn as.
     if (usedCount > 0) add(CategoryTab(RECENT_ID, "最近使用", null, Icons.Outlined.Schedule))
     // 未分类 earns a tab only while it holds something; the categories below are always listed.
     if (uncategorizedCount > 0) add(CategoryTab(UNCATEGORIZED_ID, "未分类", null))
@@ -471,7 +474,7 @@ fun CategoryStrip(
                         )
                     }
                 } else {
-                    // 全部 / 未分类: pinned. They still answer a tap, but there is no order to move
+                    // 最近使用 / 未分类: pinned. They still answer a tap, but there is no order to move
                     // them into, so nothing lifts and nothing buzzes.
                     CategoryTabItem(
                         tab = tab,
@@ -587,7 +590,7 @@ private fun CategoryTabItem(
         modifier = Modifier
             .size(metrics.slot)
             // The avatar below already carries the name and `selectable` merges it into this node;
-            // setting it here too made TalkBack read "全部, 全部, 已选中".
+            // setting it here too made TalkBack read the tab's name twice.
             .selectable(
                 selected = selected,
                 // No ripple: the plate already answers the tap, and a ripple over the same spot

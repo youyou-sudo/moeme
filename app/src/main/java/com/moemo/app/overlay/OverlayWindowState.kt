@@ -2,26 +2,23 @@ package com.moemo.app.overlay
 
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.mutableStateOf
-import com.moemo.app.ui.components.ALL_STICKERS_ID
 
 /**
- * UI state of the floating sticker window that outlives the window itself: the search query, the
- * category tab and the grid scroll position.
+ * UI state of the floating sticker window that outlives the window itself: the search query and the
+ * grid scroll position.
  *
  * It lives on the app container, so closing and reopening the window — or even tearing the overlay
  * down and starting it again in the same process — restores what the user was looking at. The
  * window content reads and writes this holder instead of keeping its own `remember`ed state, and it
  * reuses the same [LazyGridState] so the scroll position comes back exactly where it was.
+ *
+ * There is no "selected tab" here any more. The window's grid is the whole library as one long
+ * sectioned list: which section the user is on is simply where that scroll position is, so the
+ * strip's plate is read from the grid rather than stored beside it.
  */
 class OverlayWindowState {
 
     val queryState = mutableStateOf("")
-
-    /**
-     * The category tab the grid is filtered by: [ALL_STICKERS_ID] until the user picks another, a
-     * category id, or the uncategorized bucket. Read through the same strip the home screen uses.
-     */
-    val scopeState = mutableStateOf(ALL_STICKERS_ID)
 
     val gridState: LazyGridState = LazyGridState()
 

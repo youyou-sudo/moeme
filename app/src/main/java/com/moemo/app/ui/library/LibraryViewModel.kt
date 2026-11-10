@@ -24,7 +24,7 @@ import com.moemo.app.ui.components.observeScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,7 +32,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -47,8 +46,10 @@ import kotlinx.coroutines.withContext
  * Backs both the home grid and a category's grid. Selection lives here so it survives
  * configuration changes and sheet round-trips.
  *
- * One scope at a time: [ALL_STICKERS_ID], [RECENT_ID], [UNCATEGORIZED_ID], or a category. The home
- * screen lets its tab strip switch it; a category screen is created with its own and does not move.
+ * The scope is fixed when the view model is created and never switched: the home grid draws the
+ * whole library as one long sectioned list ([com.moemo.app.ui.components.librarySections]) and so
+ * has nothing left to filter by, while a category screen is created with its own scope (see
+ * [com.moemo.app.ui.components.observeScope]) and stays on it.
  */
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class LibraryViewModel(
@@ -59,51 +60,23 @@ class LibraryViewModel(
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
-    private val _scopeId = MutableStateFlow(initialScopeId)
-
-    /**
-     * The slice of the library the grid shows: [ALL_STICKERS_ID], [RECENT_ID], [UNCATEGORIZED_ID],
-     * or a category. Kept here rather than in the screen so the chosen tab comes back when the
-     * screen does.
-     */
-    val scopeId: StateFlow<String> = _scopeId.asStateFlow()
+    /** The slice of the library this view model was created for; it never changes. */
+    private val scopeId: String = initialScopeId
 
     val selection = SelectionState()
 
     var savedIds by mutableStateOf<Set<String>>(emptySet())
         private set
 
-    /**
-     * The in-flight tab switch. Only a switch that has to take a 最近使用 snapshot is async: the
-     * snapshot must land before the grid is handed the new scope, or the first frame would draw the
-     * previous order and then re-order itself.
-     */
-    private var scopeSwitch: Job? = null
+    /** The search text every list below reads, after the keystroke debounce. */
+    private val keyword: Flow<String> = _query
+        // Debounce so each keystroke does not re-run the SQL query; empty clears immediately.
+        .debounce { if (it.isBlank()) 0L else QUERY_DEBOUNCE_MS }
+        .distinctUntilChanged()
 
     /**
-     * Switches the grid to another tab. The search box keeps its text and re-runs inside the new scope.
-     *
-     * Opening 最近使用 first snapshots the real use times ([com.moemo.app.data.repo.StickerRepository.commitRecentOrder])
-     * and only then changes the scope. The tab is ordered by that snapshot, so a sticker used while
-     * it is on screen keeps its place instead of re-ordering the grid on every tap.
-     */
-    fun selectScope(id: String) {
-        if (id == _scopeId.value) return
-        scopeSwitch?.cancel()
-        if (id != RECENT_ID) {
-            _scopeId.value = id
-            return
-        }
-        val from = _scopeId.value
-        scopeSwitch = viewModelScope.launch {
-            container.stickers.commitRecentOrder()
-            // A slow snapshot must not override a tab the user has already picked instead.
-            if (_scopeId.value == from) _scopeId.value = id
-        }
-    }
-
-    /**
-     * The slice of the library the grid shows, or **null until the database has answered once**.
+     * The slice of the library this view model is fixed to, or **null until the database has
+     * answered once**.
      *
      * Null is a third state rather than an empty library, because the two want different screens
      * drawn: a scope with nothing in it shows its empty state, while one whose rows are still on
@@ -113,17 +86,20 @@ class LibraryViewModel(
      * second before the grid replaced it. One flow cannot disagree with itself: the list arriving
      * and the list being loaded are the same event.
      */
-    val stickers: StateFlow<List<StickerEntity>?> = combine(
-        _query
-            // Debounce so each keystroke does not re-run the SQL query; empty clears immediately.
-            .debounce { if (it.isBlank()) 0L else QUERY_DEBOUNCE_MS }
-            .distinctUntilChanged(),
-        _scopeId,
-    ) { keyword, scope -> keyword to scope }
-        .distinctUntilChanged()
-        // The pair is the query: the scope flips at once, the keyword arrives debounced.
-        .flatMapLatest { (keyword, scope) -> container.stickers.observeScope(keyword, scope) }
+    val stickers: StateFlow<List<StickerEntity>?> = keyword
+        .flatMapLatest { keyword -> container.stickers.observeScope(keyword, scopeId) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /**
+     * 最近使用, for the sectioned library list's first run: the stickers the user has reached for,
+     * newest first, narrowed by the same search text.
+     *
+     * Empty rather than null before the database answers — the run is one of several, and the list
+     * is not drawn until [stickers] has answered anyway.
+     */
+    val recentStickers: StateFlow<List<StickerEntity>> = keyword
+        .flatMapLatest { keyword -> container.stickers.observeRecentlyUsed(keyword) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val importProgress = container.importEngine.progress
 
@@ -210,13 +186,20 @@ class LibraryViewModel(
     // region import
 
     /**
+     * A picker batch. [targetCategoryId] is the category whose section of the long list the user was
+     * looking at — a pick from the home screen lands there, and null means 未分类. A category page
+     * leaves it alone: its scope is the category, so that is where its picks land.
+     *
+     * The home screen has to name it because the long list has no selected tab: every category is on
+     * screen at once, and scrolling one into view is not the same as choosing it.
+     *
      * The picker hands back whatever the user chose in the system file browser, which was asked for
      * pictures and WebM ([MimeTypes.IMPORT_SOURCES]). What actually arrives is still the provider's
      * call, so the batch goes through the same header-aware filter as a share ([classifyImage]): a
      * `.webm` reported as `application/octet-stream` still imports, and an unrelated video that
      * slipped through is reported instead of stored as an unreadable sticker.
      */
-    fun importUris(uris: List<Uri>) {
+    fun importUris(uris: List<Uri>, targetCategoryId: String? = scopeCategoryId) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val (files, rejected) = withContext(Dispatchers.IO) {
@@ -224,7 +207,7 @@ class LibraryViewModel(
                 val importable = picked.mapNotNull(::classifyImage)
                 importable to picked.size - importable.size
             }
-            importFiles(files, targetCategoryId = scopeCategoryId(), notImages = rejected)
+            importFiles(files, targetCategoryId = targetCategoryId, notImages = rejected)
         }
     }
 
@@ -232,7 +215,7 @@ class LibraryViewModel(
      * A folder batch-add. [intoCurrentCategory] is the category detail page's rule: the images land
      * in the category that page is showing (未分类 included), instead of in a category named after the
      * folder. The home grid passes false and keeps its long-standing "file it under the folder's
-     * name" rule, whatever tab happens to be selected there.
+     * name" rule.
      */
     fun importFolder(treeUri: Uri, intoCurrentCategory: Boolean) {
         viewModelScope.launch {
@@ -244,7 +227,7 @@ class LibraryViewModel(
                 return@launch
             }
             if (intoCurrentCategory) {
-                importFiles(files, targetCategoryId = scopeCategoryId())
+                importFiles(files, targetCategoryId = scopeCategoryId)
                 return@launch
             }
             // 首页没有固定的落点分类，整批图归到一个以文件夹命名的分类下。
@@ -253,8 +236,7 @@ class LibraryViewModel(
                 files = files,
                 targetCategoryId = folderName
                     .takeIf { it.isNotBlank() }
-                    ?.let { categoryForFolder(it) }
-                    ?: scopeCategoryId(),
+                    ?.let { categoryForFolder(it) },
                 targetCategoryName = folderName.ifBlank { null },
             )
         }
@@ -270,12 +252,12 @@ class LibraryViewModel(
             ?: container.categories.findByName(name)
 
     /**
-     * The category an import started from this screen lands in: the tab it is showing, or none.
-     * The pseudo-tabs mean "no category" — that is what 未分类 is, and what 全部 and 最近使用
-     * imports have always been (neither tab is a place a sticker can be filed into).
+     * The category imports from this screen land in: its scope when that is a real category, or none.
+     * The pseudo-scopes mean "no category" — 未分类 is one, and so are 全部 and 最近使用: none of
+     * them is a place a sticker can be filed into.
      */
-    private fun scopeCategoryId(): String? =
-        _scopeId.value.takeIf { it != ALL_STICKERS_ID && it != RECENT_ID && it != UNCATEGORIZED_ID }
+    private val scopeCategoryId: String? =
+        scopeId.takeIf { it != ALL_STICKERS_ID && it != RECENT_ID && it != UNCATEGORIZED_ID }
 
     /**
      * [lead] is how the counts below are reported — 已导入 for a batch the user picked inside the app,
@@ -286,7 +268,7 @@ class LibraryViewModel(
      */
     private suspend fun importFiles(
         files: List<PickedFile>,
-        targetCategoryId: String? = scopeCategoryId(),
+        targetCategoryId: String? = scopeCategoryId,
         targetCategoryName: String? = null,
         lead: String = "已导入",
         notImages: Int = 0,
@@ -334,11 +316,10 @@ class LibraryViewModel(
     /**
      * 接收分享：其他应用点「分享」选 moemo 之后，把图片收进书库。
      *
-     * Not [importUris], for two reasons. The user pressed 分享 in another app, so the tab the grid
-     * happens to be showing is not where they meant the picture to land — and a grid filtered to some
-     * category would hide the result outright, which reads as the share having done nothing. The batch
-     * therefore goes to 未分类, the one landing spot that is predictable without the user being in the
-     * app to choose one, and the message names it so the new stickers can be found afterwards.
+     * Not [importUris]: the user pressed 分享 in another app, so there is no section on screen to
+     * file the picture under, and no tab was chosen to be that landing spot. The batch therefore goes
+     * to 未分类, the one landing spot that is predictable without the user being in the app to choose
+     * one, and the message names it so the new stickers can be found afterwards.
      *
      * The share target accepts every mime type (see the manifest: senders disagree about what they
      * declare, and claiming image-only hid moemo from QQ and the like), so **anything at all** can

@@ -38,7 +38,7 @@ class CategoryStripReorderTest {
         val reordered = tabsInCategoryOrder(tabs, listOf("second", "first"))
 
         assertEquals(
-            listOf(ALL_STICKERS_ID, RECENT_ID, UNCATEGORIZED_ID, "second", "first"),
+            listOf(RECENT_ID, UNCATEGORIZED_ID, "second", "first"),
             reordered.map { it.id },
         )
     }
@@ -62,7 +62,7 @@ class CategoryStripReorderTest {
 
         val reordered = tabsInCategoryOrder(tabs, listOf("gone", "first"))
 
-        assertEquals(listOf(ALL_STICKERS_ID, "first"), reordered.map { it.id })
+        assertEquals(listOf("first"), reordered.map { it.id })
     }
 
     @Test

@@ -44,12 +44,13 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.moemo.app.AppContainer
 import com.moemo.app.data.repo.GridSettings
 import com.moemo.app.media.MimeTypes
-import com.moemo.app.ui.components.ALL_STICKERS_ID
 import com.moemo.app.ui.components.BulkCategorySheet
 import com.moemo.app.ui.components.BulkTagSheet
 import com.moemo.app.ui.components.CATEGORY_STRIP_METRICS
 import com.moemo.app.ui.components.CategoryStrip
 import com.moemo.app.ui.components.ImportProgressPill
+import com.moemo.app.ui.components.RECENT_ID
+import com.moemo.app.ui.components.UNCATEGORIZED_ID
 import com.moemo.app.ui.components.IndexingProgressPill
 import com.moemo.app.ui.components.ImportSheet
 import com.moemo.app.ui.components.LibraryEmptyState
@@ -71,6 +72,7 @@ import com.moemo.app.ui.components.categoryTabs
 import com.moemo.app.ui.components.CornerAction
 import com.moemo.app.ui.components.cornerActionTransform
 import com.moemo.app.ui.components.fadeThroughTransform
+import com.moemo.app.ui.components.rememberLibraryList
 import com.moemo.app.ui.components.selection.SelectionHeader
 import com.moemo.app.ui.detail.StickerDetailSheet
 import com.moemo.app.ui.library.LibraryBody
@@ -117,7 +119,9 @@ fun HomeScreen(
     val grid by container.settings.grid.collectAsStateWithLifecycle(initialValue = GridSettings())
     val previews by container.stickers.observeCategoryPreviews()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
-    val scopeId by viewModel.scopeId.collectAsStateWithLifecycle()
+    // 最近使用 is the long list's first section, so the screen needs its rows as well as the whole
+    // library's. Both are narrowed by the same search text.
+    val recent by viewModel.recentStickers.collectAsStateWithLifecycle()
     // 分类动态顺序只改展示顺序：分类页、首页标签条与悬浮窗底栏都从这里取同一份排序。
     val orderedCategories = remember(categories, categoryUsage, categoryDynamicOrder) {
         categoriesInDisplayOrder(categories, categoryUsage, categoryDynamicOrder)
@@ -137,6 +141,12 @@ fun HomeScreen(
     BackHandler(enabled = selection.selecting) { viewModel.clearSelection() }
 
     val gridState = rememberLazyGridState()
+    // The grid is the whole library as one long scroll, sectioned by the strip's tabs: each tab is a
+    // run's title row, and a tap jumps to it. A search is one flat list of hits, so the runs — and
+    // the strip that points at them — step out of the way.
+    val searching = query.isNotBlank()
+    val library = rememberLibraryList(tabs, rows, recent, searching, gridState)
+    val section = library.section
     var importSheetOpen by remember { mutableStateOf(false) }
     var tagSheetOpen by remember { mutableStateOf(false) }
     var categorySheetOpen by remember { mutableStateOf(false) }
@@ -149,15 +159,18 @@ fun HomeScreen(
     val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.onStoragePermissionResult(granted)
     }
+    // Where a pick from this screen lands: the category whose section is on screen, or 未分类 when
+    // the list is showing 最近使用, 未分类 itself, or search results.
+    val importCategoryId = section?.id?.takeIf { it != RECENT_ID && it != UNCATEGORIZED_ID }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        viewModel.importUris(uris)
+        viewModel.importUris(uris, targetCategoryId = importCategoryId)
     }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            // 首页的文件夹导入保持「按文件夹名新建/复用同名分类」，即使当前选中了某个分类标签。
+            // 文件夹导入不看列表当前停在哪一段，仍然「按文件夹名新建/复用同名分类」。
             viewModel.importFolder(uri, intoCurrentCategory = false)
         }
     }
@@ -175,11 +188,6 @@ fun HomeScreen(
         }
     }
     LaunchedEffect(stickers) { viewModel.retainSelection(visibleIds) }
-    // A tab whose category was deleted disappears; the grid must not stay filtered by a tab the
-    // strip no longer offers.
-    LaunchedEffect(tabs) {
-        if (tabs.none { it.id == scopeId }) viewModel.selectScope(ALL_STICKERS_ID)
-    }
 
     val selectionActions = remember(selection.selecting) {
         if (selection.selecting) {
@@ -268,18 +276,21 @@ fun HomeScreen(
                         }
                     }
                     // The strip the floating window wears along its bottom edge. Here it is part of the
-                    // top bar: the tabs sit above the grid they filter, and each one is a picture of the
-                    // category it opens. It appears only once there is more than one thing to pick —
-                    // a library with no categories and nothing unfiled has nothing to switch between.
-                    if (tabs.size > 1) {
+                    // top bar, where it is the long list's table of contents: each tab is the title row
+                    // of one section below, and a tap jumps to it. The plate says which section the list
+                    // is currently on, so it moves as the user scrolls. It appears only once there is
+                    // more than one place to jump to, and it steps out of the way during a search — the
+                    // hits are one flat list, so there is nowhere to jump.
+                    if (tabs.size > 1 && !searching) {
                         CategoryStrip(
                             tabs = tabs,
-                            selectedId = scopeId,
+                            selectedId = section?.id ?: "",
                             onSelect = { id ->
-                                if (id != scopeId) {
-                                    viewModel.selectScope(id)
-                                    // A new tab is a new list: show it from its first row.
-                                    scope.launch { gridState.scrollToItem(0) }
+                                val target = library.headerItem(id)
+                                if (target >= 0) {
+                                    // The section's own title row, right to the top: the jump is the
+                                    // whole answer, so it lands in one step instead of travelling.
+                                    scope.launch { gridState.scrollToItem(target) }
                                 }
                             },
                             // 长按拖动分类图标，落地的顺序写回同一张 categories 表：这里与
@@ -339,6 +350,9 @@ fun HomeScreen(
                         LibraryBody.Content -> LongPressTimeout {
                             StickerGrid(
                                 stickers = rows,
+                                // Non-null draws the library as one long sectioned list; a search
+                                // clears it and leaves the flat list of hits.
+                                sections = library.sections,
                                 imageStore = container.images,
                                 selection = selection,
                                 savedIds = viewModel.savedIds,

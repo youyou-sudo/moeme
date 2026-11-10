@@ -15,13 +15,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +45,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
@@ -49,8 +54,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
@@ -143,7 +151,37 @@ fun StickerGrid(
      * （见 [stickerAnimationsAllowed]）。
      */
     active: Boolean = true,
+    /**
+     * When non-null the grid draws these runs one under the other, each opened by its title row,
+     * instead of one flat list: the library as a single long scroll (see [StickerSection]). The
+     * rows are then the grid's content and [stickers] is not consulted — grouping is the caller's
+     * answer to "which run is this sticker in", and the grid only draws it.
+     */
+    sections: List<StickerSection>? = null,
+    /**
+     * The air a section title keeps at its own left and right edges, inside its title row.
+     *
+     * Zero for a grid whose content is already inset: the home library holds its titles 16dp off
+     * the screen edge, level with the tiles. The floating window's grid runs to the window frame —
+     * its tiles are meant to — and a title flush against that frame reads as a cut-off glyph, so
+     * the window asks for a couple of dp of its own.
+     */
+    sectionHeaderInset: Dp = 0.dp,
 ) {
+    // A lazy list is one flat stream either way. The sectioned one interleaves title rows with
+    // tiles, so a lazy item index is no longer a sticker index; [itemToSticker] is the translation
+    // that the gesture layer and the poster warm-up both go through.
+    val entries = remember(sections) { sections?.let(::sectionEntries) }
+    // Keyed on both: a flat grid's rows change without [entries] existing, and the grouped rows
+    // are then the projection of the entries. Cheap either way — it is one pass over a list.
+    val gridStickers = remember(entries, stickers) {
+        entries?.mapNotNull { (it as? SectionEntry.Tile)?.sticker } ?: stickers
+    }
+    val itemToSticker: (Int) -> Int? = remember(entries) {
+        val list = entries
+        { index: Int -> if (list == null) index else stickerIndexOfItem(list, index) }
+    }
+
     val selecting = selection?.selecting == true
     // Page-level + lifecycle gating, deliberately *not* a scroll signal. Pausing on scroll used to
     // swap every tile back to its still poster and dispose the decoded animation, which flashed on
@@ -158,7 +196,7 @@ fun StickerGrid(
         reduceMotion = reduceMotion,
     )
 
-    val latestStickers = rememberUpdatedState(stickers)
+    val latestStickers = rememberUpdatedState(gridStickers)
     // The preview callbacks can change between recompositions while the finger stays down, so the
     // gesture reads them through updated state instead of the values it was built with.
     val latestPreviewStart = rememberUpdatedState(onPreviewStart)
@@ -174,6 +212,7 @@ fun StickerGrid(
         contentPadding = contentPadding,
         onColumnsChange = onColumnsChange,
         columnRange = columnRange,
+        itemToSticker = itemToSticker,
     )
     val columnCount = gestures.columns
 
@@ -201,15 +240,18 @@ fun StickerGrid(
         // An import is already saturating the decoder; a selection wants the grid to answer instantly.
         PrefetchStickerPosters(
             state = state,
-            stickers = stickers,
+            stickers = gridStickers,
             imageStore = imageStore,
             columns = columnCount,
             decodeMax = decodeMax,
             enabled = !selecting && !importing,
+            itemToSticker = itemToSticker,
         )
 
         StickerGridLayer(
-            stickers = stickers,
+            stickers = gridStickers,
+            entries = entries,
+            sectionHeaderInset = sectionHeaderInset,
             imageStore = imageStore,
             selection = selection,
             animate = animate,
@@ -228,6 +270,7 @@ fun StickerGrid(
                     gridState = state,
                     startPaddingPx = startPaddingPx,
                     topPaddingPx = topPaddingPx,
+                    itemToSticker = itemToSticker,
                     stickerAt = { index -> latestStickers.value.getOrNull(index) },
                     onStart = { sticker -> latestPreviewStart.value?.invoke(sticker) },
                     onChange = { sticker -> latestPreviewChange.value?.invoke(sticker) },
@@ -249,6 +292,10 @@ fun StickerGrid(
 @Composable
 private fun StickerGridLayer(
     stickers: List<StickerEntity>,
+    /** The sectioned list's items, or null for one flat grid of [stickers]. */
+    entries: List<SectionEntry>?,
+    /** See [StickerGrid]; carried through so the title row can honour it. */
+    sectionHeaderInset: Dp,
     imageStore: ImageStore,
     selection: SelectionState?,
     animate: Boolean,
@@ -277,27 +324,135 @@ private fun StickerGridLayer(
         userScrollEnabled = interactive,
         modifier = modifier,
     ) {
-        items(
-            items = stickers,
-            key = { it.id },
-        ) { sticker ->
-            StickerTile(
-                sticker = sticker,
-                imageStore = imageStore,
-                selected = selection?.selectedIds?.contains(sticker.id) == true,
-                animate = animate,
-                decodeMax = decodeMax,
-                saved = savedIds.contains(sticker.id),
-                onClick = { onTap(sticker) },
-                onLongPress = { onLongPress(sticker) },
-                modifier = Modifier.animateItem(
-                    fadeInSpec = fadeSpec,
-                    placementSpec = placementSpec,
-                    fadeOutSpec = fadeSpec,
-                ),
-                enabled = interactive,
-            )
+        if (entries == null) {
+            items(
+                items = stickers,
+                key = { it.id },
+            ) { sticker ->
+                StickerGridTile(
+                    sticker = sticker,
+                    imageStore = imageStore,
+                    selection = selection,
+                    animate = animate,
+                    decodeMax = decodeMax,
+                    savedIds = savedIds,
+                    interactive = interactive,
+                    onTap = onTap,
+                    onLongPress = onLongPress,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = fadeSpec,
+                        placementSpec = placementSpec,
+                        fadeOutSpec = fadeSpec,
+                    ),
+                )
+            }
+        } else {
+            // The sectioned list: a title row, then that run's tiles. The title takes the whole
+            // line — a 1x1 item would be squeezed into one tile's width and would shrink as the
+            // pinch adds columns — and it scrolls off with its own run; the strip above the grid is
+            // what says which run is on screen.
+            entries.forEach { entry ->
+                when (entry) {
+                    is SectionEntry.Header -> item(
+                        key = entry.key,
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
+                        SectionHeaderRow(entry, sectionHeaderInset)
+                    }
+
+                    is SectionEntry.Tile -> item(key = entry.key) {
+                        StickerGridTile(
+                            // The entries and this list come from the same sections, so the index
+                            // is in range by construction.
+                            sticker = stickers[entry.stickerIndex],
+                            imageStore = imageStore,
+                            selection = selection,
+                            animate = animate,
+                            decodeMax = decodeMax,
+                            savedIds = savedIds,
+                            interactive = interactive,
+                            onTap = onTap,
+                            onLongPress = onLongPress,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = fadeSpec,
+                                placementSpec = placementSpec,
+                                fadeOutSpec = fadeSpec,
+                            ),
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+/**
+ * One tile of a grid, with the selection, saved and press answers every grid that draws the library
+ * gives it. The flat grid and the sectioned one both come through here, so the two cannot drift.
+ */
+@Composable
+private fun StickerGridTile(
+    sticker: StickerEntity,
+    imageStore: ImageStore,
+    selection: SelectionState?,
+    animate: Boolean,
+    decodeMax: Int,
+    savedIds: Set<String>,
+    interactive: Boolean,
+    onTap: (StickerEntity) -> Unit,
+    onLongPress: (StickerEntity) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    StickerTile(
+        sticker = sticker,
+        imageStore = imageStore,
+        selected = selection?.selectedIds?.contains(sticker.id) == true,
+        animate = animate,
+        decodeMax = decodeMax,
+        saved = savedIds.contains(sticker.id),
+        onClick = { onTap(sticker) },
+        onLongPress = { onLongPress(sticker) },
+        modifier = modifier,
+        enabled = interactive,
+    )
+}
+
+/**
+ * A section's title row: the one line that says which category the stickers under it are filed in.
+ *
+ * It is a full-width row of list content, not a pinned one: the title scrolls off with the run it
+ * names. A sticky version was removed — the strip above the grid already says which run is on
+ * screen, so a title that stayed on top only took a row away from the tiles the eye was on.
+ *
+ * The count is part of the title because a section can hold nothing: 0 is what tells a user who
+ * jumped here from an empty category's tab that they are in the right place, and that it is empty.
+ *
+ * [inset] is padding inside the row rather than around it: the name may need a little air from a
+ * frame it would otherwise touch, while the row itself still spans the grid's content width.
+ */
+@Composable
+private fun SectionHeaderRow(header: SectionEntry.Header, inset: Dp) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { heading() }
+            .padding(start = inset, end = inset, top = 16.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = header.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(
+            text = header.count.toString(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.padding(start = 8.dp),
+        )
     }
 }
 
@@ -456,10 +611,13 @@ private fun PrefetchStickerPosters(
     columns: Int,
     decodeMax: Int,
     enabled: Boolean,
+    /** Maps a lazy item index to the sticker it draws; a section title row draws none. */
+    itemToSticker: (Int) -> Int?,
 ) {
     val context = LocalContext.current
     val imageLoader = SingletonImageLoader.get(context)
     val latestStickers = rememberUpdatedState(stickers)
+    val latestItemToSticker = rememberUpdatedState(itemToSticker)
     val warmed = remember(state) { mutableSetOf<String>() }
     // 列数不进 key，只在 flow 里读：换列只多发一次值，由 distinctUntilChanged 去重。
     val currentColumns by rememberUpdatedState(columns)
@@ -475,12 +633,18 @@ private fun PrefetchStickerPosters(
             .collect { (lastVisible, scrolling, cols) ->
                 if (lastVisible < 0) return@collect
                 val items = latestStickers.value
+                val itemOf = latestItemToSticker.value
+                // The last item in view can be a section title row (it draws no artwork of its
+                // own), so the warm-up starts after the last *sticker* behind it. A viewport with
+                // no sticker in it at all warms the start of the list rather than nothing.
+                val lastSticker = state.layoutInfo.visibleItemsInfo.asReversed()
+                    .firstNotNullOfOrNull { itemOf(it.index) } ?: -1
                 val ahead = if (scrolling) PREFETCH_ROWS else PREFETCH_ROWS_IDLE
                 val width = minOf(cols * ahead, PREFETCH_MAX_ITEMS)
-                val end = minOf(items.size, lastVisible + 1 + width)
+                val end = minOf(items.size, lastSticker + 1 + width)
                 val size = currentDecodeMax
                 withContext(Dispatchers.IO) {
-                    for (index in (lastVisible + 1) until end) {
+                    for (index in (lastSticker + 1) until end) {
                         val sticker = items.getOrNull(index) ?: continue
                         val key = stickerStillKey(imageStore, sticker) ?: continue
                         // The decode size is part of the key the tile will read, so a warm entry at
@@ -514,6 +678,11 @@ private fun Modifier.previewOnHold(
     gridState: LazyGridState,
     startPaddingPx: Float,
     topPaddingPx: Float,
+    /**
+     * Maps a lazy item index to the sticker it draws. A section title row draws none, and a press
+     * that lands on one is not a peek.
+     */
+    itemToSticker: (Int) -> Int?,
     stickerAt: (Int) -> StickerEntity?,
     onStart: (StickerEntity) -> Unit,
     onChange: (StickerEntity) -> Unit,
@@ -521,10 +690,13 @@ private fun Modifier.previewOnHold(
 ): Modifier = this.pointerInput(enabled, gridState, startPaddingPx, topPaddingPx) {
     if (!enabled) return@pointerInput
     val longPressMs = viewConfiguration.longPressTimeoutMillis
+    // Hit testing names a lazy item; only a sticker item can be peeked at.
+    fun stickerIndexAt(position: Offset): Int? =
+        gridState.indexAt(position, startPaddingPx, topPaddingPx)?.let(itemToSticker)
+
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        val index = gridState.indexAt(down.position, startPaddingPx, topPaddingPx)
-            ?: return@awaitEachGesture
+        val index = stickerIndexAt(down.position) ?: return@awaitEachGesture
         if (stickerAt(index) == null) return@awaitEachGesture
         var previewing = false
         var previewedIndex = index
@@ -558,7 +730,7 @@ private fun Modifier.previewOnHold(
                 } else {
                     // Dragging over another tile switches the preview to it. A finger between tiles
                     // (or off the grid) keeps whatever was previewed last.
-                    val hovered = gridState.indexAt(change.position, startPaddingPx, topPaddingPx)
+                    val hovered = stickerIndexAt(change.position)
                     if (hovered != null && hovered != previewedIndex) {
                         val sticker = stickerAt(hovered)
                         if (sticker != null) {

@@ -90,8 +90,6 @@ import com.moemo.app.data.repo.ThemeSettings
 import com.moemo.app.data.repo.WindowBounds
 import com.moemo.app.media.FillFormat
 import com.moemo.app.media.SaveMode
-import com.moemo.app.ui.components.ALL_STICKERS_ID
-import com.moemo.app.ui.components.RECENT_ID
 import com.moemo.app.ui.components.COMPACT_STRIP_METRICS
 import com.moemo.app.ui.components.CategoryStrip
 import com.moemo.app.ui.components.COMPACT_SEARCH_FIELD_HEIGHT
@@ -102,7 +100,7 @@ import com.moemo.app.ui.components.SkeletonGrid
 import com.moemo.app.ui.components.StickerGrid
 import com.moemo.app.ui.components.categoriesInDisplayOrder
 import com.moemo.app.ui.components.categoryTabs
-import com.moemo.app.ui.components.observeScope
+import com.moemo.app.ui.components.rememberLibraryList
 import com.moemo.app.ui.theme.DURATION_SHORT4_MS
 import com.moemo.app.ui.theme.EmphasizedAccelerateEasing
 import com.moemo.app.ui.theme.LocalReduceMotion
@@ -359,9 +357,13 @@ fun OverlayWindowContent(
     }
 
     var query by windowState.queryState
-    var scopeId by windowState.scopeState
-    val flow = remember(query, scopeId) { container.stickers.observeScope(query, scopeId) }
+    // The window draws the same long sectioned list the home screen does, so it reads the same two
+    // flows: the whole library (narrowed by the search text) and 最近使用 for its first section.
+    val searching = query.isNotBlank()
+    val flow = remember(query) { container.stickers.observe(query) }
     val stickers by flow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val recentFlow = remember(query) { container.stickers.observeRecentlyUsed(query) }
+    val recent by recentFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     var ready by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         flow.first()
@@ -411,6 +413,10 @@ fun OverlayWindowContent(
     // gesture is decided at the root: a drag that already holds a tab must not resize the window.
     var reorderingTabs by remember { mutableStateOf(false) }
     val gridState = windowState.gridState
+    // One long list, sectioned by the strip: the tabs are the list's table of contents and a tap
+    // jumps to a title row. A search is a flat list of hits with no strip to jump anywhere.
+    val library = rememberLibraryList(tabs, stickers, recent, searching, gridState)
+    val section = library.section
     // The search field tucks itself away while the grid is pulled up — the list travelling further
     // down — and slides back the moment it is pulled down, the way a phone's own toolbar behaves.
     // It never hides out from under a focused caret: the keyboard is up and the query is in use.
@@ -441,12 +447,12 @@ fun OverlayWindowContent(
     // Captured here because the effect body is not a composable scope and so cannot read the
     // reduced-motion flag itself.
     val appearSpec = expressiveSpatialSpring<Float>().whenMotionEnabled()
+    // 最近使用 is a section of the long list, so it is on screen from the first frame of every
+    // open. Settling its order as the window closes keeps that first frame right, instead of
+    // letting the section re-order itself under the entrance animation.
+    LaunchedEffect(open) { if (!open) container.stickers.commitRecentOrder() }
+
     LaunchedEffect(open) {
-        if (open && scopeId == RECENT_ID) {
-            // Reopening the window on 最近使用 is opening that tab again: settle its order before the
-            // grid comes on screen (the window keeps its last scroll position, but not a stale order).
-            container.stickers.commitRecentOrder()
-        }
         if (open) {
             hasOpened = true
             // Geometry takes the M3 expressive spatial spring and lands with a little bounce,
@@ -468,12 +474,6 @@ fun OverlayWindowContent(
         if (message == null || !messageVisible) return@LaunchedEffect
         delay(MESSAGE_VISIBLE_MS)
         messageVisible = false
-    }
-
-    // A tab whose category was deleted disappears; the grid must not stay filtered by a tab the
-    // strip no longer offers.
-    LaunchedEffect(tabs) {
-        if (tabs.none { it.id == scopeId }) scopeId = ALL_STICKERS_ID
     }
 
     fun flashSaved(ids: Set<String>) {
@@ -527,8 +527,9 @@ fun OverlayWindowContent(
     // The bottom bar covers the window's bottom corners, which is exactly where a corner drag starts,
     // so its height goes to the gesture layer: a drag that begins on the strip is arbitrated by
     // direction — along the tabs it scrolls them, leaning up it resizes. 0 = no strip, no arbitration.
+    val stripVisible = tabs.size > 1 && !searching
     val stripHeightPx = with(density) {
-        if (tabs.size > 1) COMPACT_STRIP_METRICS.height.toPx() else 0f
+        if (stripVisible) COMPACT_STRIP_METRICS.height.toPx() else 0f
     }
     // The room the floating search bar takes from the grid: the field plus the air around it.
     val searchBand = COMPACT_SEARCH_FIELD_HEIGHT + (SEARCH_BAND_PADDING_DP * 2).dp
@@ -622,45 +623,53 @@ fun OverlayWindowContent(
                     // second copy of them. With 同步 on, the count is the main list's and a pinch
                     // here writes it back; otherwise the window keeps its own count.
                     LongPressTimeout {
-                            if (!ready) {
-                                SkeletonGrid(
-                                    columns = windowColumns,
-                                    columnRange = windowColumnRange,
-                                )
-                            } else {
-                                StickerGrid(
-                            stickers = stickers,
-                            imageStore = container.images,
-                            // The window has no multi-select: a press-and-hold is a preview, and a
-                            // release must never also fill the sticker that was just previewed.
-                            selection = null,
-                            savedIds = savedIds,
-                            onTap = { sticker -> save(listOf(sticker), SaveMode.LOAD) },
-                            // Non-null on purpose: the tile's own long press then consumes the
-                            // gesture until the finger lifts, so the peek cannot fall through to a tap.
-                            onLongPress = {},
-                            onPreviewStart = onPreviewStart,
-                            onPreviewChange = onPreviewChange,
-                            onPreviewEnd = onPreviewEnd,
-                            columns = windowColumns,
-                            onColumnsChange = { columns ->
-                                // 同步时小窗和主列表是同一个数，捏合就写回主列表；否则只改窗口。
-                                scope.launch {
-                                    if (windowSettings.syncWindowColumnsWithGrid) {
-                                        container.settings.setGridColumns(columns)
-                                    } else {
-                                        container.settings.setWindowColumns(columns)
+                        if (!ready) {
+                            SkeletonGrid(
+                                columns = windowColumns,
+                                columnRange = windowColumnRange,
+                            )
+                        } else {
+                            StickerGrid(
+                                stickers = stickers,
+                                // Non-null draws the library as one long sectioned list; a search
+                                // clears it and leaves the flat list of hits.
+                                sections = library.sections,
+                                imageStore = container.images,
+                                // The window has no multi-select: a press-and-hold is a preview, and a
+                                // release must never also fill the sticker that was just previewed.
+                                selection = null,
+                                savedIds = savedIds,
+                                onTap = { sticker -> save(listOf(sticker), SaveMode.LOAD) },
+                                // Non-null on purpose: the tile's own long press then consumes the
+                                // gesture until the finger lifts, so the peek cannot fall through to a tap.
+                                onLongPress = {},
+                                onPreviewStart = onPreviewStart,
+                                onPreviewChange = onPreviewChange,
+                                onPreviewEnd = onPreviewEnd,
+                                columns = windowColumns,
+                                onColumnsChange = { columns ->
+                                    // 同步时小窗和主列表是同一个数，捏合就写回主列表；否则只改窗口。
+                                    scope.launch {
+                                        if (windowSettings.syncWindowColumnsWithGrid) {
+                                            container.settings.setGridColumns(columns)
+                                        } else {
+                                            container.settings.setWindowColumns(columns)
+                                        }
                                     }
-                                }
-                            },
-                            columnRange = windowColumnRange,
-                            // The floating search bar's band, always reserved so hiding the bar
-                            // moves nothing. Scrolled tiles pass under it like any other floating
-                            // header.
-                            contentPadding = PaddingValues(top = searchBand),
-                            state = gridState,
-                        )
-                            }
+                                },
+                                columnRange = windowColumnRange,
+                                // The floating search bar's band, always reserved so hiding the bar
+                                // moves nothing. Scrolled tiles pass under it like any other floating
+                                // header.
+                                contentPadding = PaddingValues(top = searchBand),
+                                // The window's tiles are meant to run to its frame; a section title
+                                // flush against that frame reads as a cut-off glyph, so the name keeps
+                                // a couple of dp of its own. Home has its own 16dp grid inset and
+                                // leaves this at zero.
+                                sectionHeaderInset = 3.dp,
+                                state = gridState,
+                            )
+                        }
                     }
 
                     SearchBarOverlay(
@@ -710,35 +719,19 @@ fun OverlayWindowContent(
 
                 // The bottom bar: the strip the home screen hangs under its app name, here along the
                 // window's lower edge — the one place a thumb already rests, which is what a window
-                // floating over another app is for. Each tab is a picture of the category it opens.
-                AnimatedVisibility(visible = tabs.size > 1) {
+                // floating over another app is for. It is the long list's table of contents: a tab
+                // jumps to that section's title row, and the plate follows the scroll.
+                AnimatedVisibility(visible = stripVisible) {
                     CategoryStrip(
                         tabs = tabs,
-                        selectedId = scopeId,
+                        selectedId = section?.id ?: "",
                         onSelect = { id ->
-                            if (id != scopeId) {
-                                // A new tab is a new list: show it from its first row. The scroll is
-                                // *requested* for the next measure rather than run on the spot: a
-                                // request lands together with the new items, whereas scrolling now
-                                // measured and drew the old list again on the same frame the
-                                // selection animation started on.
-                                if (id == RECENT_ID) {
-                                    // 最近使用 is ordered by a snapshot of the real use times: take it
-                                    // before switching, or the first frame would draw the previous
-                                    // order and then re-order itself.
-                                    val from = scopeId
-                                    scope.launch {
-                                        container.stickers.commitRecentOrder()
-                                        // A slow snapshot must not override a tab picked meanwhile.
-                                        if (scopeId == from) {
-                                            scopeId = id
-                                            gridState.requestScrollToItem(0)
-                                        }
-                                    }
-                                } else {
-                                    scopeId = id
-                                    gridState.requestScrollToItem(0)
-                                }
+                            val target = library.headerItem(id)
+                            if (target >= 0) {
+                                // A tab is a request to go somewhere: land the section's title row
+                                // at the top of the grid in one step. The window keeps its scroll
+                                // position across open/close, so this is the only way it moves.
+                                scope.launch { gridState.scrollToItem(target) }
                             }
                         },
                         // 长按拖动分类图标排序，与首页顶栏、分类页写的是同一张 categories 表。
