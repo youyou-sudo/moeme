@@ -1,0 +1,32 @@
+[package]
+name = "moemo-overlay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.11"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+infer = "0.19"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+webp-animation = "0.10"
+libwebp-sys2 = { version = "0.2", features = ["0_5", "0_6", "1_2", "demux", "mux"] }
+gif = "0.14"
+color_quant = "1.1"
+sk-vpx-sys = "0.8"
+ebml-webm = "0.2"
+zenavif = { version = "0.2.0", default-features = false }
+zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false, features = ["imgref", "rgb"] }
+rgb = { version = "0.8", default-features = false, features = ["bytemuck"] }
+zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "zstd"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate", "zstd"] }
+unrar-rs = { version = "0.16", default-features = false, features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"

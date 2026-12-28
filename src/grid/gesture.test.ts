@@ -16,7 +16,7 @@
 
 import { expect, test } from "nsh/test";
 import type { GestureResponderEvent } from "nsh";
-import { engine, viewerSignal } from "./engine";
+import { createGridEngine, engine, viewerSignal } from "./engine";
 import { setClock } from "./motion/clock";
 import { computeFrame } from "./frame";
 import { DAY_SIZE, LEVELS } from "./constants";
@@ -548,4 +548,48 @@ test("jumpToDate stops a running demo so it cannot hijack the jumped position", 
   engine.jumpToDate(5);
   expect(s.demoPlaying).toBe(false);
   expect(s.demoToken).toBe(beforeToken + 1);
+});
+
+test("scoped createGridEngine reuses Home's exact pinch morphing and maps viewer indices to the category slice", async () => {
+  const home = await fresh();
+  const homeScrollBefore = home.scroll;
+
+  const startIndex = 108;
+  const count = 126;
+  const sub = createGridEngine({ startIndex, count, initialIndex: 0, primary: false });
+  sub.setViewport(W, H);
+  sub.start();
+  pump(1);
+
+  expect(sub.isReady()).toBe(true);
+  expect(sub.state.scroll).toBe(0);
+  expect(sub.frameSignal().planes.length).toBe(1);
+  // Every tile belongs strictly to [0, count - 1]
+  for (const tile of sub.frameSignal().planes[0].tiles) {
+    expect(tile.index).toBeGreaterThanOrEqual(0);
+    expect(tile.index).toBeLessThan(count);
+  }
+
+  // Two-finger pinch morphs continuously across fractional zoom levels just like Home
+  sub.touchStart(touch({ id: 91, x: 100, y: 300 }));
+  sub.touchStart(touch({ id: 92, x: 340, y: 300 }, { id: 91, x: 100, y: 300 }));
+  sub.touchMove(touch({ id: 91, x: 140, y: 300 }, { id: 92, x: 300, y: 300 }));
+  pump(1);
+  expect(sub.state.z).toBeGreaterThan(1);
+  expect(sub.frameSignal().morphing).toBe(true);
+
+  sub.touchEnd(touch({ id: 92, x: 300, y: 300 }));
+  pumpUntil(() => sub.state.animation === null, 300);
+  expect(Math.abs(sub.state.z - Math.round(sub.state.z))).toBeLessThan(1e-6);
+
+  // Opening a local tile index maps to the global photo index (startIndex + localIndex)
+  sub.openViewer(5);
+  expect(viewerSignal()).toBe(startIndex + 5);
+  sub.closeViewer();
+  expect(viewerSignal()).toBe(null);
+
+  // Home's state was completely untouched
+  expect(home.scroll).toBe(homeScrollBefore);
+
+  sub.dispose();
 });

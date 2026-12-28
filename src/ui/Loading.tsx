@@ -1,45 +1,41 @@
-// The overlay covering the grid until the photographs are measured.
+// The Material 3 Expressive loading overlay covering the grid until photographs are measured.
+// Unmounted once ready so the morphing shape indicator runs zero background rAF frames at rest.
 
 import { Text, token, View } from "nsh";
+import { ContainedLoadingIndicator, M3 } from "nsh-m3";
 import { langSignal, readySignal } from "../grid/engine";
 import { strings } from "../i18n";
 
 export function Loading() {
   return (
-    <View
-      style={{
-        position: "absolute",
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-        alignItems: "center",
-        justifyContent: "center",
-        flexDirection: "row",
-        gap: 10,
-        backgroundColor: token("paper"),
-        pointerEvents: "none",
-        display: readySignal() ? "none" : "flex",
-        opacity: readySignal() ? 0 : 1,
-        transitionProperty: "opacity",
-        transitionDuration: 250,
-      }}
-    >
+    <If when={!readySignal()}>
       <View
         style={{
-          width: 14,
-          height: 14,
-          borderRadius: 7,
-          borderWidth: 1.5,
-          borderColor: token("spinner-track"),
-          borderTopColor: token("spinner"),
-          animationName: readySignal() ? "none" : "spin",
-          animationDuration: "0.9s",
-          animationTimingFunction: "linear",
-          animationIterationCount: "infinite",
+          position: "absolute",
+          left: 0,
+          top: 0,
+          right: 0,
+          bottom: 0,
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 14,
+          backgroundColor: token("m3-surface"),
+          pointerEvents: "none",
         }}
-      />
-      <Text style={{ fontSize: 13, color: token("text-loading") }}>{strings(langSignal()).loading}</Text>
-    </View>
+      >
+        <ContainedLoadingIndicator
+          size={38}
+          accessibilityLabel={strings(langSignal()).loading}
+        />
+        <Text
+          style={{
+            ...M3.typography("bodyMedium"),
+            color: token("m3-on-surface-variant"),
+          }}
+        >
+          {strings(langSignal()).loading}
+        </Text>
+      </View>
+    </If>
   );
 }

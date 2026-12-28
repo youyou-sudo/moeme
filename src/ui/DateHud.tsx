@@ -1,13 +1,14 @@
-// The floating date pill over the grid; tapping it opens the date navigator.
-// Isolated in its own fixed-size hardware layer so date text updates never
-// trigger measure/layout on the main photo grid tree.
+// The floating Material 3 category pill over the grid; tapping it opens the M3 category navigator.
+// Isolated in its own hardware layer so label updates never trigger measure/layout on the grid tree.
 
-import { Text, View, token } from "nsh";
-import { Button } from "nsh/base";
+import { Text, View } from "nsh";
+import { Button, Icon, M3 } from "nsh-m3";
+import { SELL } from "nsh-m3/icons/outlined";
 import { hudSignal, langSignal } from "../grid/engine";
-import { chromeMs } from "../motion/transitions";
 import { strings } from "../i18n";
+import { chromeMs } from "../motion/transitions";
 import { DatePicker, datePanelSignal } from "./DatePicker";
+import { currentCategoryLabelForRecord } from "./state";
 
 export function DateHud() {
   return (
@@ -21,47 +22,39 @@ export function DateHud() {
         pointerEvents: "box-none",
       }}
     >
-      <Button
-        onPress={() => datePanelSignal.set(!datePanelSignal())}
-        focusable
-        accessibilityLabel={strings(langSignal()).datePicker}
+      <View
         style={{
           position: "absolute",
-          top: 13,
+          top: 12,
           left: 16,
-          width: 118,
-          height: 34,
-          alignItems: "center",
-          justifyContent: "center",
-          borderRadius: 20,
-          overflow: "hidden",
-          borderWidth: 1,
-          borderColor: token("hairline-pill"),
-          backgroundColor: token("glass-hud"),
-          boxShadow: "0 3px 16px " + token("shadow-hud"),
           opacity: hudSignal().morphing ? 0 : 1,
+          pointerEvents: hudSignal().morphing ? "none" : "auto",
           transform: [{ perspective: 1000 }, { translateY: hudSignal().morphing ? -5 : 0 }],
           backfaceVisibility: "hidden",
           transitionProperty: "opacity, transform",
           transitionDuration: chromeMs(200),
         }}
       >
-        <Text
-          style={{
-            width: 102,
-            height: 18,
-            lineHeight: 18,
-            textAlign: "center",
-            fontSize: 13,
-            fontWeight: 600,
-            letterSpacing: -0.2,
-            fontVariant: ["tabular-nums"],
-            color: token("ink"),
-          }}
+        <Button
+          testID="category-hud-pill"
+          variant="elevated"
+          size="extraSmall"
+          shape="round"
+          accessibilityLabel={strings(langSignal()).categoryPicker}
+          leadingIcon={<Icon source={SELL} size={16} color="primary" />}
+          onPress={() => datePanelSignal.set(!datePanelSignal())}
         >
-          {hudSignal().dateText}
-        </Text>
-      </Button>
+          <Text
+            style={{
+              ...M3.typography("labelLargeEmphasized"),
+              minWidth: 64,
+              textAlign: "center",
+            }}
+          >
+            {currentCategoryLabelForRecord(hudSignal().dateIndex, langSignal())}
+          </Text>
+        </Button>
+      </View>
       <If when={datePanelSignal()}>
         <DatePicker />
       </If>

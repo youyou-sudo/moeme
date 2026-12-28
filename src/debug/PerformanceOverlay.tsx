@@ -1,9 +1,8 @@
-// The debug overlay: the sampling window in the corner, only while sampling is on.
-//
-// Enable it with the "d" key or `globalThis.__photoGridDebug = true`; the flag is
-// read at runtime, so a release build shows nothing and pays almost nothing.
+// The Material 3 debug overlay: the sampling card in the corner, only while sampling is on.
+// Enable it with the "d" key or `globalThis.__photoGridDebug = true`.
 
-import { Text, View } from "nsh";
+import { Text, token, View } from "nsh";
+import { Card, M3 } from "nsh-m3";
 import { debugSignal, statsSignal, type FrameStats } from "./metrics";
 
 function megabytes(bytes: number): string {
@@ -29,25 +28,34 @@ export function PerformanceOverlay() {
           position: "absolute",
           top: 8,
           right: 8,
-          paddingTop: 6,
-          paddingBottom: 6,
-          paddingLeft: 8,
-          paddingRight: 8,
-          borderRadius: 8,
-          backgroundColor: "rgba(17,17,17,0.72)",
           pointerEvents: "none",
         }}
       >
-        <Text
+        <Card
+          variant="elevated"
+          shape="medium"
+          elevation="level2"
+          containerColor="inverseSurface"
           style={{
-            fontSize: 9,
-            lineHeight: 13,
-            color: "#ffffff",
-            fontVariant: ["tabular-nums"],
+            paddingTop: 6,
+            paddingBottom: 6,
+            paddingLeft: 10,
+            paddingRight: 10,
+            opacity: 0.92,
           }}
         >
-          {formatStats(statsSignal())}
-        </Text>
+          <Text
+            style={{
+              ...M3.typography("labelSmall"),
+              fontSize: 10,
+              lineHeight: 14,
+              color: token("m3-inverse-on-surface"),
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            {formatStats(statsSignal())}
+          </Text>
+        </Card>
       </View>
     </If>
   );

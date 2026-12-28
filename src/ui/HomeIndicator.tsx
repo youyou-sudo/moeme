@@ -1,4 +1,4 @@
-// The decorative home indicator.
+// The Material 3 system gesture navigation handle pill.
 
 import { token, View } from "nsh";
 
@@ -14,7 +14,15 @@ export function HomeIndicator(props: { bottom: number }) {
         pointerEvents: "none",
       }}
     >
-      <View style={{ width: 124, height: 5, borderRadius: 10, backgroundColor: token("ink-strong") }} />
+      <View
+        style={{
+          width: 108,
+          height: 4,
+          borderRadius: 999,
+          backgroundColor: token("m3-on-surface"),
+          opacity: 0.38,
+        }}
+      />
     </View>
   );
 }

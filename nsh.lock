@@ -1,4 +1,28 @@
 {
   "version": 2,
-  "packages": []
+  "packages": [
+    {
+      "name": "moemo-overlay",
+      "version": "0.1.0",
+      "path": "ext/moemo-overlay",
+      "module": "moemo-overlay"
+    },
+    {
+      "name": "nsh-m3",
+      "version": "0.3.0",
+      "source": "git+https://github.com/H2Sxxa/nsh-m3",
+      "commit": "825dfd01c068e7cd5207af82095aaa64dd628bbf",
+      "dir": "github.com/H2Sxxa/nsh-m3/0.3.0",
+      "module": "nsh-m3",
+      "exports": {
+        "nsh-m3/icons": "src/icon/tsx/index.ts",
+        "nsh-m3/icons/filled": "src/icon/tsx/filled.ts",
+        "nsh-m3/icons/outlined": "src/icon/tsx/outlined.ts",
+        "nsh-m3/icons/rounded": "src/icon/tsx/rounded.ts",
+        "nsh-m3/icons/rounded-filled": "src/icon/tsx/rounded_filled.ts",
+        "nsh-m3/icons/sharp": "src/icon/tsx/sharp.ts",
+        "nsh-m3/icons/sharp-filled": "src/icon/tsx/sharp_filled.ts"
+      }
+    }
+  ]
 }

@@ -1,5 +1,7 @@
 // The one mutable object every gesture and animation writes to.
 
+import { COUNT } from "./constants";
+
 export interface Point {
   x: number;
   y: number;
@@ -49,6 +51,9 @@ export interface Rect {
 }
 
 export interface GridState {
+  /** Slice of `photos[]` this grid renders: `[startIndex, startIndex + count)`. */
+  startIndex: number;
+  count: number;
   /** Viewport size in points. */
   W: number;
   H: number;
@@ -94,8 +99,10 @@ export interface GridState {
   topIntent: boolean;
 }
 
-export function createState(): GridState {
+export function createState(startIndex = 0, count = COUNT): GridState {
   return {
+    startIndex,
+    count,
     W: 440,
     H: 700,
     z: 1,

@@ -121,19 +121,43 @@ function tileFor(
  * plane) must never drop on-screen tiles — dropping them leaves visible blank holes during
  * fast zoom-in or scroll. Only invisible background pre-warming is throttled per frame.
  */
-const WARM_TILES_PER_FRAME = 16;
-/** The keys each level drew last frame, and the viewport they were drawn for. */
-const drawn = new Map<number, Set<string>>();
-let drawnW = 0;
-let drawnH = 0;
+const WARM_TILES_PER_FRAME = 28;
+/** The keys each level drew last frame, scoped per slice so multiple grids never collide. */
+interface DrawnScope {
+  W: number;
+  H: number;
+  levels: Map<number, Set<string>>;
+}
+const drawnScopes = new Map<string, DrawnScope>();
 let created = 0;
 let held = 0;
+
+function getDrawnLevels(scopeKey: string, W: number, H: number): Map<number, Set<string>> {
+  let entry = drawnScopes.get(scopeKey);
+  if (!entry) {
+    entry = { W, H, levels: new Map<number, Set<string>>() };
+    drawnScopes.set(scopeKey, entry);
+  } else if (entry.W !== W || entry.H !== H) {
+    entry.W = W;
+    entry.H = H;
+    entry.levels.clear();
+  }
+  return entry.levels;
+}
 
 /** True while a frame ran out of its allowance and left tiles undrawn. The frame loop
  * has to keep going until they are in: nothing else would ask for another frame, and a
  * gesture that ended on a full backlog would leave holes in the mosaic for good. */
 export function tilesHeldBack(): boolean {
   return held > 0;
+}
+
+/** Clears cached Tile instances and per-scope drawn sets after dynamic imports mutate `photos[]`. */
+export function resetFrameCaches(): void {
+  tileCache.clear();
+  drawnScopes.clear();
+  created = 0;
+  held = 0;
 }
 
 /** Keeps a plane's horizontal extent covering the viewport [0, W]:
@@ -157,15 +181,23 @@ function clampPlaneX(tx: number, W: number, sx: number): number {
  * - taller planes (ph >= H) cover [0, H] with no top/bottom gap (ty <= 0, ty + ph >= H)
  * - shorter planes (ph < H) stay pinned to the top edge (ty = 0) */
 function clampPlaneY(
-  ty: number, H: number, level: number, W: number, drops: readonly number[], sy: number,
+  ty: number,
+  H: number,
+  level: number,
+  W: number,
+  drops: readonly number[],
+  sy: number,
+  startIndex: number,
+  count: number,
 ): number {
-  const ph = one(W, level, drops) * sy;
+  const ph = one(W, level, drops, startIndex, count) * sy;
   return ph >= H ? clamp(ty, H - ph, 0) : 0;
 }
 
 function makePlane(
   level: number, tx: number, ty: number, sx: number, sy: number, alpha: number, promoted: boolean,
   W: number, H: number, drops: readonly number[], rects: Rect[], keep: number,
+  startIndex: number, count: number, scopeKey: string, drawn: Map<number, Set<string>>,
   budgetLimit: number = Infinity,
   clipMinY?: number,
   clipMaxY?: number,
@@ -225,24 +257,24 @@ function makePlane(
   // scrolling and a reflow (drops changing) leave it alone. The records that stay
   // on screen keep their identity, and with it the images they already hold; only
   // records that newly appear build a tile.
-  const keyPrefix = "L" + level + ":i";
+  const keyPrefix = scopeKey + "L" + level + ":i";
   if (c === 1) {
-    if (vy1 >= vy0) {
-      const start = lowerBound(vy0, W);
-      const end = lowerBound(vy1, W) + 2;
+    if (vy1 >= vy0 && count > 0) {
+      const start = lowerBound(vy0, W, startIndex, count);
+      const end = lowerBound(vy1, W, startIndex, count) + 2;
       const first = Math.max(0, start);
-      const last = Math.min(COUNT, end);
+      const last = Math.min(count, end);
       for (let i = first; i < last; i++) {
-        const p = layout(i, level, W, drops);
+        const p = layout(i, level, W, drops, startIndex);
         if (clipMinY !== undefined && p.y + p.h < clipMinY) continue;
         if (clipMaxY !== undefined && p.y > clipMaxY) continue;
         tryPush(i, keyPrefix, p.x, p.y, p.w, p.h);
       }
     }
-  } else if (vy1 >= vy0) {
+  } else if (vy1 >= vy0 && count > 0) {
     const pitch = (W + gap) / c;
     const drop = drops[level];
-    const maxRow = Math.ceil((COUNT - drop) / c) - 1;
+    const maxRow = Math.ceil((count - drop) / c) - 1;
     const r0 = Math.max(0, Math.floor(vy0 / pitch));
     const r1 = Math.min(maxRow, Math.floor(vy1 / pitch));
     const c0 = Math.max(0, Math.floor(vx0 / pitch));
@@ -258,7 +290,7 @@ function makePlane(
       const rowBase = row * c + drop;
       for (let col = c0; col <= c1; col++) {
         const i = rowBase + col;
-        if (i >= COUNT) continue;
+        if (i >= count) continue;
         tryPush(i, keyPrefix, col * pitch, by, size, size);
       }
     }
@@ -302,6 +334,10 @@ export function hitTest(rects: readonly Rect[], x: number, y: number): Rect | nu
 
 export function computeFrame(state: GridState, now: number): Frame {
   const { W, H, z, scroll, panX, drops, anchor } = state;
+  const startIndex = state.startIndex ?? 0;
+  const count = state.count ?? COUNT;
+  const scopeKey = startIndex === 0 && count === COUNT ? "" : "S" + startIndex + ":" + count + ":";
+  const drawn = getDrawnLevels(scopeKey, W, H);
   const rects: Rect[] = [];
   const planes: Plane[] = [];
   let focal: Focal | null = null;
@@ -309,13 +345,6 @@ export function computeFrame(state: GridState, now: number): Frame {
   // first. The anchored record is exempt: it is what the zoom is pinned to.
   created = 0;
   held = 0;
-  // A key names a record, not a size: after the viewport changes the tiles it lists
-  // are no longer the ones that are mounted, so the record starts over.
-  if (W !== drawnW || H !== drawnH) {
-    drawnW = W;
-    drawnH = H;
-    drawn.clear();
-  }
   const keep = anchor ? anchor.index : -1;
 
   const a = Math.floor(z);
@@ -326,7 +355,7 @@ export function computeFrame(state: GridState, now: number): Frame {
   const promoteLayers = zooming || morphing;
 
   if (anchor && morphing) {
-    const p = geometry(anchor.index, z, W, drops);
+    const p = geometry(anchor.index, z, W, drops, startIndex);
     const fx = p.x + panX;
     const fy = p.y - scroll;
     // Remap the crossfade to [0.06, 0.94] (symmetric around 0.5): near either end of
@@ -343,9 +372,9 @@ export function computeFrame(state: GridState, now: number): Frame {
     // plane for the per-frame tile creation budget. planeB (wider, sxB >= 1) always
     // renders underneath at opacity 1 while morphing so only the top layer (planeA)
     // fades 0 <-> 1, halving offscreen compositing and blending bandwidth.
-    const f = layout(anchor.index, b, W, drops);
+    const f = layout(anchor.index, b, W, drops, startIndex);
     const { sx: sxB, sy: syB } = planeScale(b, a, b, t, W, p, f);
-    const g = layout(anchor.index, a, W, drops);
+    const g = layout(anchor.index, a, W, drops, startIndex);
     const { sx: sxA, sy: syA } = planeScale(a, a, b, t, W, p, g);
 
     // Both planes are pinned by the anchored photograph's left edge, so it stays exactly
@@ -358,9 +387,12 @@ export function computeFrame(state: GridState, now: number): Frame {
 
     const rawTyB = fy - f.y * syB;
     const txB = clampPlaneX(rawTxB, W, sxB);
-    const tyB = clampPlaneY(rawTyB, H, b, W, drops, syB);
+    const tyB = clampPlaneY(rawTyB, H, b, W, drops, syB, startIndex, count);
     const clampedB = Math.abs(txB - rawTxB) > 0.5 || Math.abs(tyB - rawTyB) > 0.5;
-    const planeB = makePlane(b, txB, tyB, sxB, syB, 1, promoteLayers, W, H, drops, rects, keep);
+    const planeB = makePlane(
+      b, txB, tyB, sxB, syB, 1, promoteLayers, W, H, drops, rects, keep,
+      startIndex, count, scopeKey, drawn,
+    );
     if (planeB) planes.push(planeB);
 
     let clampedA = false;
@@ -370,13 +402,18 @@ export function computeFrame(state: GridState, now: number): Frame {
       const rawTyA = fy - g.y * syA;
       // Follow planeB's horizontal clamp offset so both planes stay stride-locked on side edges.
       txA = clampPlaneX(rawTxA + (txB - rawTxB), W, sxA);
-      const tyA = clampPlaneY(rawTyA, H, a, W, drops, syA);
+      const tyA = clampPlaneY(rawTyA, H, a, W, drops, syA, startIndex, count);
       clampedA = Math.abs(txA - rawTxA) > 0.5 || Math.abs(tyA - rawTyA) > 0.5;
       // Only mount/fade tiles of planeA that belong to level `a`'s actual settled viewport
       // so zooming in/out never creates or fades off-target tiles above/below the next screen.
-      const scrollA = clamp(g.y + anchor.v * g.h - anchor.point.y, 0, maxScroll(W, H, a, drops));
+      const scrollA = clamp(
+        g.y + anchor.v * g.h - anchor.point.y,
+        0,
+        maxScroll(W, H, a, drops, startIndex, count),
+      );
       const planeA = makePlane(
-        a, txA, tyA, sxA, syA, alphaA, promoteLayers, W, H, drops, rects, keep, Infinity,
+        a, txA, tyA, sxA, syA, alphaA, promoteLayers, W, H, drops, rects, keep,
+        startIndex, count, scopeKey, drawn, Infinity,
         scrollA - 2, scrollA + H + 2,
       );
       if (planeA) {
@@ -388,18 +425,23 @@ export function computeFrame(state: GridState, now: number): Frame {
     // Pre-mount the next level ahead of the zoom (denser `b + 1` when zooming out past
     // the midpoint, or sparser `a - 1` when zooming in toward `a`), painted underneath at
     // opacity 0 with a per-frame tile budget, clipped to that level's settled screen.
-    const warmLevel = t >= 0.45
+    const warmLevel = t >= 0.15
       ? (b < LEVELS.length - 1 ? b + 1 : -1)
       : (t >= 0.06 && a > 0 ? a - 1 : -1);
     if (warmLevel >= 0) {
       const mark = rects.length;
-      const h = layout(anchor.index, warmLevel, W, drops);
+      const h = layout(anchor.index, warmLevel, W, drops, startIndex);
       const { sx: sxW, sy: syW } = planeScale(warmLevel, a, b, t, W, p, h);
       const txW = clampPlaneX(fx - h.x * sxW, W, sxW);
-      const tyW = clampPlaneY(fy - h.y * syW, H, warmLevel, W, drops, syW);
-      const scrollW = clamp(h.y + anchor.v * h.h - anchor.point.y, 0, maxScroll(W, H, warmLevel, drops));
+      const tyW = clampPlaneY(fy - h.y * syW, H, warmLevel, W, drops, syW, startIndex, count);
+      const scrollW = clamp(
+        h.y + anchor.v * h.h - anchor.point.y,
+        0,
+        maxScroll(W, H, warmLevel, drops, startIndex, count),
+      );
       const warm = makePlane(
-        warmLevel, txW, tyW, sxW, syW, 0, promoteLayers, W, H, drops, rects, keep, WARM_TILES_PER_FRAME,
+        warmLevel, txW, tyW, sxW, syW, 0, promoteLayers, W, H, drops, rects, keep,
+        startIndex, count, scopeKey, drawn, WARM_TILES_PER_FRAME,
         scrollW - 2, scrollW + H + 2,
       );
       if (warm) planes.unshift(warm);
@@ -416,7 +458,10 @@ export function computeFrame(state: GridState, now: number): Frame {
     }
   } else {
     const level = Math.round(z);
-    const plane = makePlane(level, 0, -scroll, 1, 1, 1, promoteLayers, W, H, drops, rects, -1);
+    const plane = makePlane(
+      level, 0, -scroll, 1, 1, 1, promoteLayers, W, H, drops, rects, -1,
+      startIndex, count, scopeKey, drawn,
+    );
     if (plane) planes.push(plane);
   }
 
@@ -445,7 +490,7 @@ export function computeFrame(state: GridState, now: number): Frame {
   let ringAlive = false;
   if (state.selection.index !== null && now - state.selection.time < 850) {
     const life = (now - state.selection.time) / 850;
-    const p = geometry(state.selection.index, z, W, drops);
+    const p = geometry(state.selection.index, z, W, drops, startIndex);
     const ringPanX = (anchor && t > Z_EPS && t < 1 - Z_EPS) ? panX : 0;
     ring = {
       index: state.selection.index,

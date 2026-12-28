@@ -1,0 +1,148 @@
+package dev.moemo.overlay
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.util.Log
+
+/**
+ * The only entry point the Rust side calls: start, stop, query and permission
+ * guidance for the floating ball. The service owns the window and the BallView
+ * owns the drawing and gestures.
+ */
+object MoemoFloating {
+    @Volatile
+    private var running = false
+
+    @JvmStatic
+    fun start(context: Context): Boolean {
+        if (!Settings.canDrawOverlays(context)) return false
+        if (!running) {
+            context.startForegroundService(Intent(context, FloatingService::class.java))
+            running = true
+        }
+        return true
+    }
+
+    @JvmStatic
+    fun stop(context: Context): Boolean {
+        context.stopService(Intent(context, FloatingService::class.java))
+        running = false
+        return true
+    }
+
+    @JvmStatic
+    fun isRunning(): Boolean = running
+
+    @JvmStatic
+    fun canDraw(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+    /** Opens this app's "display over other apps" page. */
+    @JvmStatic
+    fun requestPermission(context: Context): Boolean {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Size (dp, 44–96), corner radius (0–100% of half the side) and icon path
+     * (`""` for the default face). Persisted so it survives restarts, then
+     * pushed to a running ball when there is one.
+     */
+    @JvmStatic
+    fun configure(context: Context, sizeDp: Float, radiusPct: Float, iconPath: String): Boolean {
+        return try {
+            val size = if (sizeDp.isFinite()) {
+                sizeDp.coerceIn(BallMetrics.MIN_SIZE_DP, BallMetrics.MAX_SIZE_DP)
+            } else {
+                BallMetrics.DEFAULT_SIZE_DP
+            }
+            val radius = if (radiusPct.isFinite()) radiusPct.coerceIn(0f, 100f) else FloatingService.DEFAULT_RADIUS_PCT
+            val icon = iconPath
+            context.applicationContext
+                .getSharedPreferences(FloatingService.PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putFloat(FloatingService.KEY_SIZE_DP, size)
+                .putFloat(FloatingService.KEY_RADIUS_PCT, radius)
+                .putString(FloatingService.KEY_ICON_PATH, icon)
+                .apply()
+            FloatingService.instance?.applyAppearance(size, radius, icon)
+            true
+        } catch (t: Throwable) {
+            Log.w("MoemoFloating", "configure: ${t.message}")
+            false
+        }
+    }
+
+    /**
+     * Non-persisting preview of size (dp, 44-96) and corner radius (0-100% of
+     * half the side) for a live ball. Called while a slider is dragged; the
+     * release still goes through [configure] so only that path writes prefs
+     * and rebuilds the window. Returns false when no ball is running.
+     */
+    @JvmStatic
+    @Suppress("UNUSED_PARAMETER")
+    fun preview(context: Context, sizeDp: Float, radiusPct: Float): Boolean {
+        return try {
+            val size = if (sizeDp.isFinite()) {
+                sizeDp.coerceIn(BallMetrics.MIN_SIZE_DP, BallMetrics.MAX_SIZE_DP)
+            } else {
+                BallMetrics.DEFAULT_SIZE_DP
+            }
+            val radius = if (radiusPct.isFinite()) radiusPct.coerceIn(0f, 100f) else FloatingService.DEFAULT_RADIUS_PCT
+            val service = FloatingService.instance ?: return false
+            service.previewAppearance(size, radius)
+        } catch (t: Throwable) {
+            Log.w("MoemoFloating", "preview: " + t.message)
+            false
+        }
+    }
+
+    /** Size-only callers keep working; it routes through [configure]. */
+    @JvmStatic
+    fun setSizeDp(context: Context, sizeDp: Float) {
+        val prefs = context.getSharedPreferences(FloatingService.PREFS, Context.MODE_PRIVATE)
+        configure(
+            context,
+            sizeDp,
+            prefs.getFloat(FloatingService.KEY_RADIUS_PCT, FloatingService.DEFAULT_RADIUS_PCT),
+            prefs.getString(FloatingService.KEY_ICON_PATH, "") ?: "",
+        )
+    }
+
+    private val settingsRev = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** Monotonic revision incremented on every [settingsSet] call for zero-I/O change checks. */
+    @JvmStatic
+    fun settingsVersion(): Long = settingsRev.get()
+
+    /** Reads all persisted app settings from `<filesDir>/moemo_settings.db` as a JSON object string. */
+    @JvmStatic
+    fun settingsGetAll(context: Context): String {
+        return SettingsDb.get(context).getAllJson()
+    }
+
+    /** Persists one setting key/value into `<filesDir>/moemo_settings.db` and notifies any live overlay panel. */
+    @JvmStatic
+    fun settingsSet(context: Context, key: String, value: String): Boolean {
+        val ok = SettingsDb.get(context).put(key, value)
+        if (ok) {
+            settingsRev.incrementAndGet()
+            FloatingService.instance?.notifySettingsChanged(key, value)
+        }
+        return ok
+    }
+
+    internal fun markRunning(value: Boolean) {
+        running = value
+    }
+}

@@ -1,0 +1,209 @@
+//! The JNI bridge to the `dev.moemo.overlay` AAR: start, stop, query and
+//! permission guidance for the floating ball. The Kotlin side owns the
+//! window and the drawing; Rust only forwards the app's calls.
+
+use jni::{
+    JavaVM,
+    objects::{JClass, JObject, JString, JValue},
+};
+
+const CLASS: &str = "dev/moemo/overlay/MoemoFloating";
+
+fn with_env<T>(f: impl FnOnce(&mut jni::JNIEnv<'_>) -> Result<T, String>) -> Result<T, String> {
+    let context = ndk_context::android_context();
+    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }
+        .map_err(|e| format!("overlay: bad JavaVM: {e}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|e| format!("overlay: cannot attach the thread: {e}"))?;
+    f(&mut env)
+}
+
+/// `FindClass` from a native thread uses the boot class loader, which does not
+/// see an app's `classes2.dex`; the context's own loader does.
+fn app_class<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    context: &JObject<'local>,
+) -> Result<JClass<'local>, String> {
+    let loader = env
+        .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+        .map_err(|e| format!("overlay: getClassLoader: {e}"))?
+        .l()
+        .map_err(|e| format!("overlay: getClassLoader returned no object: {e}"))?;
+    let name = env
+        .new_string(CLASS.replace('/', "."))
+        .map_err(|e| format!("overlay: class name: {e}"))?;
+    let class = env
+        .call_method(
+            &loader,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[JValue::Object(&name)],
+        )
+        .map_err(|e| format!("overlay: loadClass {CLASS}: {e}"))?
+        .l()
+        .map_err(|e| format!("overlay: loadClass returned no class: {e}"))?;
+    Ok(JClass::from(class))
+}
+
+fn call_bool(name: &str, signature: &str) -> Result<bool, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        env.call_static_method(class, name, signature, &[])
+            .map_err(|e| format!("overlay: {name}: {e}"))?
+            .z()
+            .map_err(|e| format!("overlay: {name} returned no bool: {e}"))
+    })
+}
+
+fn with_context(name: &str, signature: &str) -> Result<bool, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        env.call_static_method(class, name, signature, &[JValue::Object(&object)])
+            .map_err(|e| format!("overlay: {name}: {e}"))?
+            .z()
+            .map_err(|e| format!("overlay: {name} returned no bool: {e}"))
+    })
+}
+
+/// The ball's look while a slider is still moving: applied, never stored.
+pub fn overlay_preview(size_dp: f32, radius_pct: f32) -> Result<bool, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        env.call_static_method(
+            class,
+            "preview",
+            "(Landroid/content/Context;FF)Z",
+            &[
+                JValue::Object(&object),
+                JValue::Float(size_dp),
+                JValue::Float(radius_pct),
+            ],
+        )
+        .map_err(|e| format!("overlay: preview: {e}"))?
+        .z()
+        .map_err(|e| format!("overlay: preview returned no bool: {e}"))
+    })
+}
+
+pub fn overlay_start() -> Result<bool, String> {
+    with_context("start", "(Landroid/content/Context;)Z")
+}
+
+pub fn overlay_stop() -> Result<bool, String> {
+    with_context("stop", "(Landroid/content/Context;)Z")
+}
+
+pub fn overlay_running() -> Result<bool, String> {
+    call_bool("isRunning", "()Z")
+}
+
+pub fn overlay_can_draw() -> Result<bool, String> {
+    with_context("canDraw", "(Landroid/content/Context;)Z")
+}
+
+pub fn overlay_request_permission() -> Result<bool, String> {
+    with_context("requestPermission", "(Landroid/content/Context;)Z")
+}
+
+/// The ball's size (dp), corner radius (0–100% of half its side) and icon
+/// path (`""` for the default face), pushed to the running ball too.
+pub fn overlay_configure(size_dp: f32, radius_pct: f32, icon: &str) -> Result<bool, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let icon = env
+            .new_string(icon)
+            .map_err(|e| format!("overlay: icon path: {e}"))?;
+        env.call_static_method(
+            class,
+            "configure",
+            "(Landroid/content/Context;FFLjava/lang/String;)Z",
+            &[
+                JValue::Object(&object),
+                JValue::Float(size_dp),
+                JValue::Float(radius_pct),
+                JValue::Object(&icon),
+            ],
+        )
+        .map_err(|e| format!("overlay: configure: {e}"))?
+        .z()
+        .map_err(|e| format!("overlay: configure returned no bool: {e}"))
+    })
+}
+
+/// Reads all persisted settings from Android `<filesDir>/moemo_settings.db` as JSON.
+pub fn settings_get_all() -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let raw = env
+            .call_static_method(
+                class,
+                "settingsGetAll",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&object)],
+            )
+            .map_err(|e| format!("overlay: settingsGetAll: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: settingsGetAll returned no object: {e}"))?;
+        if raw.is_null() {
+            return Ok("{}".to_string());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: settingsGetAll decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}
+
+/// Persists a single setting in `<filesDir>/moemo_settings.db` and notifies any live overlay panel.
+pub fn settings_set(key: &str, value: &str) -> Result<bool, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let jkey = env
+            .new_string(key)
+            .map_err(|e| format!("overlay: settingsSet key: {e}"))?;
+        let jval = env
+            .new_string(value)
+            .map_err(|e| format!("overlay: settingsSet value: {e}"))?;
+        env.call_static_method(
+            class,
+            "settingsSet",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[
+                JValue::Object(&object),
+                JValue::Object(&jkey),
+                JValue::Object(&jval),
+            ],
+        )
+        .map_err(|e| format!("overlay: settingsSet: {e}"))?
+        .z()
+        .map_err(|e| format!("overlay: settingsSet returned no bool: {e}"))
+    })
+}
+
+/// Returns the monotonic settings revision counter from Android `MoemoFloating`.
+pub fn settings_version() -> Result<i64, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        env.call_static_method(class, "settingsVersion", "()J", &[])
+            .map_err(|e| format!("overlay: settingsVersion: {e}"))?
+            .j()
+            .map_err(|e| format!("overlay: settingsVersion returned no long: {e}"))
+    })
+}

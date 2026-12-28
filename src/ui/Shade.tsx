@@ -1,17 +1,34 @@
-// The gradient that fades the grid's bottom edge into the paper.
-//
-// Here the literals stay: token("paper") only gives us `#rrggbbaa`, and these
-// stops are written as `rgba(r,g,b,a)` built from an RGB triple. Writing them
-// from the token would mean 8-digit-hex stops (`#f8f7f400`, …), which nsh's
-// gradient parser is documented to take as CSS colors but no doc sample shows
-// spelled that way, and the app was not run to confirm it — so the gradient is
-// left exactly as it renders today, to be collapsed onto token("paper") once
-// 8-digit-hex stops are confirmed on every platform. `PAPER` is the RGB triple
-// of the theme's `paper` (`#f8f7f4`).
+// The gradient that fades the grid's bottom edge smoothly into the active Material 3 surface,
+// dynamically tracking both light/dark color schemes and seed palette changes.
 
-import { View } from "nsh";
+import { colorScheme, token, View } from "nsh";
+import { M3 } from "nsh-m3";
+import { effectiveSeedColor, schemeSignal } from "./state";
 
-const PAPER = "248,247,244";
+function surfaceRgbTriple(): string {
+  // Track colorScheme(), effectiveSeedColor(), and schemeSignal() so the gradient
+  // recomputes synchronously on light/dark, seed color, or scheme variant changes.
+  const dark = colorScheme() === "dark";
+  const palette = M3.theme({
+    seed: effectiveSeedColor(),
+    scheme: schemeSignal(),
+  }).cssVars[dark ? "dark" : "light"];
+  const hex = (palette["m3-surface"] ?? token("m3-surface")).trim();
+  if (hex.startsWith("#") && (hex.length === 7 || hex.length === 9)) {
+    const r = Number.parseInt(hex.slice(1, 3), 16);
+    const g = Number.parseInt(hex.slice(3, 5), 16);
+    const b = Number.parseInt(hex.slice(5, 7), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `${r},${g},${b}`;
+    }
+  }
+  return dark ? "20,18,24" : "253,247,255";
+}
+
+function surfaceGradient(): string {
+  const rgb = surfaceRgbTriple();
+  return `linear-gradient(to bottom, rgba(${rgb},0), rgba(${rgb},0.22) 38%, rgba(${rgb},0.88))`;
+}
 
 export function Shade() {
   return (
@@ -21,10 +38,9 @@ export function Shade() {
         left: 0,
         right: 0,
         bottom: 0,
-        height: 124,
+        height: 116,
         pointerEvents: "none",
-        backgroundImage:
-          "linear-gradient(to bottom, rgba(" + PAPER + ",0), rgba(" + PAPER + ",0.2) 35%, rgba(" + PAPER + ",0.85))",
+        backgroundImage: surfaceGradient(),
       }}
     />
   );

@@ -3,6 +3,12 @@
 /** Columns per row, by zoom level. */
 export const LEVELS: readonly number[] = [1, 3, 5, 9, 13];
 
+/** Minimum zoom level index allowed in interactive zooming (1 = 3 columns). */
+export const MIN_ZOOM_LEVEL = 1;
+
+/** Maximum zoom level index allowed in interactive zooming (4 = 13 columns). */
+export const MAX_ZOOM_LEVEL = LEVELS.length - 1;
+
 /** Photos in the grid. */
 export const COUNT = 864;
 

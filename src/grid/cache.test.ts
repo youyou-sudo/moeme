@@ -3,7 +3,7 @@
 
 import { expect, test } from "nsh/test";
 import { computeFrame } from "./frame";
-import { canConsumeTierUpgrade, createSlotPool, parkedStyle } from "./Grid";
+import { canConsumeTierUpgrade, createSlotPool, parkedStyle, srcFor } from "./Grid";
 import { createState } from "./state";
 import { geometry, maxScroll } from "./layout";
 import {
@@ -27,6 +27,7 @@ import {
   TIER_S,
   TIER_XS,
   advanceLoadEpoch,
+  applyImportedWallEntries,
   detectMemoryTier,
   estimateTierBytes,
   getHeavyLruBytes,
@@ -467,6 +468,96 @@ test("requestTierNow survives grid scheduleTierLoads and epoch bumps while concu
   } finally {
     while (resolvers.length) resolvers.shift()!();
     photoCacheTestApi.setPrefetchImpl(null);
+    photoCacheTestApi.resetHeavyCache();
+  }
+});
+
+test("animated imported stickers bind tiered animated WebP across all zoom tiers and fallback cleanly", async () => {
+  await loadPhotos();
+  try {
+    applyImportedWallEntries([
+      {
+        id: "st_anim_1",
+        title: "Anim",
+        originalFilename: "anim.webm",
+        originalPath: "/tmp/originals/anim.webm",
+        gifPath: "/tmp/gifs/anim.gif",
+        webpL: "/tmp/webp_l/anim.webp",
+        webpM: "/tmp/webp_m/anim.webp",
+        webpS: "/tmp/webp_s/anim.webp",
+        webpXs: "/tmp/webp_xs/anim.webp",
+        animM: "/tmp/anim_m/anim.webp",
+        animXs: "/tmp/anim_xs/anim.webp",
+        mimeType: "video/webm",
+        fileExt: "webm",
+        fileSize: 1024,
+        width: 320,
+        height: 320,
+        isAnimated: true,
+        frameCount: 24,
+        durationMs: 960,
+        categoryId: null,
+        categoryName: "",
+        isFavorite: false,
+        createdAt: 1,
+      },
+      {
+        id: "st_anim_legacy",
+        title: "LegacyAnim",
+        originalFilename: "legacy.gif",
+        originalPath: "/tmp/originals/legacy.gif",
+        gifPath: "/tmp/gifs/legacy.gif",
+        webpL: "/tmp/webp_l/legacy.webp",
+        webpM: "/tmp/webp_m/legacy.webp",
+        webpS: "/tmp/webp_s/legacy.webp",
+        webpXs: "/tmp/webp_xs/legacy.webp",
+        animM: null,
+        animXs: null,
+        mimeType: "image/gif",
+        fileExt: "gif",
+        fileSize: 1024,
+        width: 320,
+        height: 320,
+        isAnimated: true,
+        frameCount: 20,
+        durationMs: 800,
+        categoryId: null,
+        categoryName: "",
+        isFavorite: false,
+        createdAt: 2,
+      },
+    ]);
+
+    // Visible active tiles bind tiered animated WebP (always animated at every column count):
+    // 1-col/viewer -> webpL, 3/5-col -> animM, 9/13-col -> animXs.
+    expect(srcFor(0, TIER_ORIG, true, false)).toBe("/tmp/webp_l/anim.webp");
+    expect(srcFor(0, TIER_M, true, false)).toBe("/tmp/anim_m/anim.webp");
+    expect(srcFor(0, TIER_S, true, false)).toBe("/tmp/anim_m/anim.webp");
+    expect(srcFor(0, TIER_XS, true, false)).toBe("/tmp/anim_xs/anim.webp");
+
+    // Alternate tier (fading top planeA during pinch) picks a distinct file from opaque planeB.
+    expect(srcFor(0, TIER_ORIG, true, true)).toBe("/tmp/webp_l/anim.webp");
+    expect(srcFor(0, TIER_M, true, true)).toBe("/tmp/anim_xs/anim.webp");
+    expect(srcFor(0, TIER_S, true, true)).toBe("/tmp/anim_m/anim.webp");
+    expect(srcFor(0, TIER_XS, true, true)).toBe("/tmp/anim_m/anim.webp");
+
+    // Stickers not yet backfilled fall back cleanly to animated webpL.
+    expect(srcFor(1, TIER_M, true, false)).toBe("/tmp/webp_l/legacy.webp");
+    expect(srcFor(1, TIER_XS, true, false)).toBe("/tmp/webp_l/legacy.webp");
+    expect(srcFor(1, TIER_M, true, true)).toBe("/tmp/webp_l/legacy.webp");
+
+    // Parked / offscreen / inactive tiles bind static first-frame WebP thumbnails (never animated).
+    expect(srcFor(0, TIER_ORIG, false)).toBe("/tmp/webp_m/anim.webp");
+    expect(srcFor(0, TIER_M, false)).toBe("/tmp/webp_m/anim.webp");
+    expect(srcFor(0, TIER_S, false)).toBe("/tmp/webp_s/anim.webp");
+    expect(srcFor(0, TIER_XS, false)).toBe("/tmp/webp_xs/anim.webp");
+
+    // Idle LRU sweep never strips readyMask from animated stickers.
+    const animSrcId = photos[0].sourceId;
+    sweepHeavyLru(0, 0);
+    expect(readyMask[animSrcId]).toBe(MASK_XS | MASK_S | MASK_M | MASK_ORIG);
+  } finally {
+    applyImportedWallEntries([]);
     photoCacheTestApi.resetHeavyCache();
   }
 });

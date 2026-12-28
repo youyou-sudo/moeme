@@ -1,93 +1,138 @@
-// The date navigator: a panel under the date pill that walks the wall day by day.
-//
-// nsh is fine-grained: a component body runs once, and only signal reads inside
-// JSX expressions (or event handlers) update. So the panel reads hudSignal and
-// langSignal in the JSX, never into a body-level constant.
+// Material 3 Expressive category navigator card under the floating category pill,
+// stepping between category albums or jumping to the full Categories page.
 
-import { Text, View, signal, token } from "nsh";
-import { Button } from "nsh/base";
-import { DAY_COUNT, DAY_SIZE } from "../grid/constants";
+import { signal, Text, token, View } from "nsh";
+import { Button, Card, Divider, Icon, IconButton, M3 } from "nsh-m3";
+import { CATEGORY, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, SELL } from "nsh-m3/icons/outlined";
+import { DAY_SIZE } from "../grid/constants";
 import { engine, hudSignal, langSignal } from "../grid/engine";
-import { formatDate } from "../grid/photos";
 import { strings } from "../i18n";
+import {
+  activeTabSignal,
+  categoriesSignal,
+  categoryForRecord,
+  categoryLabel,
+  isOverlaySurface,
+  searchOpenSignal,
+  selectCategory,
+  type CategoryItem,
+} from "./state";
 
-/** Whether the date navigator panel is open. */
+/** Whether the floating category navigator panel is open. */
 export const datePanelSignal = signal(false);
 
-/** The day the wall's centre record belongs to, read at call time. */
+/** The day group the wall's centre record belongs to, read at call time. */
 export function currentDay(): number {
   return Math.floor(hudSignal().dateIndex / DAY_SIZE);
 }
 
-function NavButton(props: { label: string; disabled: boolean; wide?: boolean; onPress: () => void }) {
-  return (
-    <Button
-      onPress={props.onPress}
-      disabled={props.disabled}
-      focusable
-      accessibilityLabel={props.label}
-      style={{
-        width: props.wide ? 186 : 90,
-        paddingTop: 8,
-        paddingBottom: 8,
-        borderRadius: 12,
-        alignItems: "center",
-        justifyContent: "center",
-        borderWidth: 1,
-        borderColor: token("thumb"),
-        backgroundColor: token("glass-pill"),
-        opacity: props.disabled ? 0.35 : 1,
-      }}
-    >
-      <Text style={{ fontSize: 12, fontWeight: 500, color: token("ink") }}>{props.label}</Text>
-    </Button>
-  );
+function navigableCategories(): readonly CategoryItem[] {
+  const all = categoriesSignal();
+  const nonEmpty = all.filter((c) => c.count > 0);
+  return nonEmpty.length > 0 ? nonEmpty : all;
+}
+
+function currentCategoryIndex(): number {
+  const list = navigableCategories();
+  const cat = categoryForRecord(hudSignal().dateIndex);
+  return Math.max(0, list.findIndex((c) => c.id === cat.id));
+}
+
+function jumpToCategoryIndex(index: number) {
+  const list = navigableCategories();
+  if (list.length === 0) return;
+  const clamped = Math.max(0, Math.min(list.length - 1, index));
+  const target = list[clamped];
+  selectCategory(target.id);
+  if (target.count > 0) {
+    engine.jumpToIndex(target.startIndex);
+  }
 }
 
 export function DatePicker() {
   return (
-    <View
+    <Card
       role="group"
-      accessibilityLabel={strings(langSignal()).datePicker}
+      accessibilityLabel={strings(langSignal()).categoryPicker}
+      variant="elevated"
+      shape="extraLarge"
+      elevation="level3"
+      containerColor="surfaceContainerHigh"
       style={{
         position: "absolute",
-        top: 55,
+        top: 52,
         left: 16,
-        width: 206,
-        paddingTop: 10,
-        paddingBottom: 10,
-        paddingLeft: 10,
-        paddingRight: 10,
-        borderRadius: 16,
-        borderWidth: 1,
-        borderColor: token("hairline-pill"),
-        backgroundColor: token("glass-hud"),
-        boxShadow: "0 8px 24px " + token("shadow-dock"),
-        gap: 8,
+        width: 244,
+        padding: 14,
+        gap: 10,
       }}
     >
-      <Text style={{ fontSize: 13, fontWeight: 600, color: token("ink"), textAlign: "center" }}>
-        {formatDate(currentDay() * DAY_SIZE, langSignal())}
-      </Text>
-      <View style={{ flexDirection: "row", gap: 6 }}>
-        {/* Dates run backwards down the list: the previous day is the next records. */}
-        <NavButton
-          label={strings(langSignal()).previousDay}
-          disabled={currentDay() + 1 >= DAY_COUNT}
-          onPress={() => engine.jumpToDate(currentDay() + 1)}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+          <Icon source={SELL} size={18} color="primary" />
+          <Text
+            style={{
+              ...M3.typography("titleSmallEmphasized"),
+              color: token("m3-on-surface"),
+            }}
+          >
+            {categoryLabel(navigableCategories()[currentCategoryIndex()], langSignal())}
+          </Text>
+        </View>
+        <IconButton
+          variant="tonal"
+          size="extraSmall"
+          accessibilityLabel={strings(langSignal()).openCategories}
+          onPress={() => {
+            datePanelSignal.set(false);
+            if (isOverlaySurface()) {
+              searchOpenSignal.set(true);
+            } else {
+              activeTabSignal.set("categories");
+            }
+          }}
+        >
+          <Icon source={CATEGORY} size={16} />
+        </IconButton>
+      </View>
+      <Divider />
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Button
+          variant="tonal"
+          size="extraSmall"
+          shape="round"
+          label={strings(langSignal()).previousCategory}
+          leadingIcon={<Icon source={CHEVRON_LEFT} size={16} />}
+          disabled={currentCategoryIndex() <= 0}
+          onPress={() => jumpToCategoryIndex(currentCategoryIndex() - 1)}
+          style={{ flex: 1 }}
         />
-        <NavButton
-          label={strings(langSignal()).nextDay}
-          disabled={currentDay() <= 0}
-          onPress={() => engine.jumpToDate(currentDay() - 1)}
+        <Button
+          variant="tonal"
+          size="extraSmall"
+          shape="round"
+          label={strings(langSignal()).nextCategory}
+          trailingIcon={<Icon source={CHEVRON_RIGHT} size={16} />}
+          disabled={currentCategoryIndex() + 1 >= navigableCategories().length}
+          onPress={() => jumpToCategoryIndex(currentCategoryIndex() + 1)}
+          style={{ flex: 1 }}
         />
       </View>
-      <NavButton
+      <Button
+        variant="filled"
+        size="small"
+        shape="round"
         label={strings(langSignal()).done}
-        disabled={false}
-        wide
+        leadingIcon={<Icon source={CHECK} size={18} />}
         onPress={() => datePanelSignal.set(false)}
       />
-    </View>
+    </Card>
   );
 }

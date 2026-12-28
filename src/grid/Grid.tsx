@@ -15,7 +15,9 @@ import {
   cleanup,
   createAnimatedValue,
   token,
+  type AnimatedNode,
   type ImageStyle,
+  type ViewStyle,
 } from "nsh";
 import { frameSignal } from "./engine";
 import type { Focal, Frame, Plane, Ring, Tile } from "./frame";
@@ -26,8 +28,10 @@ import {
   TIER_M,
   TIER_ORIG,
   TIER_XS,
+  animatedAssetForSource,
   assetForTier,
   hasFailedTier,
+  isAnimatedSource,
   photos,
   readyMask,
   releaseTier,
@@ -99,6 +103,11 @@ function tryConsumeUpgrade(targetTier: number): boolean {
 /** The crop point per record, as CSS object-position. Built once per record. */
 const positions: string[] = [];
 
+/** Clears cached object-position strings after dynamic imports shift `photos[]` indices. */
+export function resetGridStyleCaches(): void {
+  positions.length = 0;
+}
+
 function positionOf(index: number, photo: { cropX: number; cropY: number }): string {
   const cached = positions[index];
   if (cached !== undefined) return cached;
@@ -119,9 +128,9 @@ const FOCAL_BASE = 200;
  * `1x1`: Android's native image loader downsamples newly bound `src` bitmaps to the view's
  * current laid-out size, so recycling a `1x1` parked view before relayout causes newly
  * appearing perimeter tiles during pinch to decode at ~3x3 px and stay blurry. */
-const parkedStyleCache = new Map<string, ImageStyle>();
+const parkedStyleCache = new Map<string, ViewStyle>();
 
-export function parkedStyle(width: number, height: number): ImageStyle {
+export function parkedStyle(width: number, height: number): ViewStyle {
   const w = width > 0 ? width : FOCAL_BASE;
   const h = height > 0 ? height : FOCAL_BASE;
   const key = w + "x" + h;
@@ -135,6 +144,7 @@ export function parkedStyle(width: number, height: number): ImageStyle {
       width: w,
       height: h,
       opacity: 0,
+      overflow: "hidden",
       transform: [{ translateX: -9999 }, { translateY: -9999 }],
     };
     parkedStyleCache.set(key, cached);
@@ -142,11 +152,20 @@ export function parkedStyle(width: number, height: number): ImageStyle {
   return cached;
 }
 
-const FOCAL_PARKED_STYLE = parkedStyle(FOCAL_BASE, FOCAL_BASE);
+const FOCAL_PARKED_STYLE: ImageStyle = {
+  position: "absolute",
+  left: 0,
+  top: 0,
+  width: FOCAL_BASE,
+  height: FOCAL_BASE,
+  opacity: 0,
+  transform: [{ translateX: -9999 }, { translateY: -9999 }],
+};
 
 /** The focal photograph's style, positioned and scaled purely on the compositor. */
-function focalStyle(focal: Focal): ImageStyle {
-  const photo = photos[focal.index];
+function focalStyle(focal: Focal, offset: number): ImageStyle {
+  const photoIndex = focal.index + offset;
+  const photo = photos[photoIndex];
   const size = photo ? sizes[photo.sourceId] : undefined;
   if (!photo || !size || !size.width || !size.height || focal.w <= 0 || focal.h <= 0) {
     return FOCAL_PARKED_STYLE;
@@ -166,13 +185,29 @@ function focalStyle(focal: Focal): ImageStyle {
       { scaleY: focal.h / FOCAL_BASE },
     ],
     objectFit: "cover",
-    objectPosition: positionOf(focal.index, photo),
+    objectPosition: positionOf(photoIndex, photo),
   };
 }
 
-export function srcFor(index: number, tier: number) {
+/**
+ * Resolves the `<Image src>` for `index` at `tier`.
+ * - When `playAnimated` is true (active visible grid tiles across ALL column counts 3/5/9/13
+ *   and the full-screen PhotoViewer), animated stickers always bind an infinite-looping
+ *   animated WebP matched to the current grid tier (`webpL` for 1-col/viewer, `animM` 160px
+ *   for 3/5-col, `animXs` 72px for 9/13-col and active pinch morphing).
+ * - When `playAnimated` is false (parked slots, invisible pre-warm planes, inactive background
+ *   tabs, or FocalView mid-pinch), animated stickers bind a static thumbnail (`TIER_M..TIER_XS`)
+ *   so offscreen views never share or pause `AnimatedImageDrawable` instances.
+ */
+export function srcFor(index: number, tier: number, playAnimated = true, alternate = false) {
   const photo = photos[index];
   if (!photo) return undefined;
+  if (isAnimatedSource(photo.sourceId)) {
+    if (playAnimated) {
+      return animatedAssetForSource(photo.sourceId, tier, alternate) ?? assetForTier(photo.sourceId, tier);
+    }
+    return assetForTier(photo.sourceId, Math.max(tier, TIER_M));
+  }
   return assetForTier(photo.sourceId, tier);
 }
 
@@ -216,7 +251,7 @@ export interface PooledSlot {
  * Per-plane tile slot pool with zero-flash ready-tier binding, per-frame upgrade
  * budgeting, and LRU refCount lifecycle management.
  */
-export function createSlotPool() {
+export function createSlotPool(offset = 0) {
   let slots: PooledSlot[] = [];
   let nextId = 0;
 
@@ -246,7 +281,7 @@ export function createSlotPool() {
           same = false;
           break;
         }
-        const readyTier = resolveReadyTier(incoming[i].index, desiredTier, true);
+        const readyTier = resolveReadyTier(incoming[i].index + offset, desiredTier, true);
         if (readyTier < slot.tier) {
           if (canConsumeTierUpgrade(readyTier, frameTier0Upgrades, frameTier1Upgrades, upgradesAllowed, tier0UpgradesAllowed)) {
             same = false;
@@ -272,7 +307,8 @@ export function createSlotPool() {
       const match = slot.tile !== null ? incomingMap.get(slot.tile.key) : undefined;
       if (match !== undefined) {
         seen.add(match.key);
-        const readyTier = resolveReadyTier(match.index, desiredTier, true);
+        const photoIndex = match.index + offset;
+        const readyTier = resolveReadyTier(photoIndex, desiredTier, true);
         let nextTier = slot.tier;
         if (slot.tile === match) {
           // Surviving tile: only upgrade smoothly within tier-specific per-frame budget.
@@ -291,11 +327,11 @@ export function createSlotPool() {
           next.push(slot);
         } else {
           releaseSlot(slot);
-          retainTier(match.index, nextTier);
+          retainTier(photoIndex, nextTier);
           next.push({
             slotKey: slot.slotKey,
             tile: match,
-            lastIndex: match.index,
+            lastIndex: photoIndex,
             lastWidth: match.width,
             lastHeight: match.height,
             tier: nextTier,
@@ -312,27 +348,28 @@ export function createSlotPool() {
     for (let i = 0; i < incoming.length; i++) {
       const tile = incoming[i];
       if (seen.has(tile.key)) continue;
-      const readyTier = resolveReadyTier(tile.index, desiredTier, true);
+      const photoIndex = tile.index + offset;
+      const readyTier = resolveReadyTier(photoIndex, desiredTier, true);
       if (freeCursor < freeIdx.length) {
         const idx = freeIdx[freeCursor++];
         const old = next[idx];
         releaseSlot(old);
-        retainTier(tile.index, readyTier);
+        retainTier(photoIndex, readyTier);
         next[idx] = {
           slotKey: old.slotKey,
           tile,
-          lastIndex: tile.index,
+          lastIndex: photoIndex,
           lastWidth: tile.width,
           lastHeight: tile.height,
           tier: readyTier,
           retained: true,
         };
       } else {
-        retainTier(tile.index, readyTier);
+        retainTier(photoIndex, readyTier);
         next.push({
           slotKey: "s" + (nextId++),
           tile,
-          lastIndex: tile.index,
+          lastIndex: photoIndex,
           lastWidth: tile.width,
           lastHeight: tile.height,
           tier: readyTier,
@@ -383,13 +420,19 @@ export function createSlotPool() {
   return { sync, releaseAll };
 }
 
-/** Cached tile style per Tile object (opacity === 1 fast path). */
-const tileStyleCache = new WeakMap<Tile, ImageStyle>();
+/** Cached tile wrapper box style per Tile object (plane-level AnimatedValue drives crossfade opacity).
+ * Wrapping animated `<Image>` tiles inside their own positioned `<View>` with `overflow: "hidden"`
+ * ensures Android NSH's `Mounter.inSight(imageBox)` (`parent.getGlobalVisibleRect()`) checks the
+ * tile's actual on-screen coordinates `[tile.left, tile.top - scroll]` rather than `PlaneView`'s
+ * `W x H` inner container (which translates to `-scroll` and falls outside `[0, H]` whenever
+ * `scroll >= H`, causing `ImageBox.invalidateDrawable` to stop animations below the first screen). */
+const tileBoxStyleCache = new WeakMap<Tile, ViewStyle>();
 
-function tileStyle(tile: Tile, opacity: number): ImageStyle {
-  let base = tileStyleCache.get(tile);
+function tileBoxStyle(tile: Tile, offset: number): ViewStyle {
+  let base = tileBoxStyleCache.get(tile);
   if (base === undefined) {
-    const photo = photos[tile.index];
+    const photoIndex = tile.index + offset;
+    const photo = photos[photoIndex];
     const size = photo ? sizes[photo.sourceId] : undefined;
     if (!photo || !size || !size.width || !size.height || tile.width <= 0 || tile.height <= 0) {
       // Never cache parked style for a Tile: on cold start before loadPhotos() finishes,
@@ -404,23 +447,119 @@ function tileStyle(tile: Tile, opacity: number): ImageStyle {
       width: tile.width,
       height: tile.height,
       opacity: 1,
+      overflow: "hidden",
+      transform: [{ translateX: tile.left }, { translateY: tile.top }],
+    };
+    tileBoxStyleCache.set(tile, base);
+  }
+  return base;
+}
+
+const parkedImageStyleCache = new Map<string, ImageStyle>();
+
+function parkedImageStyle(width: number, height: number): ImageStyle {
+  const w = width > 0 ? width : FOCAL_BASE;
+  const h = height > 0 ? height : FOCAL_BASE;
+  const key = w + "x" + h;
+  let cached = parkedImageStyleCache.get(key);
+  if (cached === undefined) {
+    if (parkedImageStyleCache.size >= 64) parkedImageStyleCache.clear();
+    cached = {
+      position: "absolute",
+      left: 0,
+      top: 0,
+      width: w,
+      height: h,
+      opacity: 0,
+      transform: [{ translateX: -9999 }, { translateY: -9999 }],
+    };
+    parkedImageStyleCache.set(key, cached);
+  }
+  return cached;
+}
+
+/** Cached direct `<Image>` style for static (non-animated) tiles — eliminates the extra
+ * wrapper `<View>` and halves native View/RenderNode count for static stickers.
+ * Crossfade opacity is applied per leaf `<Image>` (zero full-screen saveLayer FBO and no
+ * `PlaneView` `[0,0,W,H]` clipping when scrolled/scaled). */
+const staticTileStyleCache = new WeakMap<Tile, ImageStyle>();
+
+function staticTileImageStyle(tile: Tile, offset: number, opacity: number): ImageStyle {
+  let base = staticTileStyleCache.get(tile);
+  if (base === undefined) {
+    const photoIndex = tile.index + offset;
+    const photo = photos[photoIndex];
+    const size = photo ? sizes[photo.sourceId] : undefined;
+    if (!photo || !size || !size.width || !size.height || tile.width <= 0 || tile.height <= 0) {
+      return parkedImageStyle(tile.width, tile.height);
+    }
+    base = {
+      position: "absolute",
+      left: 0,
+      top: 0,
+      width: tile.width,
+      height: tile.height,
+      opacity: 1,
       transform: [{ translateX: tile.left }, { translateY: tile.top }],
       objectFit: "cover",
-      objectPosition: positionOf(tile.index, photo),
+      objectPosition: positionOf(photoIndex, photo),
     };
-    tileStyleCache.set(tile, base);
+    staticTileStyleCache.set(tile, base);
   }
   if (opacity >= 0.995) return base;
-  // Disjoint leaf ImageView alpha: Android applies Paint.setAlpha() directly with ZERO
-  // full-screen Scratch RenderTarget saveLayer FBO. Quantize to 64 steps to skip micro-diffs.
   const alpha = opacity <= 0.005 ? 0 : Math.round(opacity * 64) / 64;
   return { ...base, opacity: alpha };
 }
 
-/** One photograph: a single leaf Image view with permanent TIER_XS placeholder,
- * or a flat placeholder box when even that tier failed to load. */
-function TileView(props: { slot: PooledSlot; opacity: number }) {
-  const index = props.slot.tile ? props.slot.tile.index : props.slot.lastIndex;
+/** Per-plane animated-tile `<Image>` style cache keyed by `(opacityAnim, objectPosition)`.
+ * Binding `PlaneView`'s `AnimatedValue` directly on each leaf `<Image>` (whose parent is the
+ * tile's own on-screen `<View>`, so `Mounter.inSight` stays true at any scroll depth) drives
+ * native `ImageBox.setAlpha()` with zero per-frame JS allocations and zero `saveLayer` FBO. */
+const tileImgStyleByAnim = new WeakMap<AnimatedNode, Map<string, ImageStyle>>();
+
+function tileImageStyle(photoIndex: number, opacityAnim: AnimatedNode): ImageStyle {
+  const photo = photos[photoIndex];
+  const pos = photo ? positionOf(photoIndex, photo) : "50.00% 50.00%";
+  let byPos = tileImgStyleByAnim.get(opacityAnim);
+  if (byPos === undefined) {
+    byPos = new Map<string, ImageStyle>();
+    tileImgStyleByAnim.set(opacityAnim, byPos);
+  }
+  let cached = byPos.get(pos);
+  if (cached === undefined) {
+    if (byPos.size >= 128) byPos.clear();
+    cached = {
+      width: "100%",
+      height: "100%",
+      opacity: opacityAnim,
+      objectFit: "cover",
+      objectPosition: pos,
+    };
+    byPos.set(pos, cached);
+  }
+  return cached;
+}
+
+function slotPhotoIndex(slot: PooledSlot, offset: number): number {
+  return slot.tile ? slot.tile.index + offset : slot.lastIndex;
+}
+
+/** One photograph/sticker:
+ * - Animated stickers wrap `<Image>` in a positioned `<View>` so Android `Mounter.inSight`
+ *   checks tile bounds instead of the scrolled `PlaneView` container, and bind `opacityAnim`
+ *   on the leaf `<Image>` for zero-diff, zero-saveLayer crossfades.
+ * - Static stickers render a single flat positioned `<Image>` (halving View/RenderNode count)
+ *   with quantized leaf opacity during active pinch crossfades. */
+function TileView(props: {
+  slot: PooledSlot;
+  opacity: number;
+  opacityAnim: AnimatedNode;
+  visible: boolean;
+  alternate: boolean;
+  offset: number;
+  active: () => boolean;
+}) {
+  const index = slotPhotoIndex(props.slot, props.offset);
   const photo = photos[index];
   // The flat placeholder is the last resort: only when no tier at all is ready.
   if (
@@ -439,7 +578,7 @@ function TileView(props: { slot: PooledSlot; opacity: number }) {
           top: 0,
           width: w > 0 ? w : FOCAL_BASE,
           height: h > 0 ? h : FOCAL_BASE,
-          backgroundColor: token("secondary"),
+          backgroundColor: token("m3-surface-container-highest"),
           opacity: props.opacity,
           transform: [
             { translateX: tile ? tile.left : -9999 },
@@ -449,51 +588,88 @@ function TileView(props: { slot: PooledSlot; opacity: number }) {
       />
     );
   }
+  const animated = photo !== undefined && isAnimatedSource(photo.sourceId);
+  if (!animated) {
+    return (
+      <Image
+        src={srcFor(index, props.slot.tier, false, false)}
+        placeholder={placeholderFor(index)}
+        fadeDuration={0}
+        style={
+          props.slot.tile
+            ? staticTileImageStyle(props.slot.tile, props.offset, props.opacity)
+            : parkedImageStyle(props.slot.lastWidth, props.slot.lastHeight)
+        }
+      />
+    );
+  }
   return (
-    <Image
-      src={srcFor(index, props.slot.tier)}
-      placeholder={placeholderFor(index)}
-      fadeDuration={0}
+    <View
       style={
         props.slot.tile
-          ? tileStyle(props.slot.tile, props.opacity)
+          ? tileBoxStyle(props.slot.tile, props.offset)
           : parkedStyle(props.slot.lastWidth, props.slot.lastHeight)
       }
-    />
+    >
+      <Image
+        src={srcFor(
+          index,
+          props.slot.tier,
+          props.active() && props.slot.tile !== null && props.visible,
+          props.alternate,
+        )}
+        placeholder={placeholderFor(index)}
+        fadeDuration={0}
+        style={tileImageStyle(index, props.opacityAnim)}
+      />
+    </View>
   );
 }
 
 /** One zoom level:
- * - Outer container stays strictly at opacity 1 (never triggers Android's 11.63 MB
- *   full-screen Scratch RenderTarget saveLayer) and uses display: "none" when opacity <= 0.
- * - Crossfade opacity is applied per disjoint leaf TileView (zero offscreen FBO).
- * - Inner container drives translate/scale through native AnimatedValues. */
-function PlaneView(props: { plane: Plane }) {
-  const pool = createSlotPool();
+ * - Outer and inner containers BOTH stay strictly at opacity 1 (never triggers Android's
+ *   offscreen `saveLayer` bounded to `[0, 0, W, H]`, which would clip tiles outside the first
+ *   screen when scrolled or scaled during pinch crossfades) and NEVER use `display: "none"`
+ *   (`View.GONE`), because Android `<Image>` views under a GONE parent skip layout/decode.
+ * - Pre-warm planes (`opacity <= 0`) park offscreen via compositor `translateX (-99999)`.
+ * - Inner container drives translate/scale through native `AnimatedValue`s; crossfade opacity
+ *   is applied directly on disjoint leaf `<Image>` tiles (via `op.anim` for animated tiles and
+ *   quantized leaf alpha for static tiles). */
+function PlaneView(props: {
+  plane: Plane;
+  frame: () => Frame;
+  offset: number;
+  active: () => boolean;
+}) {
+  const pool = createSlotPool(props.offset);
   cleanup(() => pool.releaseAll());
 
   const tx = makeChannel(0);
   const ty = makeChannel(0);
   const sx = makeChannel(1);
   const sy = makeChannel(1);
+  const op = makeChannel(1);
 
   function syncPlane(plane: Plane): PooledSlot[] {
-    tx.set(plane.left + plane.offsetX);
+    const offscreen = plane.opacity <= 0 ? -99999 : 0;
+    const alpha = plane.opacity <= 0.005 ? 0 : plane.opacity >= 0.995 ? 1 : plane.opacity;
+    tx.set(plane.left + plane.offsetX + offscreen);
     ty.set(plane.top + plane.offsetY);
     sx.set(plane.sx);
     sy.set(plane.sy);
-    return pool.sync(plane, frameSignal());
+    op.set(alpha);
+    return pool.sync(plane, props.frame());
   }
 
   return (
     <View
       style={{
-        display: props.plane.opacity <= 0 ? "none" : "flex",
         position: "absolute",
         left: 0,
         top: 0,
         right: 0,
         bottom: 0,
+        pointerEvents: props.plane.opacity <= 0 ? "none" : "auto",
       }}
     >
       <View
@@ -513,15 +689,26 @@ function PlaneView(props: { plane: Plane }) {
         }}
       >
         <Each of={syncPlane(props.plane)} key={(slot: PooledSlot) => slot.slotKey}>
-          {(slot: () => PooledSlot) => <TileView slot={slot()} opacity={props.plane.opacity} />}
+          {(slot: () => PooledSlot) => (
+            <TileView
+              slot={slot()}
+              opacity={props.plane.opacity}
+              opacityAnim={op.anim}
+              visible={props.plane.opacity > 0.005}
+              alternate={props.frame().morphing && props.plane.opacity < 0.995}
+              offset={props.offset}
+              active={props.active}
+            />
+          )}
         </Each>
       </View>
     </View>
   );
 }
 
-/** The anchored photograph, always bound strictly to a ready tier + resident placeholder. */
-function FocalView(props: { focal: Focal }) {
+/** The anchored photograph during active pinch morphing, bound to a static ready tier so
+ * unmounting FocalView on pinch settle never shares or stops a tile's AnimatedImageDrawable. */
+function FocalView(props: { focal: Focal; offset: number }) {
   let heldIndex = -1;
   let heldTier = -1;
   cleanup(() => {
@@ -529,12 +716,13 @@ function FocalView(props: { focal: Focal }) {
   });
 
   function resolveFocalTier(focal: Focal): number {
+    const photoIndex = focal.index + props.offset;
     const desired = focal.w >= 240 ? 0 : focal.w >= 100 ? 1 : focal.w >= 60 ? 2 : 3;
-    const ready = resolveReadyTier(focal.index, desired, true);
-    if (focal.index !== heldIndex || ready !== heldTier) {
+    const ready = resolveReadyTier(photoIndex, desired, true);
+    if (photoIndex !== heldIndex || ready !== heldTier) {
       if (heldIndex >= 0) releaseTier(heldIndex, heldTier);
-      retainTier(focal.index, ready);
-      heldIndex = focal.index;
+      retainTier(photoIndex, ready);
+      heldIndex = photoIndex;
       heldTier = ready;
     }
     return ready;
@@ -542,10 +730,10 @@ function FocalView(props: { focal: Focal }) {
 
   return (
     <Image
-      src={srcFor(props.focal.index, resolveFocalTier(props.focal))}
-      placeholder={placeholderFor(props.focal.index)}
+      src={srcFor(props.focal.index + props.offset, resolveFocalTier(props.focal), false)}
+      placeholder={placeholderFor(props.focal.index + props.offset)}
       fadeDuration={0}
-      style={focalStyle(props.focal)}
+      style={focalStyle(props.focal, props.offset)}
     />
   );
 }
@@ -569,16 +757,21 @@ function RingView(props: { ring: Ring }) {
 }
 
 /** The mosaic: every plane, then the anchored photograph, then the ring. */
-export function Grid() {
+export function Grid(props: { frame?: () => Frame; offset?: number; active?: () => boolean } = {}) {
+  const getFrame = props.frame ?? frameSignal;
+  const offset = props.offset ?? 0;
+  const isActive = props.active ?? (() => true);
   return (
     <View style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, overflow: "hidden" }}>
-      <Each of={frameSignal().planes} key={(plane: Plane) => plane.key}>
-        {(plane: () => Plane) => <PlaneView plane={plane()} />}
+      <Each of={getFrame().planes} key={(plane: Plane) => plane.key}>
+        {(plane: () => Plane) => (
+          <PlaneView plane={plane()} frame={getFrame} offset={offset} active={isActive} />
+        )}
       </Each>
-      <If when={frameSignal().focal}>
-        {(focal) => <FocalView focal={focal()} />}
+      <If when={getFrame().focal}>
+        {(focal) => <FocalView focal={focal()} offset={offset} />}
       </If>
-      <If when={frameSignal().ring}>
+      <If when={getFrame().ring}>
         {(ring) => <RingView ring={ring()} />}
       </If>
     </View>

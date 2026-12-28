@@ -3,6 +3,36 @@
 
 import { Image, signal, type ImageAsset, type PixelSize } from "nsh";
 import { COUNT, DAY_SIZE, clamp, mod } from "./constants";
+import { resetFrameCaches } from "./frame";
+import { resetGridStyleCaches } from "./Grid";
+
+export type ImageSrc = ImageAsset | string;
+
+export interface ImportedStickerInput {
+  id: string;
+  title: string;
+  originalFilename: string;
+  originalPath: string;
+  gifPath: string | null;
+  webpL: string;
+  webpM: string;
+  webpS: string;
+  webpXs: string;
+  animM?: string | null;
+  animXs?: string | null;
+  mimeType: string;
+  fileExt: string;
+  fileSize: number;
+  width: number;
+  height: number;
+  isAnimated: boolean;
+  frameCount: number;
+  durationMs: number;
+  categoryId: string | null;
+  categoryName: string;
+  isFavorite: boolean;
+  createdAt: number;
+}
 
 import photo00 from "../../assets/photos/photo-00.jpg";
 import photo02 from "../../assets/photos/photo-02.jpg";
@@ -155,7 +185,17 @@ export const thumbXS: ImageAsset[] = [
 /** Default dense thumbnail export (kept for test compatibility). */
 export const thumbAssets: ImageAsset[] = thumbXS;
 
-const TIERS: readonly (readonly ImageAsset[])[] = [assets, thumbM, thumbS, thumbXS];
+const BUNDLED_SOURCE_COUNT = assets.length;
+const tier0Sources: ImageSrc[] = [...assets];
+const tier1Sources: ImageSrc[] = [...thumbM];
+const tier2Sources: ImageSrc[] = [...thumbS];
+const tier3Sources: ImageSrc[] = [...thumbXS];
+const TIERS: readonly ImageSrc[][] = [tier0Sources, tier1Sources, tier2Sources, tier3Sources];
+let totalSourceCount = BUNDLED_SOURCE_COUNT;
+const importedMetaBySource = new Map<number, ImportedStickerInput>();
+
+/** Reactive total record count in `photos[]` (864 bundled + imported stickers). */
+export const wallCountSignal = signal<number>(COUNT);
 
 export const TIER_ORIG = 0;
 export const TIER_M = 1;
@@ -227,8 +267,6 @@ export const MAX_CONCURRENT_LOADS = 2;
 /** Max heavy-tier entries evicted per idle sweep slice so UI thread never stalls. */
 export const MAX_EVICTIONS_PER_SWEEP = 4;
 
-const SOURCE_COUNT = assets.length;
-
 function tierBit(tier: number): number {
   if (tier === TIER_XS) return MASK_XS;
   if (tier === TIER_S) return MASK_S;
@@ -244,24 +282,72 @@ export function tierForLevel(level: number): number {
   return TIER_XS;
 }
 
-/** Returns the ImageAsset for a photo source at the requested quality tier (0..3). */
-export function assetForTier(source: number, tier: number): ImageAsset | undefined {
+/** Returns the ImageSrc (bundled ImageAsset or converted WebP file path) for a photo source at quality tier (0..3). */
+export function assetForTier(source: number, tier: number): ImageSrc | undefined {
   return TIERS[clamp(tier, 0, 3)][source];
 }
 
+export function importedMetaOf(sourceId: number): ImportedStickerInput | undefined {
+  return importedMetaBySource.get(sourceId);
+}
+
+/** True when `sourceId` is an imported animated sticker (GIF, animated WebP, WebM, or AVIF). */
+export function isAnimatedSource(sourceId: number): boolean {
+  return importedMetaBySource.get(sourceId)?.isAnimated === true;
+}
+
 /**
- * The model view of one bundled image: its four tiers and decoded size. Built on
+ * Returns the best infinite-looping animated WebP asset path for an animated sticker source:
+ * - Full-res viewer / 1-col (`TIER_ORIG`): `webpL`
+ * - 3-col / 5-col (`TIER_M`, `TIER_S`): `animM` (160px, <=24f) fallback to `webpL`
+ * - 9-col / 13-col (`TIER_XS`): `animXs` (72px, <=16f) fallback to `animM` -> `webpL`
+ *
+ * When `alternate` is true (used ONLY by the fading top `planeA` during crossfade), picks a
+ * distinct animated tier from the opaque base `planeB` so two live `ImageView`s never share
+ * the same Android `AnimatedImageDrawable` instance (`getConstantState() == null`).
+ */
+export function animatedAssetForSource(
+  sourceId: number,
+  tier: number = TIER_ORIG,
+  alternate = false,
+): ImageSrc | undefined {
+  const meta = importedMetaBySource.get(sourceId);
+  if (!meta || !meta.isAnimated) return undefined;
+  if (alternate) {
+    if (tier <= TIER_ORIG) return meta.webpL;
+    if (tier === TIER_M) return meta.animXs || meta.webpL;
+    return meta.animM || meta.webpL;
+  }
+  if (tier >= TIER_XS) {
+    return meta.animXs || meta.animM || meta.webpL;
+  }
+  if (tier >= TIER_M) {
+    return meta.animM || meta.webpL;
+  }
+  return meta.webpL;
+}
+
+export function importedMetaForRecord(photoIndex: number): ImportedStickerInput | undefined {
+  const photo = photos[photoIndex];
+  if (!photo) return undefined;
+  return importedMetaBySource.get(photo.sourceId);
+}
+
+/**
+ * The model view of one image source: its four tiers and decoded size. Built on
  * demand (not cached): the hot path keeps using the flat TIERS arrays above.
  */
 export function sourceOf(sourceId: number): PhotoSource | undefined {
-  if (sourceId < 0 || sourceId >= SOURCE_COUNT) return undefined;
+  if (sourceId < 0 || sourceId >= totalSourceCount) return undefined;
   const size = sizes[sourceId];
-  const asset = assets[sourceId];
+  const t0 = tier0Sources[sourceId];
+  const fallbackW = sourceId < BUNDLED_SOURCE_COUNT ? assets[sourceId].size.width : 256;
+  const fallbackH = sourceId < BUNDLED_SOURCE_COUNT ? assets[sourceId].size.height : 256;
   return {
     id: sourceId,
-    tiers: [asset, thumbM[sourceId], thumbS[sourceId], thumbXS[sourceId]],
-    width: size && size.width > 0 ? size.width : asset.size.width,
-    height: size && size.height > 0 ? size.height : asset.size.height,
+    tiers: [t0, tier1Sources[sourceId], tier2Sources[sourceId], tier3Sources[sourceId]],
+    width: size && size.width > 0 ? size.width : fallbackW,
+    height: size && size.height > 0 ? size.height : fallbackH,
   };
 }
 
@@ -282,8 +368,8 @@ export interface PhotoRecord {
 /** One real image, with its four quality tiers. */
 export interface PhotoSource {
   id: number;
-  /** [original, 256px, 144px, 72px] */
-  tiers: readonly ImageAsset[];
+  /** [original/webp_l, 256px webp_m, 144px webp_s, 72px webp_xs] */
+  tiers: readonly ImageSrc[];
   width: number;
   height: number;
 }
@@ -306,23 +392,52 @@ export function bundledCollection(): PhotoCollection {
 /** prefix[0] = 0, prefix[i + 1] = prefix[i] + photos[i].ratio. */
 export const prefix: number[] = [0];
 
-/** Decoded pixel size per bundled photograph. */
+/** Decoded pixel size per source photograph. */
 export const sizes: PixelSize[] = [];
+const bundledSizes: PixelSize[] = [];
+
+const INITIAL_SOURCE_CAP = Math.max(256, BUNDLED_SOURCE_COUNT);
 
 /** Synchronous readiness bitmask per source (MASK_XS | MASK_S | MASK_M | MASK_ORIG). */
-export const readyMask = new Uint8Array(SOURCE_COUNT);
+export let readyMask = new Uint8Array(INITIAL_SOURCE_CAP);
 /** Bumped whenever a heavy tier becomes ready: views read it to swap in sharper images. */
 export const tierReadySignal = signal(0);
 /** In-flight decode bitmask per source. */
-const loadingMask = new Uint8Array(SOURCE_COUNT);
+let loadingMask = new Uint8Array(INITIAL_SOURCE_CAP);
 /** Active view binding refCount per (source * 4 + tier). Entries with refCount > 0 cannot be evicted. */
-const refCounts = new Int32Array(SOURCE_COUNT * 4);
+let refCounts = new Int32Array(INITIAL_SOURCE_CAP * 4);
 /** Heavy-tier decode attempts per (source * 4 + tier), capped by MAX_LOAD_ATTEMPTS. */
-const loadAttempts = new Uint8Array(SOURCE_COUNT * 4);
+let loadAttempts = new Uint8Array(INITIAL_SOURCE_CAP * 4);
 /** Heavy tiers whose last attempt failed; the fallback chain steps down past them. */
-const failedMask = new Uint8Array(SOURCE_COUNT);
+let failedMask = new Uint8Array(INITIAL_SOURCE_CAP);
 /** The most times one (source, tier) heavy decode is attempted before it is given up. */
 export const MAX_LOAD_ATTEMPTS = 2;
+
+function ensureSourceCapacity(needed: number): void {
+  if (needed <= readyMask.length) return;
+  let cap = readyMask.length;
+  while (cap < needed) cap *= 2;
+
+  const nextReady = new Uint8Array(cap);
+  nextReady.set(readyMask);
+  readyMask = nextReady;
+
+  const nextLoading = new Uint8Array(cap);
+  nextLoading.set(loadingMask);
+  loadingMask = nextLoading;
+
+  const nextFailed = new Uint8Array(cap);
+  nextFailed.set(failedMask);
+  failedMask = nextFailed;
+
+  const nextRefs = new Int32Array(cap * 4);
+  nextRefs.set(refCounts);
+  refCounts = nextRefs;
+
+  const nextAttempts = new Uint8Array(cap * 4);
+  nextAttempts.set(loadAttempts);
+  loadAttempts = nextAttempts;
+}
 
 interface LruEntry {
   src: number;
@@ -487,7 +602,7 @@ export function sweepHeavyLru(
   let evicted = 0;
   for (const [key, entry] of heavyLru) {
     if (heavyLruBytes <= lowWatermark || evicted >= maxEvictions) break;
-    if (refCounts[key] > 0) continue;
+    if (refCounts[key] > 0 || isAnimatedSource(entry.src)) continue;
     heavyLru.delete(key);
     heavyLruBytes = Math.max(0, heavyLruBytes - entry.bytes);
     readyMask[entry.src] &= ~tierBit(entry.tier);
@@ -530,17 +645,30 @@ interface QueuedTask {
   pinned?: boolean;
 }
 
-type PrefetchFn = (asset: ImageAsset) => Promise<void>;
+type PrefetchFn = (asset: ImageSrc) => Promise<void>;
 
 let prefetchImpl: PrefetchFn = (asset) => Image.prefetch(asset);
 let currentEpoch = 0;
 let pendingQueue: QueuedTask[] = [];
 let activeLoads = 0;
 let onReadyListener: (() => void) | null = null;
+const tierReadyListeners = new Set<() => void>();
 let droppedStaleTasks = 0;
 
 export function setOnTierReadyListener(fn: (() => void) | null): void {
   onReadyListener = fn;
+}
+
+export function addTierReadyListener(fn: () => void): () => void {
+  tierReadyListeners.add(fn);
+  return () => {
+    tierReadyListeners.delete(fn);
+  };
+}
+
+function notifyTierReady(): void {
+  onReadyListener?.();
+  for (const fn of tierReadyListeners) fn();
 }
 
 /** Increments the decode epoch so older queued tasks are discarded before decoding. */
@@ -575,7 +703,7 @@ function pumpDecodeQueue(): void {
       .then(() => {
         loadingMask[task.src] &= ~bit;
         markHeavyReady(task.src, task.tier);
-        onReadyListener?.();
+        notifyTierReady();
       })
       .catch(() => {
         loadingMask[task.src] &= ~bit;
@@ -583,7 +711,7 @@ function pumpDecodeQueue(): void {
         // Only failures spend the retry budget.
         loadAttempts[attemptKey]++;
         // Let the views fall back to a lower ready tier now, not at the next frame.
-        onReadyListener?.();
+        notifyTierReady();
       })
       .finally(() => {
         activeLoads--;
@@ -609,6 +737,7 @@ export function scheduleTierLoads(
     const photo = photos[req.photoIndex];
     if (!photo) continue;
     const src = photo.sourceId;
+    if (isAnimatedSource(src)) continue;
     const bit = tierBit(req.tier);
     if ((readyMask[src] & bit) || (loadingMask[src] & bit)) continue;
     const key = lruKey(src, req.tier);
@@ -645,8 +774,10 @@ export const photoCacheTestApi = {
     pendingQueue = [];
     activeLoads = 0;
     droppedStaleTasks = 0;
-    for (let i = 0; i < SOURCE_COUNT; i++) {
-      readyMask[i] &= (MASK_XS | MASK_S);
+    for (let i = 0; i < totalSourceCount; i++) {
+      readyMask[i] = isAnimatedSource(i)
+        ? (MASK_XS | MASK_S | MASK_M | MASK_ORIG)
+        : (readyMask[i] & (MASK_XS | MASK_S));
       loadingMask[i] = 0;
     }
   },
@@ -668,7 +799,7 @@ export const photoCacheTestApi = {
  * replacing the grid's own center-first schedule. */
 export function requestTierNow(photoIndex: number, tier: number): void {
   const photo = photos[photoIndex];
-  if (!photo) return;
+  if (!photo || isAnimatedSource(photo.sourceId)) return;
   const bit = tierBit(tier);
   if ((readyMask[photo.sourceId] & bit) || (loadingMask[photo.sourceId] & bit)) return;
   const key = lruKey(photo.sourceId, tier);
@@ -681,6 +812,127 @@ export function requestTierNow(photoIndex: number, tier: number): void {
 }
 
 let loadPromise: Promise<void> | null = null;
+let bundledLoaded = false;
+let pendingImportedEntries: readonly ImportedStickerInput[] | null = null;
+
+function rebuildWallRecords(orderedImported: readonly ImportedStickerInput[]): void {
+  ensureSourceCapacity(BUNDLED_SOURCE_COUNT + orderedImported.length);
+
+  for (const [key, entry] of heavyLru) {
+    if (entry.src >= BUNDLED_SOURCE_COUNT) {
+      heavyLru.delete(key);
+      heavyLruBytes = Math.max(0, heavyLruBytes - entry.bytes);
+    }
+  }
+  pendingQueue = pendingQueue.filter((t) => t.src < BUNDLED_SOURCE_COUNT);
+
+  const prevTotal = totalSourceCount;
+  totalSourceCount = BUNDLED_SOURCE_COUNT + orderedImported.length;
+  const clearEnd = Math.max(prevTotal, totalSourceCount);
+  for (let s = BUNDLED_SOURCE_COUNT; s < clearEnd; s++) {
+    readyMask[s] = 0;
+    loadingMask[s] = 0;
+    failedMask[s] = 0;
+    const base = s * 4;
+    refCounts[base] = 0;
+    refCounts[base + 1] = 0;
+    refCounts[base + 2] = 0;
+    refCounts[base + 3] = 0;
+    loadAttempts[base] = 0;
+    loadAttempts[base + 1] = 0;
+    loadAttempts[base + 2] = 0;
+    loadAttempts[base + 3] = 0;
+  }
+
+  tier0Sources.length = BUNDLED_SOURCE_COUNT;
+  tier1Sources.length = BUNDLED_SOURCE_COUNT;
+  tier2Sources.length = BUNDLED_SOURCE_COUNT;
+  tier3Sources.length = BUNDLED_SOURCE_COUNT;
+  sizes.length = 0;
+  for (let i = 0; i < BUNDLED_SOURCE_COUNT; i++) {
+    sizes.push(bundledSizes[i] ?? { width: assets[i].size.width, height: assets[i].size.height });
+  }
+  importedMetaBySource.clear();
+
+  for (let k = 0; k < orderedImported.length; k++) {
+    const item = orderedImported[k];
+    const srcId = BUNDLED_SOURCE_COUNT + k;
+    tier0Sources.push(item.webpL);
+    tier1Sources.push(item.webpM);
+    tier2Sources.push(item.webpS);
+    tier3Sources.push(item.webpXs);
+    const w = item.width > 0 ? item.width : 256;
+    const h = item.height > 0 ? item.height : 256;
+    sizes.push({ width: w, height: h });
+    importedMetaBySource.set(srcId, item);
+    // Animated stickers bind their animated WebP directly on visible tiles across all zoom levels,
+    // keeping all tiers permanently ready so they never stall behind heavy bitmap prefetch queues.
+    readyMask[srcId] = item.isAnimated
+      ? (MASK_XS | MASK_S | MASK_M | MASK_ORIG)
+      : (MASK_XS | MASK_S);
+    // Only pre-warm the first screenful of tiny 72px placeholders so large imports never saturate
+    // the native image loader's 6 read / 4 decode threads ahead of visible animated tiles.
+    if (k < 36) {
+      void Image.prefetch(item.webpXs).catch(() => {});
+    }
+  }
+
+  photos.length = 0;
+  for (let k = 0; k < orderedImported.length; k++) {
+    const srcId = BUNDLED_SOURCE_COUNT + k;
+    const s = sizes[srcId];
+    photos.push({
+      id: k,
+      sourceId: srcId,
+      ratio: clamp(s.height / Math.max(1, s.width), 0.66, 1.3),
+      cropX: 0.5,
+      cropY: 0.5,
+      dateIndex: Math.floor(k / DAY_SIZE),
+    });
+  }
+
+  const offset = orderedImported.length;
+  for (let i = 0; i < COUNT; i++) {
+    const group = Math.floor(i / 9);
+    const source = mod(group * 7 + (i % 9) * 3 + Math.floor(group / 5), BUNDLED_SOURCE_COUNT);
+    const s = sizes[source];
+    const id = offset + i;
+    photos.push({
+      id,
+      sourceId: source,
+      ratio: clamp(s.height / Math.max(1, s.width), 0.66, 1.3),
+      cropX: 0.3 + mod(i * 7, 11) / 25,
+      cropY: 0.3 + mod(i * 3, 9) / 22,
+      dateIndex: Math.floor(id / DAY_SIZE),
+    });
+  }
+
+  prefix.length = 0;
+  prefix.push(0);
+  for (let i = 0; i < photos.length; i++) {
+    prefix.push(prefix[i] + photos[i].ratio);
+  }
+
+  resetFrameCaches();
+  resetGridStyleCaches();
+  advanceLoadEpoch();
+  wallCountSignal.set(photos.length);
+  tierReadySignal.set(tierReadySignal() + 1);
+  notifyTierReady();
+}
+
+/**
+ * Replaces the imported prefix of the wall (`photos[0 .. orderedImported.length - 1]`)
+ * with 4-tier WebP entries and shifts the 864 bundled records right after them.
+ */
+export function applyImportedWallEntries(orderedImported: readonly ImportedStickerInput[]): number {
+  pendingImportedEntries = orderedImported;
+  if (!bundledLoaded) {
+    return COUNT + orderedImported.length;
+  }
+  rebuildWallRecords(orderedImported);
+  return photos.length;
+}
 
 /** Asks each photograph its pixel size, builds records/prefix sums, and preloads base Tier 2/3 WebPs. */
 export function loadPhotos(): Promise<void> {
@@ -697,27 +949,37 @@ export function loadPhotos(): Promise<void> {
       }
       measured.push(size);
     }
+    bundledSizes.length = 0;
     sizes.length = 0;
-    for (const s of measured) sizes.push(s);
-
-    photos.length = 0;
-    for (let i = 0; i < COUNT; i++) {
-      const group = Math.floor(i / 9);
-      const source = mod(group * 7 + (i % 9) * 3 + Math.floor(group / 5), assets.length);
-      const s = sizes[source];
-      photos.push({
-        id: i,
-        sourceId: source,
-        ratio: clamp(s.height / s.width, 0.66, 1.3),
-        cropX: 0.3 + mod(i * 7, 11) / 25,
-        cropY: 0.3 + mod(i * 3, 9) / 22,
-        dateIndex: Math.floor(i / DAY_SIZE),
-      });
+    for (const s of measured) {
+      bundledSizes.push(s);
+      sizes.push(s);
     }
+    bundledLoaded = true;
 
-    prefix.length = 0;
-    prefix.push(0);
-    for (let i = 0; i < COUNT; i++) prefix.push(prefix[i] + photos[i].ratio);
+    if (pendingImportedEntries && pendingImportedEntries.length > 0) {
+      rebuildWallRecords(pendingImportedEntries);
+    } else {
+      photos.length = 0;
+      for (let i = 0; i < COUNT; i++) {
+        const group = Math.floor(i / 9);
+        const source = mod(group * 7 + (i % 9) * 3 + Math.floor(group / 5), assets.length);
+        const s = sizes[source];
+        photos.push({
+          id: i,
+          sourceId: source,
+          ratio: clamp(s.height / s.width, 0.66, 1.3),
+          cropX: 0.3 + mod(i * 7, 11) / 25,
+          cropY: 0.3 + mod(i * 3, 9) / 22,
+          dateIndex: Math.floor(i / DAY_SIZE),
+        });
+      }
+
+      prefix.length = 0;
+      prefix.push(0);
+      for (let i = 0; i < COUNT; i++) prefix.push(prefix[i] + photos[i].ratio);
+      wallCountSignal.set(photos.length);
+    }
 
     // Preload permanent base tiers: Tier 3 (72px WebP, ~0.38 MB) + Tier 2 (144px WebP, ~1.5 MB).
     // Heavy tiers (Tier 1 256px & Tier 0 full-res) are loaded on demand via scheduleTierLoads().

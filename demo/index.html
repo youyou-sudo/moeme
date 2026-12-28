@@ -3,24 +3,54 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light">
-<title>moemo — 捏合缩放照片墙</title>
+<meta name="color-scheme" content="light dark">
+<title>moemo — Material 3 Expressive 捏合缩放照片墙</title>
 <style>
   :root{
-    --paper:#f8f7f4;
-    --stage:#eeedea;
-    --ink:#17191e;
-    --muted:#85857f;
-    --line:#e2e1dc;
-    --blue:#1677ff;
+    --surface:#fdf7ff;
+    --surface-low:#f8f2fa;
+    --surface-container:#f2ecf4;
+    --surface-high:#ece6ee;
+    --surface-highest:#e6e0e9;
+    --on-surface:#1d1b20;
+    --on-surface-variant:#49454e;
+    --outline-variant:#cac4cf;
+    --primary:#65558f;
+    --on-primary:#ffffff;
+    --primary-container:#e9ddff;
+    --on-primary-container:#4d3d75;
+    --secondary-container:#e8def8;
+    --on-secondary-container:#4a4458;
     --card:#ffffff;
-    --radius:22px;
+    --radius-xl:28px;
+    --radius-lg:20px;
+    --shadow-stage:0 24px 70px -24px rgba(29,27,32,.18);
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --surface:#141218;
+      --surface-low:#1d1b20;
+      --surface-container:#211f24;
+      --surface-high:#2b292f;
+      --surface-highest:#36343a;
+      --on-surface:#e6e0e9;
+      --on-surface-variant:#cac4cf;
+      --outline-variant:#49454e;
+      --primary:#cfbdfe;
+      --on-primary:#36275d;
+      --primary-container:#4d3d75;
+      --on-primary-container:#e9ddff;
+      --secondary-container:#4a4458;
+      --on-secondary-container:#e8def8;
+      --card:#1d1b20;
+      --shadow-stage:0 28px 76px -24px rgba(0,0,0,.62);
+    }
   }
   *{box-sizing:border-box}
   html,body{margin:0;min-height:100%}
   body{
-    background:var(--paper);color:var(--ink);
-    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--surface);color:var(--on-surface);
+    font-family:"Google Sans","Roboto",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
     -webkit-font-smoothing:antialiased;
     line-height:1.6;
   }
@@ -29,21 +59,27 @@
 
   /* ---------- top bar ---------- */
   .top{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
-  .brand{display:flex;align-items:center;gap:10px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
-  .brand b{color:var(--ink);font-weight:600;letter-spacing:.02em;text-transform:none;font-size:14px}
-  .dot{width:8px;height:8px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 4px #1677ff14}
+  .brand{display:flex;align-items:center;gap:10px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--on-surface-variant)}
+  .brand b{color:var(--on-surface);font-weight:600;letter-spacing:.01em;text-transform:none;font-size:15px}
+  .dot{width:10px;height:10px;border-radius:4px;transform:rotate(45deg);background:var(--primary);box-shadow:0 0 0 4px var(--primary-container)}
   .top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .pill{
     display:inline-flex;align-items:center;gap:7px;
-    padding:9px 15px;border-radius:999px;border:1px solid var(--line);
-    background:#fff;color:var(--ink);font-size:13px;text-decoration:none;
-    transition:background .18s,border-color .18s,transform .18s;
+    padding:9px 16px;border-radius:999px;border:1px solid var(--outline-variant);
+    background:var(--surface-low);color:var(--on-surface);font-size:13px;font-weight:500;text-decoration:none;
+    transition:background .18s,border-color .18s,border-radius .18s,transform .18s;
   }
-  .pill:hover{background:#fff;border-color:#cfcec8;transform:translateY(-1px)}
-  .pill.primary{background:var(--ink);border-color:var(--ink);color:#fff}
-  .pill.primary:hover{background:#2b2e35;border-color:#2b2e35}
-  .lang{border:none;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:8px 6px}
-  .lang:hover{color:var(--ink)}
+  .pill:hover{background:var(--surface-high);transform:translateY(-1px)}
+  .pill:active{border-radius:12px}
+  .pill.primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+  .pill.primary:hover{filter:brightness(1.06)}
+  .lang{
+    border:none;border-radius:999px;background:var(--secondary-container);color:var(--on-secondary-container);
+    font:inherit;font-size:12px;font-weight:600;cursor:pointer;padding:8px 14px;
+    transition:border-radius .18s,filter .18s;
+  }
+  .lang:hover{filter:brightness(.97)}
+  .lang:active{border-radius:10px}
 
   /* ---------- hero ---------- */
   .hero{
@@ -51,88 +87,95 @@
     gap:52px;align-items:center;margin-top:52px;
   }
   .eyebrow{
-    display:inline-flex;align-items:center;gap:8px;font-size:12px;letter-spacing:.04em;
-    color:var(--muted);border:1px solid var(--line);background:#fff;
-    padding:6px 12px;border-radius:999px;margin-bottom:22px;
+    display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;letter-spacing:.03em;
+    color:var(--on-primary-container);background:var(--primary-container);
+    padding:6px 14px;border-radius:999px;margin-bottom:22px;
   }
   h1{
     font-size:clamp(38px,5.2vw,62px);line-height:1.06;letter-spacing:-.035em;
-    font-weight:600;margin:0 0 16px;
+    font-weight:700;margin:0 0 16px;
   }
-  .lede{font-size:17px;color:#5f6066;max-width:34em;margin:0 0 26px}
-  .lede strong{color:var(--ink);font-weight:600}
-  .facts{display:flex;gap:26px;flex-wrap:wrap;margin:0;padding:20px 0 0;border-top:1px solid var(--line)}
-  .fact{min-width:84px}
-  .fact .n{font-size:24px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-  .fact .k{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+  .lede{font-size:17px;color:var(--on-surface-variant);max-width:34em;margin:0 0 26px}
+  .lede strong{color:var(--on-surface);font-weight:600}
+  .facts{display:flex;gap:16px;flex-wrap:wrap;margin:0;padding:20px 0 0;border-top:1px solid var(--outline-variant)}
+  .fact{min-width:96px;background:var(--surface-low);border-radius:18px;padding:12px 16px}
+  .fact .n{font-size:24px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--primary)}
+  .fact .k{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--on-surface-variant)}
 
   /* ---------- live stage ---------- */
   .stage-wrap{position:relative}
   .stage{
-    position:relative;border-radius:30px;overflow:hidden;background:var(--stage);
-    box-shadow:0 24px 70px -28px #1a1d2222, 0 1px 0 #ffffffcc inset;
+    position:relative;border-radius:var(--radius-xl);overflow:hidden;background:var(--surface-container);
+    border:1px solid var(--outline-variant);
+    box-shadow:var(--shadow-stage);
     height:min(924px, calc(100vh - 120px));min-height:620px;
   }
-  .stage iframe{display:block;width:100%;height:100%;border:0;background:var(--stage)}
+  .stage iframe{display:block;width:100%;height:100%;border:0;background:var(--surface-container)}
   .stage-note{
     display:flex;align-items:center;justify-content:space-between;gap:12px;
-    margin-top:12px;font-size:12px;color:var(--muted);
+    margin-top:12px;font-size:12px;color:var(--on-surface-variant);
   }
-  .stage-note a{text-decoration:none;border-bottom:1px solid #c9c8c2;color:#55565c}
-  .stage-note a:hover{color:var(--ink);border-color:var(--ink)}
+  .stage-note a{text-decoration:none;border-bottom:1px solid var(--outline-variant);color:var(--primary);font-weight:500}
+  .stage-note a:hover{border-color:var(--primary)}
 
   /* ---------- comparison ---------- */
   section.block{margin-top:88px}
   .block-head{display:flex;align-items:baseline;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-bottom:26px}
-  .block-head h2{font-size:clamp(24px,3vw,32px);letter-spacing:-.025em;font-weight:600;margin:0}
-  .block-head p{margin:0;color:var(--muted);font-size:13px;max-width:30em}
+  .block-head h2{font-size:clamp(24px,3vw,32px);letter-spacing:-.025em;font-weight:700;margin:0}
+  .block-head p{margin:0;color:var(--on-surface-variant);font-size:13px;max-width:30em}
 
   .compare{display:grid;grid-template-columns:1fr 1fr;gap:22px}
   .col{
-    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
-    padding:24px 24px 22px;
+    background:var(--card);border:1px solid var(--outline-variant);border-radius:var(--radius-xl);
+    padding:26px 26px 24px;
   }
-  .col h3{margin:0 0 4px;font-size:17px;font-weight:600;letter-spacing:-.01em}
-  .col .tag{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
-  .col.ours{border-color:#cfd9e9;box-shadow:0 10px 30px -22px #1677ff55}
-  .col p{font-size:14px;color:#5f6066;margin:14px 0 0}
+  .col h3{margin:4px 0;font-size:18px;font-weight:600;letter-spacing:-.01em}
+  .col .tag{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--on-surface-variant)}
+  .col.ours{background:var(--surface-low);border-color:var(--primary);box-shadow:0 12px 32px -22px rgba(101,85,143,.45)}
+  .col.ours .tag{color:var(--primary)}
+  .col p{font-size:14px;color:var(--on-surface-variant);margin:14px 0 0}
+  code{background:var(--surface-container);padding:2px 6px;border-radius:6px;font-size:.92em}
 
   .grid-viz{
-    display:grid;grid-template-columns:repeat(5,1fr);gap:4px;
+    display:grid;grid-template-columns:repeat(5,1fr);gap:5px;
     margin-top:18px;aspect-ratio:5/3;max-width:330px;
   }
-  .grid-viz span{border-radius:5px;background:#d9d7d1}
-  .grid-viz span.photo{background:linear-gradient(135deg,#b8c3cf,#8fa1b3)}
-  .grid-viz span.photo.p2{background:linear-gradient(135deg,#cfc1b1,#b09a86)}
-  .grid-viz span.photo.p3{background:linear-gradient(135deg,#b9cbb8,#93ae94)}
-  .grid-viz span.blank{background:#fff;border:1px dashed #d8d6cf}
-  .viz-cap{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);margin-top:10px}
-  .viz-cap .arrow{color:#b9b7b0}
+  .grid-viz span{border-radius:8px;background:var(--surface-highest)}
+  .grid-viz span.photo{background:linear-gradient(135deg,#9a82db,#65558f)}
+  .grid-viz span.photo.p2{background:linear-gradient(135deg,#ccb7e8,#7d5260)}
+  .grid-viz span.photo.p3{background:linear-gradient(135deg,#b69df8,#625b71)}
+  .grid-viz span.blank{background:transparent;border:1px dashed var(--outline-variant)}
+  .viz-cap{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--on-surface-variant);margin-top:10px}
+  .viz-cap .arrow{color:var(--primary)}
 
-  .keys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 26px;margin-top:34px}
-  .key{display:flex;gap:12px;align-items:flex-start}
+  .keys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 26px;margin-top:34px}
+  .key{display:flex;gap:12px;align-items:flex-start;background:var(--surface-low);padding:16px 18px;border-radius:var(--radius-lg)}
   .key .kbd{
     flex:none;display:inline-flex;align-items:center;justify-content:center;
-    min-width:44px;height:26px;padding:0 9px;border-radius:7px;border:1px solid var(--line);
-    background:#fff;font-size:11px;color:#55565c;letter-spacing:.02em;
+    min-width:48px;height:28px;padding:0 10px;border-radius:999px;
+    background:var(--secondary-container);font-size:11px;font-weight:600;color:var(--on-secondary-container);letter-spacing:.02em;
   }
-  .key .txt{font-size:14px;color:#5f6066}
-  .key .txt b{display:block;color:var(--ink);font-weight:600;font-size:14px}
+  .key .txt{font-size:14px;color:var(--on-surface-variant)}
+  .key .txt b{display:block;color:var(--on-surface);font-weight:600;font-size:14px;margin-bottom:2px}
 
   .how{
     margin-top:22px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;
   }
-  .how .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px 20px 18px}
-  .how .card .idx{font-size:11px;letter-spacing:.08em;color:var(--blue);text-transform:uppercase}
-  .how .card h4{margin:8px 0 6px;font-size:15px;font-weight:600}
-  .how .card p{margin:0;font-size:13px;color:#63646a}
+  .how .card{background:var(--surface-low);border:1px solid var(--outline-variant);border-radius:var(--radius-lg);padding:20px 20px 18px}
+  .how .card .idx{
+    display:inline-flex;align-items:center;justify-content:center;
+    padding:2px 10px;border-radius:999px;background:var(--primary-container);
+    font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--on-primary-container);text-transform:uppercase;
+  }
+  .how .card h4{margin:10px 0 6px;font-size:15px;font-weight:600}
+  .how .card p{margin:0;font-size:13px;color:var(--on-surface-variant)}
 
   footer{
-    margin-top:80px;padding-top:22px;border-top:1px solid var(--line);
+    margin-top:80px;padding-top:22px;border-top:1px solid var(--outline-variant);
     display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;
-    font-size:12px;color:var(--muted)
+    font-size:12px;color:var(--on-surface-variant)
   }
-  footer a{text-decoration:none;border-bottom:1px solid #d3d1cb}
+  footer a{text-decoration:none;border-bottom:1px solid var(--outline-variant);color:var(--primary)}
 
   /* i18n */
   body[data-lang="en"] .zh{display:none}
@@ -147,7 +190,7 @@
   @media (max-width:600px){
     .wrap{padding:22px 16px 52px}
     h1{font-size:40px}
-    .stage{border-radius:22px;height:calc(100dvh - 260px);min-height:480px}
+    .stage{border-radius:24px;height:calc(100dvh - 260px);min-height:480px}
   }
 </style>
 </head>
@@ -155,7 +198,7 @@
 <div class="wrap">
 
   <header class="top">
-    <div class="brand"><span class="dot"></span><b>moemo</b> <span>/ web demo</span></div>
+    <div class="brand"><span class="dot"></span><b>moemo</b> <span>· nsh-m3</span></div>
     <div class="top-actions">
       <a class="pill zh" href="https://github.com/youyou-sudo/moemo" target="_blank" rel="noopener">GitHub ↗</a>
       <a class="pill en" href="https://github.com/youyou-sudo/moemo" target="_blank" rel="noopener">GitHub ↗</a>
@@ -168,17 +211,17 @@
   <main>
     <div class="hero">
       <div>
-        <span class="eyebrow zh">NSH 移植版 · 参考 photo-grid-lab</span>
-        <span class="eyebrow en">An NSH port of photo-grid-lab</span>
+        <span class="eyebrow zh">NSH + nsh-m3 (Material 3 Expressive)</span>
+        <span class="eyebrow en">NSH + nsh-m3 (Material 3 Expressive)</span>
         <h1 class="zh">一个手势，<br>整座相库。</h1>
         <h1 class="en">One gesture.<br>A whole library.</h1>
-        <p class="lede zh">用 <strong>NSH</strong> 重写的捏合缩放照片墙：1 / 3 / 5 / 9 / 13 每行连续过渡，手指按住的照片始终停在手心里。网页版就是桌面应用本身，直接打包出来跑。</p>
-        <p class="lede en">A pinch-to-zoom photo wall rewritten in <strong>NSH</strong>: continuous travel between 1, 3, 5, 9 and 13 photos per row, with the photo under your fingers staying anchored. This page runs the real packaged web build.</p>
+        <p class="lede zh">基于 <strong>NSH</strong> 与 <strong>nsh-m3</strong> 构建的捏合缩放照片墙：1 / 3 / 5 / 9 / 13 每行连续过渡，手指按住的照片始终停在手心里，支持动态色彩与亮暗主题无缝揭示切换。</p>
+        <p class="lede en">A pinch-to-zoom photo wall built on <strong>NSH</strong> and <strong>nsh-m3</strong>: continuous travel between 1, 3, 5, 9 and 13 photos per row with Material 3 Expressive components, dynamic color schemes, and circular theme reveal transitions.</p>
         <div class="facts">
           <div class="fact"><div class="n">864</div><div class="k zh">张照片</div><div class="k en">photos</div></div>
           <div class="fact"><div class="n">5</div><div class="k zh">档密度</div><div class="k en">densities</div></div>
           <div class="fact"><div class="n">28</div><div class="k zh">张素材</div><div class="k en">sources</div></div>
-          <div class="fact"><div class="n">0</div><div class="k zh">运行时依赖</div><div class="k en">deps</div></div>
+          <div class="fact"><div class="n">M3E</div><div class="k zh">设计系统</div><div class="k en">design</div></div>
         </div>
       </div>
 
@@ -187,8 +230,8 @@
           <iframe src="app/index.html" title="Photo grid live demo" allow="fullscreen"></iframe>
         </div>
         <div class="stage-note">
-          <span class="zh">实时运行 · 可直接在上面捏合、拖动</span>
-          <span class="en">Live · pinch and drag right here</span>
+          <span class="zh">实时运行 · 可直接在上面捏合、拖动与切换主题</span>
+          <span class="en">Live · pinch, drag, and toggle M3 themes right here</span>
           <a class="zh" href="app/index.html" target="_blank" rel="noopener">新窗口打开</a>
           <a class="en" href="app/index.html" target="_blank" rel="noopener">Open in a tab</a>
         </div>
@@ -219,13 +262,13 @@
           </div>
           <div class="viz-cap zh"><span class="arrow">↳</span> 整行向右推 N 格，让锚点照片落在手指下，开头留白</div>
           <div class="viz-cap en"><span class="arrow">↳</span> the row shifts N cells, leaving blank slots at the start</div>
-          <p class="zh">每个档位记一个 <code>pads[level]</code>。捏合开始时把整行往旁边推几格，被推出的格子不画照片，只剩 <code>#f8f7f4</code> 的纸色底——就是那排「白色占位图」。</p>
-          <p class="en">Each level keeps <code>pads[level]</code>. When a pinch starts the row is shifted a few cells; the shifted-out cells hold no photo and show the <code>#f8f7f4</code> paper — the “white placeholder” row.</p>
+          <p class="zh">每个档位记一个 <code>pads[level]</code>。捏合开始时把整行往旁边推几格，被推出的格子不画照片，只剩空白占位格。</p>
+          <p class="en">Each level keeps <code>pads[level]</code>. When a pinch starts the row is shifted a few cells; the shifted-out cells hold no photo and leave blank placeholders.</p>
         </div>
 
         <div class="col ours">
-          <div class="tag zh">这个版本 · moemo</div>
-          <div class="tag en">This port · moemo</div>
+          <div class="tag zh">这个版本 · moemo (nsh-m3)</div>
+          <div class="tag en">This port · moemo (nsh-m3)</div>
           <h3 class="zh">直接删照片</h3>
           <h3 class="en">Delete the leading photos</h3>
           <div class="grid-viz" aria-hidden="true">
@@ -277,22 +320,22 @@
         <div class="card">
           <div class="idx">03</div>
           <h4 class="zh">双击与查看</h4><h4 class="en">Double-tap &amp; viewer</h4>
-          <p class="zh">双击跳一档密度，单击打开大图详情层，关闭后精准回到原位置。</p>
-          <p class="en">Double-tap steps one level; single-tap opens the detail viewer without disturbing scroll or zoom.</p>
+          <p class="zh">双击跳一档密度，单击打开 M3 大图详情层与底部浮动工具栏，关闭后精准回到原位置。</p>
+          <p class="en">Double-tap steps one level; single-tap opens the M3 detail viewer and floating toolbar without disturbing scroll or zoom.</p>
         </div>
         <div class="card">
           <div class="idx">04</div>
-          <h4 class="zh">日期跳转</h4><h4 class="en">Date jump</h4>
-          <p class="zh">点击顶部日期胶囊按天前后跳转，保留当前密度档位并高亮落点照片。</p>
-          <p class="en">Tap the date pill to step day by day while keeping your current zoom density.</p>
+          <h4 class="zh">日期与日历</h4><h4 class="en">Date &amp; calendar</h4>
+          <p class="zh">点击顶部 M3 日期胶囊按天前后跳转，或打开完整 M3 日历对话框直接选日跳转。</p>
+          <p class="en">Tap the M3 date pill to step day by day or pick any date directly in the M3 calendar dialog.</p>
         </div>
       </div>
     </section>
   </main>
 
   <footer>
-    <span class="zh">网页版由 <code>nsh package --target web</code> 打包，CI 每次提交都会重新构建。</span>
-    <span class="en">Built with <code>nsh package --target web</code>; CI rebuilds it on every push.</span>
+    <span class="zh">网页版由 <code>nsh package --target web</code> 打包，UI 基于 <code>nsh-m3</code>。</span>
+    <span class="en">Built with <code>nsh package --target web</code> and <code>nsh-m3</code>.</span>
     <span><a href="https://github.com/youyou-sudo/moemo" target="_blank" rel="noopener">moemo</a> · MIT</span>
   </footer>
 </div>
@@ -303,7 +346,7 @@
   btn.addEventListener('click', () => {
     const en = body.dataset.lang !== 'en';
     body.dataset.lang = en ? 'en' : 'zh';
-    btn.textContent = en ? '中' : 'EN';
+    btn.textContent = en ? '中文' : 'EN';
     btn.setAttribute('aria-label', en ? 'Switch to Chinese' : 'Switch to English');
   });
 </script>
