@@ -1,6 +1,6 @@
 // computeFrame(state): the immutable frame the views render. Pure: reads the state, writes nothing.
 
-import { COUNT, LEVELS, clamp, gapFor } from "./constants";
+import { COUNT, LEVELS, clamp, gapFor, mix } from "./constants";
 import { Z_EPS, geometry, layout, lowerBound, maxScroll, one, planeScale } from "./layout";
 import type { GridState, Rect } from "./state";
 
@@ -315,12 +315,21 @@ function makePlane(
   };
 }
 
-/** Hit test the rects: the topmost rect under the point, else the nearest centre. */
-export function hitTest(rects: readonly Rect[], x: number, y: number): Rect | null {
+/** Exact tile bounds hit test (with small gap tolerance) for tap-to-open, ignoring blank space below short grids. */
+export function hitTestTile(rects: readonly Rect[], x: number, y: number, pad = 2): Rect | null {
   for (let j = rects.length - 1; j >= 0; j--) {
     const p = rects[j];
-    if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) return p;
+    if (x >= p.x - pad && x <= p.x + p.w + pad && y >= p.y - pad && y <= p.y + p.h + pad) {
+      return p;
+    }
   }
+  return null;
+}
+
+/** Hit test the rects: the topmost rect under the point, else the nearest centre. */
+export function hitTest(rects: readonly Rect[], x: number, y: number): Rect | null {
+  const direct = hitTestTile(rects, x, y, 0);
+  if (direct) return direct;
   let best: Rect | null = null;
   let dist = Infinity;
   for (const p of rects) {
@@ -336,7 +345,9 @@ export function computeFrame(state: GridState, now: number): Frame {
   const { W, H, z, scroll, panX, drops, anchor } = state;
   const startIndex = state.startIndex ?? 0;
   const count = state.count ?? COUNT;
-  const scopeKey = startIndex === 0 && count === COUNT ? "" : "S" + startIndex + ":" + count + ":";
+  const instPrefix = state.scopeId ?? "";
+  const slicePrefix = startIndex === 0 && count === COUNT ? "" : "S" + startIndex + ":" + count + ":";
+  const scopeKey = instPrefix + slicePrefix;
   const drawn = getDrawnLevels(scopeKey, W, H);
   const rects: Rect[] = [];
   const planes: Plane[] = [];
@@ -479,11 +490,18 @@ export function computeFrame(state: GridState, now: number): Frame {
     }
   }
 
-  // The date HUD reads the record nearest the middle of the visible area.
-  const centre = hitTest(rects, W * 0.5, Math.min(H * 0.42, H - 120));
-  const dateIndex = centre
-    ? centre.index
-    : (rects.length ? rects[Math.floor(rects.length / 2)].index : 0);
+  // The category/date HUD reads the record near the top of the viewport (aligned with
+  // jumpToIndex and the top-left HUD pill), blending toward the bottom edge only as scroll
+  // approaches maxScroll so tail categories remain reachable by manual scrolling.
+  const maxS = maxScroll(W, H, z, drops, startIndex, count);
+  const topY = Math.min(24, H * 0.1);
+  const tailSpan = Math.min(H * 0.25, maxS);
+  const tailT = tailSpan > 1 ? clamp((scroll - (maxS - tailSpan)) / tailSpan, 0, 1) : 0;
+  const sampleY = mix(topY, Math.max(topY, H - 24), tailT);
+  const anchorHit = hitTest(rects, W * 0.5, sampleY);
+  const dateIndex = anchorHit
+    ? anchorHit.index
+    : (rects.length ? rects[tailT > 0.5 ? rects.length - 1 : 0].index : 0);
 
   // The selection ring, for 850 ms after a tap.
   let ring: Ring | null = null;

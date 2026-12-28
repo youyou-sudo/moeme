@@ -4,19 +4,21 @@
 import { cleanup, Image, Text, token, View } from "nsh";
 import { AppBar, Card, Icon, IconButton, M3, Toolbar } from "nsh-m3";
 import { ARROW_BACK, BROKEN_IMAGE, CHEVRON_LEFT, CHEVRON_RIGHT } from "nsh-m3/icons/outlined";
-import { engine, langSignal, viewerSignal } from "../grid/engine";
+import { engine, langSignal, viewerRangeSignal, viewerSignal } from "../grid/engine";
 import { placeholderFor, srcFor } from "../grid/Grid";
 import {
   formatDate,
   hasFailedTier,
   importedMetaForRecord,
   photos,
-  releaseTier,
+  releaseSourceTier,
+  requestTierNow,
   resolveReadyTier,
-  retainTier,
+  retainSourceTier,
   TIER_ORIG,
   TIER_XS,
   tierReadySignal,
+  wallCountSignal,
 } from "../grid/photos";
 import { strings } from "../i18n";
 import { chromeMs } from "../motion/transitions";
@@ -29,83 +31,104 @@ function viewerBox(): { w: number; h: number } {
   };
 }
 
-/** One photo at its sharpest ready tier, keeping that tier retained while shown. */
+/** One photo at its sharpest ready tier, keeping that tier retained while shown.
+ * Every read of `props.index` is strictly reactive so stepping `<` / `>` updates dimensions and src. */
 function ViewerPhoto(props: { index: number }) {
-  let heldIndex = -1;
+  let heldSource = -1;
   let heldTier = -1;
   cleanup(() => {
-    if (heldIndex >= 0) releaseTier(heldIndex, heldTier);
+    if (heldSource >= 0) releaseSourceTier(heldSource, heldTier);
   });
 
-  const photo = photos[props.index];
-  if (!photo) return <View style={{ width: 0, height: 0 }} />;
+  const isFailed = () => {
+    tierReadySignal();
+    const photo = photos[props.index];
+    return photo !== undefined && hasFailedTier(photo.sourceId, TIER_XS);
+  };
 
-  if (hasFailedTier(photo.sourceId, TIER_XS)) {
-    return (
-      <Card
-        variant="outlined"
-        shape="extraLarge"
-        containerColor="errorContainer"
-        style={{ padding: 24, alignItems: "center", justifyContent: "center", gap: 10 }}
-      >
-        <Icon source={BROKEN_IMAGE} size={28} color="onErrorContainer" />
-        <Text
-          style={{
-            ...M3.typography("bodyMedium"),
-            color: token("m3-on-error-container"),
-          }}
-        >
-          {strings(langSignal()).imageFailed}
-        </Text>
-      </Card>
-    );
-  }
-
-  /** Binds the sharpest ready tier and keeps it retained. */
+  /** Binds the sharpest ready tier and keeps its sourceId retained across index changes. */
   function bindTier(): number {
     tierReadySignal();
-    const ready = resolveReadyTier(props.index, TIER_ORIG, true);
-    if (props.index !== heldIndex || ready !== heldTier) {
-      if (heldIndex >= 0) releaseTier(heldIndex, heldTier);
-      retainTier(props.index, ready);
-      heldIndex = props.index;
+    const idx = props.index;
+    const photo = photos[idx];
+    const srcId = photo !== undefined ? photo.sourceId : -1;
+    const ready = resolveReadyTier(idx, TIER_ORIG, true);
+    if (srcId !== heldSource || ready !== heldTier) {
+      if (heldSource >= 0) releaseSourceTier(heldSource, heldTier);
+      retainSourceTier(srcId, ready);
+      heldSource = srcId;
       heldTier = ready;
     }
     return ready;
   }
 
-  const meta = importedMetaForRecord(props.index);
-  const box = viewerBox();
-  const realRatio =
-    meta && meta.width > 0 && meta.height > 0
-      ? meta.height / meta.width
-      : photo.ratio;
-  const height = Math.min(box.h, Math.max(96, box.w * realRatio));
+  function computeImageStyle() {
+    tierReadySignal();
+    const idx = props.index;
+    const photo = photos[idx];
+    const meta = importedMetaForRecord(idx);
+    const box = viewerBox();
+    if (!photo) {
+      return { width: 0, height: 0 };
+    }
+    const realRatio =
+      meta && meta.width > 0 && meta.height > 0
+        ? meta.height / meta.width
+        : photo.ratio;
+    const height = Math.min(box.h, Math.max(96, box.w * realRatio));
+    return {
+      width: box.w,
+      height,
+      objectFit: (meta ? "contain" : "cover") as "contain" | "cover",
+      objectPosition: "50% 50%",
+    };
+  }
+
   return (
-    <Card
-      variant="elevated"
-      shape="large"
-      elevation="level2"
-      containerColor="surfaceContainerLowest"
-      style={{ overflow: "hidden" }}
-    >
-      <Image
-        src={srcFor(props.index, bindTier())}
-        placeholder={placeholderFor(props.index)}
-        fadeDuration={0}
-        style={{
-          width: box.w,
-          height,
-          objectFit: meta ? "contain" : "cover",
-          objectPosition: "50% 50%",
-        }}
-      />
-    </Card>
+    <View>
+      <If when={isFailed()}>
+        <Card
+          variant="outlined"
+          shape="extraLarge"
+          containerColor="errorContainer"
+          style={{ padding: 24, alignItems: "center", justifyContent: "center", gap: 10 }}
+        >
+          <Icon source={BROKEN_IMAGE} size={28} color="onErrorContainer" />
+          <Text
+            style={{
+              ...M3.typography("bodyMedium"),
+              color: token("m3-on-error-container"),
+            }}
+          >
+            {strings(langSignal()).imageFailed}
+          </Text>
+        </Card>
+      </If>
+      <If when={!isFailed()}>
+        <Card
+          variant="elevated"
+          shape="large"
+          elevation="level2"
+          containerColor="surfaceContainerLowest"
+          style={{ overflow: "hidden" }}
+        >
+          <Image
+            src={srcFor(props.index, bindTier())}
+            placeholder={placeholderFor(props.index)}
+            fadeDuration={0}
+            style={computeImageStyle()}
+          />
+        </Card>
+      </If>
+    </View>
   );
 }
 
 function ViewerBody(props: { index: number }) {
-  const meta = () => importedMetaForRecord(props.index);
+  const meta = () => {
+    tierReadySignal();
+    return importedMetaForRecord(props.index);
+  };
   const titleText = () => {
     const m = meta();
     return m ? m.title : formatDate(props.index, langSignal());
@@ -115,6 +138,21 @@ function ViewerBody(props: { index: number }) {
     if (!m) return undefined;
     const cat = m.categoryName || strings(langSignal()).uncategorizedAlbum;
     return `${cat} · ${m.width}×${m.height}`;
+  };
+  const activeBounds = () => {
+    const totalWall = Math.max(photos.length, wallCountSignal());
+    const r = viewerRangeSignal();
+    if (r.count > 0 && props.index >= r.start && props.index < r.start + r.count) {
+      const safeEnd = Math.min(totalWall, r.start + r.count);
+      return { start: r.start, end: Math.max(r.start, safeEnd) };
+    }
+    return { start: 0, end: totalWall };
+  };
+  const stepTo = (nextGlobalIndex: number) => {
+    const b = activeBounds();
+    if (nextGlobalIndex < b.start || nextGlobalIndex >= b.end) return;
+    requestTierNow(nextGlobalIndex, TIER_ORIG);
+    viewerSignal.set(nextGlobalIndex);
   };
 
   return (
@@ -214,8 +252,8 @@ function ViewerBody(props: { index: number }) {
           <IconButton
             size="small"
             accessibilityLabel={langSignal() === "zh" ? "上一张照片" : "Previous photo"}
-            disabled={props.index <= 0}
-            onPress={() => engine.openViewer(props.index - 1)}
+            disabled={props.index <= activeBounds().start}
+            onPress={() => stepTo(props.index - 1)}
           >
             <Icon source={CHEVRON_LEFT} size={20} />
           </IconButton>
@@ -227,14 +265,20 @@ function ViewerBody(props: { index: number }) {
                 fontVariant: ["tabular-nums"],
               }}
             >
-              {strings(langSignal()).photoOf(props.index + 1, photos.length)}
+              {(() => {
+                const b = activeBounds();
+                return strings(langSignal()).photoOf(
+                  props.index - b.start + 1,
+                  Math.max(1, b.end - b.start),
+                );
+              })()}
             </Text>
           </View>
           <IconButton
             size="small"
             accessibilityLabel={langSignal() === "zh" ? "下一张照片" : "Next photo"}
-            disabled={props.index + 1 >= photos.length}
-            onPress={() => engine.openViewer(props.index + 1)}
+            disabled={props.index + 1 >= activeBounds().end}
+            onPress={() => stepTo(props.index + 1)}
           >
             <Icon source={CHEVRON_RIGHT} size={20} />
           </IconButton>
@@ -246,8 +290,8 @@ function ViewerBody(props: { index: number }) {
 
 export function PhotoViewer() {
   return (
-    <If when={viewerSignal()}>
-      {(index) => <ViewerBody index={index()} />}
+    <If when={viewerSignal() !== null}>
+      <ViewerBody index={viewerSignal() ?? 0} />
     </If>
   );
 }

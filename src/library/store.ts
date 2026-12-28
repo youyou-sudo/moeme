@@ -192,11 +192,11 @@ async function applySnapshot(
 
   if (snap.stickers.length === 0 && snap.categories.length === 0) {
     importedTotalCountSignal.set(0);
-    categoriesSignal.set(BUNDLED_CATEGORIES);
-    if (photos.length !== COUNT) {
+    categoriesSignal.set([]);
+    if (photos.length !== 0) {
       applyImportedWallEntries([]);
-      engine.syncWallCount(COUNT);
     }
+    engine.syncWallCount(0);
     return;
   }
 
@@ -257,15 +257,6 @@ async function applySnapshot(
   }
 
   const importedOffset = orderedImported.length;
-  for (const b of BUNDLED_CATEGORIES) {
-    const shiftedStart = importedOffset + b.dayIndex * DAY_SIZE;
-    nextCategories.push({
-      ...b,
-      startIndex: shiftedStart,
-      dayIndex: Math.floor(shiftedStart / DAY_SIZE),
-    });
-  }
-
   const totalWall = applyImportedWallEntries(orderedImported);
   importedTotalCountSignal.set(importedOffset);
   categoriesSignal.set(nextCategories);

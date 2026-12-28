@@ -60,8 +60,8 @@ export function CategoriesPage() {
         titleZh: "最近",
         titleEn: "Recent",
         label: strings(langSignal()).quickRecent,
-        startIndex: imported > 0 ? 0 : 2 * DAY_SIZE,
-        count: imported > 0 ? Math.min(total, Math.max(imported, 36)) : 36,
+        startIndex: 0,
+        count: Math.min(total, Math.max(imported, 36)),
         icon: SCHEDULE,
       },
     ];

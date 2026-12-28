@@ -51,6 +51,8 @@ export interface Rect {
 }
 
 export interface GridState {
+  /** Unique instance prefix so multiple mounted grids (Home, Overlay, CategoryDetail) never collide in frame caches. */
+  scopeId?: string;
   /** Slice of `photos[]` this grid renders: `[startIndex, startIndex + count)`. */
   startIndex: number;
   count: number;
@@ -99,8 +101,11 @@ export interface GridState {
   topIntent: boolean;
 }
 
+let nextScopeSeq = 0;
+
 export function createState(startIndex = 0, count = COUNT): GridState {
   return {
+    scopeId: "G" + (nextScopeSeq++) + ":",
     startIndex,
     count,
     W: 440,

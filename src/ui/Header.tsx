@@ -96,9 +96,11 @@ function SearchPill(props?: { fullWidth?: boolean }) {
 const STRIP_FADE_WIDTH = 32;
 const STRIP_FADE_RAMP = 20;
 const STRIP_DRAG_THRESHOLD = 5;
-function estimatedStripContentWidth(): number {
+function estimatedStripContentWidth(isBottom = false): number {
   const itemCount = 3 + categoriesSignal().length;
-  return 14 + 14 + itemCount * 40 + Math.max(0, itemCount - 1) * 8;
+  const size = isBottom ? 30 : 40;
+  const gap = isBottom ? 6 : 8;
+  return 14 + 14 + itemCount * size + Math.max(0, itemCount - 1) * gap;
 }
 
 function headerSurfaceRgbTriple(): string {
@@ -131,7 +133,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
   const isBottom = props?.position === "bottom";
   let stripRef: ScrollRef | null = null;
   let stripWidth = 0;
-  let stripContentWidth = estimatedStripContentWidth();
+  let stripContentWidth = estimatedStripContentWidth(isBottom);
   let maxScrollVal = 0;
 
   const stripScrollX = signal(0);
@@ -158,7 +160,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
 
   const syncStripBounds = (viewportW: number, contentW: number) => {
     stripWidth = viewportW;
-    stripContentWidth = Math.max(contentW, estimatedStripContentWidth());
+    stripContentWidth = Math.max(contentW, estimatedStripContentWidth(isBottom));
     maxScrollVal = Math.max(0, stripContentWidth - stripWidth);
     stripMaxScrollX.set(maxScrollVal);
   };
@@ -204,6 +206,8 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
 
   // Release any Favorites/Recent pin as soon as the user scrolls away, and keep the
   // active category thumbnail scrolled into view in the horizontal strip.
+  let lastScrolledActive: string | number | null = null;
+  let lastScrolledListLen = -1;
   effect(() => {
     const dateIndex = hudSignal().dateIndex;
     const list = categoriesSignal();
@@ -212,8 +216,11 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
 
     const active = resolvedSelectionForRecord(dateIndex);
     if (!stripRef || stripWidth <= 0) return;
+    if (active === lastScrolledActive && list.length === lastScrolledListLen) return;
+    lastScrolledActive = active;
+    lastScrolledListLen = list.length;
     stopCoast();
-    if (active !== "favorites" && active !== "recent") {
+    if (active !== "favorites" && active !== "recent" && active !== "all") {
       const idx = Math.max(0, list.findIndex((c) => c.id === active));
       const step = isBottom ? 36 : 48;
       const itemCenter = 14 + 3 * step + idx * step + step / 2;
@@ -361,9 +368,8 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
             accessibilityLabel={strings(langSignal()).quickRecent}
             onPress={() => {
               if (Date.now() < suppressPressUntil) return;
-              const targetIdx = importedTotalCountSignal() > 0 ? 0 : 2 * DAY_SIZE;
-              selectQuickView("recent", targetIdx, hudSignal().dateIndex);
-              engine.jumpToIndex(targetIdx);
+              selectQuickView("recent", 0, hudSignal().dateIndex);
+              engine.jumpToIndex(0);
             }}
           >
             <Icon source={SCHEDULE} size={iconSize} />

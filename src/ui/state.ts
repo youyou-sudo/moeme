@@ -59,8 +59,8 @@ export const BUNDLED_CATEGORIES: readonly CategoryItem[] = [
 /** Backwards-compatible alias for bundled categories. */
 export const CATEGORIES: readonly CategoryItem[] = BUNDLED_CATEGORIES;
 
-/** Reactive category list (Uncategorized + user-imported folders/archives + bundled albums). */
-export const categoriesSignal = signal<readonly CategoryItem[]>(BUNDLED_CATEGORIES);
+/** Reactive category list (Uncategorized + user-imported folders/archives). */
+export const categoriesSignal = signal<readonly CategoryItem[]>([]);
 /** Total number of imported stickers prepended to the Home wall. */
 export const importedTotalCountSignal = signal<number>(0);
 
@@ -90,9 +90,10 @@ export function categoryThumbSrc(cat: CategoryItem): ImageSrc {
 }
 
 /** Map a global wall record index (`0 .. photos.length - 1`) to its owning category album. */
-export function categoryForRecord(recordIndex: number): CategoryItem {
+export function categoryForRecord(recordIndex: number): CategoryItem | null {
   const list = categoriesSignal();
-  let fallback = list[0] ?? BUNDLED_CATEGORIES[0];
+  if (list.length === 0) return null;
+  let fallback = list[0];
   for (let i = 0; i < list.length; i++) {
     const cat = list[i];
     if (cat.count <= 0) continue;
@@ -108,7 +109,7 @@ export function categoryForRecord(recordIndex: number): CategoryItem {
 }
 
 /** Map a grid day group index to its corresponding category album. */
-export function categoryForDay(dayIndex: number): CategoryItem {
+export function categoryForDay(dayIndex: number): CategoryItem | null {
   return categoryForRecord(dayIndex * DAY_SIZE);
 }
 
@@ -161,13 +162,13 @@ export function syncQuickViewOnScroll(dateIndex: number): void {
   }
 }
 
-/** Resolve the live active selection from the current center record index. */
-export function resolvedSelectionForRecord(recordIndex: number): "favorites" | "recent" | CategoryId {
+/** Resolve the live active selection from the current anchor record index. */
+export function resolvedSelectionForRecord(recordIndex: number): "favorites" | "recent" | "all" | CategoryId {
   const pin = quickViewPinSignal();
   if (pin !== null) {
     return pin.mode;
   }
-  return categoryForRecord(recordIndex).id;
+  return categoryForRecord(recordIndex)?.id ?? "all";
 }
 
 /** Backwards-compatible day-group wrapper around `resolvedSelectionForRecord`. */
@@ -190,7 +191,8 @@ export function currentCategoryLabelForRecord(recordIndex: number, lang: Lang): 
   const active = resolvedSelectionForRecord(recordIndex);
   if (active === "favorites") return strings(lang).quickFavorites;
   if (active === "recent") return strings(lang).quickRecent;
-  return categoryLabel(categoryForRecord(recordIndex), lang);
+  const cat = categoryForRecord(recordIndex);
+  return cat ? categoryLabel(cat, lang) : strings(lang).quickAll;
 }
 
 /** Backwards-compatible day-group wrapper around `currentCategoryLabelForRecord`. */

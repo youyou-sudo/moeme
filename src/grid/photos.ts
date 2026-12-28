@@ -194,8 +194,8 @@ const TIERS: readonly ImageSrc[][] = [tier0Sources, tier1Sources, tier2Sources, 
 let totalSourceCount = BUNDLED_SOURCE_COUNT;
 const importedMetaBySource = new Map<number, ImportedStickerInput>();
 
-/** Reactive total record count in `photos[]` (864 bundled + imported stickers). */
-export const wallCountSignal = signal<number>(COUNT);
+/** Reactive total record count in `photos[]` (user imported stickers only). */
+export const wallCountSignal = signal<number>(0);
 
 export const TIER_ORIG = 0;
 export const TIER_M = 1;
@@ -579,21 +579,32 @@ export function resolveReadyTier(
   return TIER_XS;
 }
 
+/** Increments active view binding reference count for `sourceId` at `tier`. */
+export function retainSourceTier(sourceId: number, tier: number): void {
+  if (sourceId < 0 || sourceId >= totalSourceCount) return;
+  refCounts[lruKey(sourceId, tier)]++;
+  touchHeavyLru(sourceId, tier);
+}
+
+/** Decrements active view binding reference count for `sourceId` at `tier`. Does NOT evict immediately. */
+export function releaseSourceTier(sourceId: number, tier: number): void {
+  if (sourceId < 0 || sourceId >= refCounts.length >> 2) return;
+  const key = lruKey(sourceId, tier);
+  if (refCounts[key] > 0) refCounts[key]--;
+}
+
 /** Increments active view binding reference count for `(photoIndex, tier)`. */
 export function retainTier(photoIndex: number, tier: number): void {
   const photo = photos[photoIndex];
   if (!photo) return;
-  const src = photo.sourceId;
-  refCounts[lruKey(src, tier)]++;
-  touchHeavyLru(src, tier);
+  retainSourceTier(photo.sourceId, tier);
 }
 
 /** Decrements active view binding reference count for `(photoIndex, tier)`. Does NOT evict immediately. */
 export function releaseTier(photoIndex: number, tier: number): void {
   const photo = photos[photoIndex];
   if (!photo) return;
-  const key = lruKey(photo.sourceId, tier);
-  if (refCounts[key] > 0) refCounts[key]--;
+  releaseSourceTier(photo.sourceId, tier);
 }
 
 export function getTierRefCount(photoIndex: number, tier: number): number {
@@ -922,22 +933,6 @@ function rebuildWallRecords(orderedImported: readonly ImportedStickerInput[]): v
     });
   }
 
-  const offset = orderedImported.length;
-  for (let i = 0; i < COUNT; i++) {
-    const group = Math.floor(i / 9);
-    const source = mod(group * 7 + (i % 9) * 3 + Math.floor(group / 5), BUNDLED_SOURCE_COUNT);
-    const s = sizes[source];
-    const id = offset + i;
-    photos.push({
-      id,
-      sourceId: source,
-      ratio: clamp(s.height / Math.max(1, s.width), 0.66, 1.3),
-      cropX: 0.3 + mod(i * 7, 11) / 25,
-      cropY: 0.3 + mod(i * 3, 9) / 22,
-      dateIndex: Math.floor(id / DAY_SIZE),
-    });
-  }
-
   prefix.length = 0;
   prefix.push(0);
   for (let i = 0; i < photos.length; i++) {
@@ -953,13 +948,13 @@ function rebuildWallRecords(orderedImported: readonly ImportedStickerInput[]): v
 }
 
 /**
- * Replaces the imported prefix of the wall (`photos[0 .. orderedImported.length - 1]`)
- * with 4-tier WebP entries and shifts the 864 bundled records right after them.
+ * Replaces the wall (`photos[0 .. orderedImported.length - 1]`) with the user's
+ * imported 4-tier WebP entries (no repeated bundled placeholder records).
  */
 export function applyImportedWallEntries(orderedImported: readonly ImportedStickerInput[]): number {
   pendingImportedEntries = orderedImported;
   if (!bundledLoaded) {
-    return COUNT + orderedImported.length;
+    return orderedImported.length;
   }
   rebuildWallRecords(orderedImported);
   return photos.length;
@@ -992,24 +987,9 @@ export function loadPhotos(): Promise<void> {
       rebuildWallRecords(pendingImportedEntries);
     } else {
       photos.length = 0;
-      for (let i = 0; i < COUNT; i++) {
-        const group = Math.floor(i / 9);
-        const source = mod(group * 7 + (i % 9) * 3 + Math.floor(group / 5), assets.length);
-        const s = sizes[source];
-        photos.push({
-          id: i,
-          sourceId: source,
-          ratio: clamp(s.height / s.width, 0.66, 1.3),
-          cropX: 0.3 + mod(i * 7, 11) / 25,
-          cropY: 0.3 + mod(i * 3, 9) / 22,
-          dateIndex: Math.floor(i / DAY_SIZE),
-        });
-      }
-
       prefix.length = 0;
       prefix.push(0);
-      for (let i = 0; i < COUNT; i++) prefix.push(prefix[i] + photos[i].ratio);
-      wallCountSignal.set(photos.length);
+      wallCountSignal.set(0);
     }
 
     // Preload permanent base tiers: Tier 3 (72px WebP, ~0.38 MB) + Tier 2 (144px WebP, ~1.5 MB).

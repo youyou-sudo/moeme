@@ -399,6 +399,11 @@ export function Surface() {
       tabsThemeTick.set(tabsThemeTick() + 1);
     }, 0);
   });
+  effect(() => {
+    if (activeTabSignal() === "home") {
+      setTimeout(() => engine.measureNow(), 0);
+    }
+  });
   cleanup(() => {
     if (remountTimer !== undefined) {
       clearTimeout(remountTimer);

@@ -3,7 +3,7 @@
 import { batch, createAnimatedValue, signal } from "nsh";
 import type { GestureResponderEvent, KeyEvent, PinchEvent, ViewRef, WheelEvent } from "nsh";
 import { COUNT, DAY_SIZE, LEVELS, MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL, clamp, mix } from "./constants";
-import { computeFrame, hitTest, tilesHeldBack, type Frame } from "./frame";
+import { computeFrame, hitTest, hitTestTile, tilesHeldBack, type Frame } from "./frame";
 import { hasPendingTierUpgrades, setAllowTierUpgrades } from "./Grid";
 import { Z_EPS, geometry, layout, lowerBound, maxScroll, pitchFor, planeScale } from "./layout";
 import {
@@ -72,6 +72,8 @@ export interface Hud {
 
 /** The photo the detail overlay shows, or null when it is closed. */
 export const viewerSignal = signal<number | null>(null);
+/** Active slice bounds `[start, start + count)` for the detail viewer (full wall or open album). */
+export const viewerRangeSignal = signal<{ start: number; count: number }>({ start: 0, count: 0 });
 /** The slider's settled value, updated only when not actively pinching/animating so
  * native Slider never triggers relayouts mid-pinch. */
 export const zoomValueSignal = signal<number>(3);
@@ -228,6 +230,8 @@ export function createGridEngine(options: GridEngineOptions = {}) {
   let dateIndex = -1;
   let dateLang: Lang = "zh";
   let dateText = "";
+  /** Explicit target index set by jumpToIndex so mid-row/bottom-clamped category jumps stay locked until manual scroll. */
+  let pinnedDateIndex: number | null = null;
   let viewportRef: ViewRef | null = null;
   let disposed = false;
   let unsubTierReady: (() => void) | null = null;
@@ -238,6 +242,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
 
   let frameDirty = true;
   let dragMaxScroll = 0;
+  let touchStoppedFling = false;
   let pendingPinchZ = 0;
   let pendingPinchX = 0;
   let pendingPinchY = 0;
@@ -365,7 +370,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     const busy = state.zoomSession !== null || state.animation !== null;
     const activeZoom = state.pinch !== null || (state.zoomSession !== null && state.zoomSession.kind === "range");
     const lang = langSignal();
-    const globalDateIndex = startIndex + frame.dateIndex;
+    const globalDateIndex = pinnedDateIndex !== null ? pinnedDateIndex : startIndex + frame.dateIndex;
     if ((!frame.morphing && !activeZoom && globalDateIndex !== dateIndex) || lang !== dateLang) {
       dateIndex = globalDateIndex;
       dateLang = lang;
@@ -375,7 +380,8 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     const nextColumns = activeZoom ? previous.columns : frame.columns;
     const canZoomOut = activeZoom ? previous.canZoomOut : state.z < MAX_ZOOM_LEVEL - 0.005;
     const canZoomIn = activeZoom ? previous.canZoomIn : state.z > MIN_ZOOM_LEVEL + 0.005;
-    const structural = previous.dateText !== dateText
+    const structural = previous.dateIndex !== dateIndex
+      || previous.dateText !== dateText
       || previous.columns !== nextColumns
       || previous.canZoomOut !== canZoomOut
       || previous.canZoomIn !== canZoomIn
@@ -676,10 +682,12 @@ export function createGridEngine(options: GridEngineOptions = {}) {
   }
 
   function openViewer(index: number): void {
+    const sliceCount = count > 0 ? count : photos.length;
     const globalIndex = startIndex + index;
     if (globalIndex < 0 || globalIndex >= photos.length) return;
     stopDemo();
     requestTierNow(globalIndex, TIER_ORIG);
+    viewerRangeSignal.set({ start: startIndex, count: sliceCount });
     viewerSignal.set(globalIndex);
     requestFrame();
   }
@@ -698,11 +706,20 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     stopDemo();
     clearTimeout(state.wheelTimer);
     state.wheelTimer = 0;
+    hasPendingPinch = false;
+    hasPendingRange = false;
+    state.pinch = null;
+    state.drag = null;
+    state.pointers.clear();
+    touchStoppedFling = false;
     stopAnimation(true);
     state.zoomSession = null;
-    if (hasHiddenLeading(state.drops, level)) state.drops = [0, 0, 0, 0, 0];
+    state.anchor = null;
+    state.panX = 0;
+    state.drops = [0, 0, 0, 0, 0];
     state.scroll = clamp(layout(target, level, state.W, state.drops, startIndex).y, 0, maxScrollNow());
     state.selection = { index: target, time: monotonicNow() };
+    pinnedDateIndex = startIndex + target;
     noteScroll(state.scroll, 0);
     state.topIntent = false;
     schedBucket = -1;
@@ -730,18 +747,28 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     if (!state.ready) return;
     emptySignal.set(photos.length === 0 || safeCount === 0);
     const level = Math.round(state.z);
+    state.drops = [0, 0, 0, 0, 0];
     if (jumpToRecord !== undefined && jumpToRecord !== null && safeCount > 0) {
       clearPendingViewer();
       stopDemo();
+      hasPendingPinch = false;
+      hasPendingRange = false;
+      state.pinch = null;
+      state.drag = null;
+      state.pointers.clear();
+      touchStoppedFling = false;
       stopAnimation(true);
       state.zoomSession = null;
-      state.drops = [0, 0, 0, 0, 0];
+      state.anchor = null;
+      state.panX = 0;
       const target = clamp(jumpToRecord, 0, safeCount - 1);
       state.scroll = clamp(layout(target, level, state.W, state.drops, startIndex).y, 0, maxScrollNow());
       state.selection = { index: target, time: monotonicNow() };
+      pinnedDateIndex = startIndex + target;
       noteScroll(state.scroll, 0);
       state.topIntent = false;
     } else {
+      pinnedDateIndex = null;
       state.scroll = clamp(state.scroll, 0, maxScrollNow());
     }
     publish(monotonicNow(), "idle");
@@ -749,6 +776,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
   }
 
   function beginZoom(point: Point, kind: string): void {
+    pinnedDateIndex = null;
     stopAnimation();
     clearTimeout(state.wheelTimer);
     state.wheelTimer = 0;
@@ -865,13 +893,16 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     if (!state.originKnown) measureViewport();
     stopDemo();
     markInteracted();
+    const wasFlinging = state.fling !== null && Math.abs(state.fling.v) > STOP_VELOCITY * 2;
     stopAnimation();
     pushPointers(e);
     if (state.pointers.size === 2) {
+      touchStoppedFling = false;
       beginZoom(centerPoints(), "gesture");
       state.pinch = { distance: distancePoints(), z: state.z };
       state.drag = null;
     } else if (state.pointers.size === 1) {
+      touchStoppedFling = wasFlinging;
       const point = localOf(e);
       const now = monotonicNow();
       velocityTracker.reset();
@@ -913,6 +944,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     const dy = drag.y - point.y;
     if (Math.abs(point.y - drag.y) > 2 || drag.moved) {
       if (!drag.moved) {
+        pinnedDateIndex = null;
         stopAnimation(true);
         dragMaxScroll = maxScrollNow();
       }
@@ -942,7 +974,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     }
     state.lastTap = { x: point.x, y: point.y, time: now };
     clearPendingViewer();
-    const hit: Rect | null = hitTest(state.rects, point.x, point.y);
+    const hit: Rect | null = hitTestTile(state.rects, point.x, point.y, 4);
     if (hit) {
       state.selection = { index: hit.index, time: now };
       requestFrame();
@@ -964,11 +996,14 @@ export function createGridEngine(options: GridEngineOptions = {}) {
         }
         state.pinch = null;
         state.drag = null;
+        touchStoppedFling = false;
         settle();
       }
       return;
     }
     const drag = state.drag;
+    const stoppedFling = touchStoppedFling;
+    touchStoppedFling = false;
     if (!drag) return;
     if (drag.moved) {
       const raw = currentMotionPolicy().fling ? velocityTracker.release(monotonicNow()) : 0;
@@ -980,7 +1015,9 @@ export function createGridEngine(options: GridEngineOptions = {}) {
       requestFrame();
     } else {
       stopAnimation(true);
-      onTap(point);
+      if (!stoppedFling) {
+        onTap(point);
+      }
       if (state.animation === null) {
         const bounds = maxScrollNow();
         if (state.scroll < 0 || state.scroll > bounds) {
@@ -1029,6 +1066,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
       settle();
       return;
     }
+    pinnedDateIndex = null;
     stopAnimation(true);
     state.panX = 0;
     const delta = scrollPoints(e.delta.y, e.deltaMode);
@@ -1073,6 +1111,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     if (key === "+" || key === "=") { step(-1); return; }
     if (key === "-" || key === "_") { step(1); return; }
     if (key === "ArrowDown" || key === "ArrowUp" || key === "PageDown" || key === "PageUp" || key === "Home" || key === "End") {
+      pinnedDateIndex = null;
       stopDemo();
       stopAnimation(true);
       if (key === "Home") {
@@ -1204,6 +1243,11 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     if (!node) return;
     node.measure().then((result) => {
       if (!result || disposed) return;
+      // Ignore offscreen keep-alive translation (e.g. Home parked at translateX: -99999).
+      if (Math.abs(result.pagePosition.x) > 10000 || Math.abs(result.pagePosition.y) > 10000) {
+        state.originKnown = false;
+        return;
+      }
       state.originX = result.pagePosition.x;
       state.originY = result.pagePosition.y;
       state.originKnown = true;
@@ -1385,18 +1429,18 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     jumpToIndex,
     syncWallCount,
     isReady(): boolean { return state.ready; },
-    photoCount(): number { return count || photos.length || COUNT; },
+    photoCount(): number { return count; },
     demoRun(): number { return demoRun; },
   };
 }
 
 export type GridEngine = ReturnType<typeof createGridEngine>;
 
-/** Primary Home photo grid engine (full collection, starting at index 216). */
+/** Primary Home photo grid engine (user library wall, starting at index 0). */
 export const engine = createGridEngine({
   startIndex: 0,
-  count: COUNT,
-  initialIndex: 216,
+  count: 0,
+  initialIndex: 0,
   primary: true,
 });
 

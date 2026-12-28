@@ -35,6 +35,7 @@ function navigableCategories(): readonly CategoryItem[] {
 function currentCategoryIndex(): number {
   const list = navigableCategories();
   const cat = categoryForRecord(hudSignal().dateIndex);
+  if (!cat) return 0;
   return Math.max(0, list.findIndex((c) => c.id === cat.id));
 }
 
@@ -83,7 +84,10 @@ export function DatePicker() {
               color: token("m3-on-surface"),
             }}
           >
-            {categoryLabel(navigableCategories()[currentCategoryIndex()], langSignal())}
+            {(() => {
+              const cat = navigableCategories()[currentCategoryIndex()];
+              return cat ? categoryLabel(cat, langSignal()) : strings(langSignal()).quickAll;
+            })()}
           </Text>
         </View>
         <IconButton

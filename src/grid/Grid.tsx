@@ -36,11 +36,12 @@ import {
   isAnimatedSource,
   photos,
   readyMask,
-  releaseTier,
+  releaseSourceTier,
   resolveReadyTier,
-  retainTier,
+  retainSourceTier,
   sizes,
   tierForLevel,
+  tierReadySignal,
 } from "./photos";
 
 /** Strict per-VSync upgrade budgets by tier to eliminate Slow bitmap uploads & 24ms spikes:
@@ -235,32 +236,56 @@ function makeChannel(initial: number) {
   };
 }
 
+/** Immutable native view kind for a pooled slot (`"a"` animated wrapper+Image, `"i"` flat static Image, `"f"` failed box). */
+export type SlotKind = "a" | "i" | "f";
+
+function kindForPhoto(photoIndex: number): SlotKind {
+  const photo = photos[photoIndex];
+  if (
+    photo !== undefined
+    && hasFailedTier(photo.sourceId, TIER_XS)
+    && (readyMask[photo.sourceId] & (MASK_ORIG | MASK_M | MASK_S)) === 0
+  ) {
+    return "f";
+  }
+  if (photo !== undefined && isAnimatedSource(photo.sourceId)) {
+    return "a";
+  }
+  return "i";
+}
+
+function sourceIdOf(photoIndex: number): number {
+  const photo = photos[photoIndex];
+  return photo !== undefined ? photo.sourceId : -1;
+}
+
 export interface PooledSlot {
   slotKey: string;
+  kind: SlotKind;
   tile: Tile | null;
   /** Last bound photo index, kept when parked so ImageView never clears to white. */
   lastIndex: number;
+  /** Retained sourceId (-1 when parked/unretained), immune to dynamic `photos[]` index shifts. */
+  heldSource: number;
   /** Last laid-out tile dimensions, kept when parked so Android never downsamples recycled slots to 1x1. */
   lastWidth: number;
   lastHeight: number;
   /** Bound READY quality tier (0=full, 1=256px WebP, 2=144px WebP, 3=72px WebP). */
   tier: number;
-  /** Whether this slot currently holds a refCount on `(lastIndex, tier)`. */
-  retained: boolean;
 }
 
 /**
- * Per-plane tile slot pool with zero-flash ready-tier binding, per-frame upgrade
- * budgeting, and LRU refCount lifecycle management.
+ * Per-plane tile slot pool partitioned by `SlotKind` (`"a"` / `"i"` / `"f"`) with
+ * zero-flash ready-tier binding, per-frame upgrade budgeting, and sourceId-accurate LRU refCounts.
  */
 export function createSlotPool(offset = 0) {
   let slots: PooledSlot[] = [];
   let nextId = 0;
 
   function releaseSlot(slot: PooledSlot): void {
-    if (slot.retained) {
-      releaseTier(slot.lastIndex, slot.tier);
-      slot.retained = false;
+    if (slot.heldSource >= 0) {
+      releaseSourceTier(slot.heldSource, slot.tier);
+      slot.heldSource = -1;
     }
   }
 
@@ -273,17 +298,23 @@ export function createSlotPool(offset = 0) {
     const incoming = plane.tiles;
     const desiredTier = tierForLevel(plane.level);
 
-    // Fast path: when every tile object is unchanged and no slot needs an upgrade right now,
-    // return the exact same array reference so <Each> skips reconciliation completely.
+    // Fast path: when every tile object, kind, and sourceId are unchanged and no slot needs an
+    // upgrade right now, return the exact same array reference so <Each> skips reconciliation.
     if (incoming.length === slots.length) {
       let same = true;
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
-        if (slot.tile !== incoming[i]) {
+        const inc = incoming[i];
+        const photoIndex = inc.index + offset;
+        if (
+          slot.tile !== inc
+          || slot.kind !== kindForPhoto(photoIndex)
+          || slot.heldSource !== sourceIdOf(photoIndex)
+        ) {
           same = false;
           break;
         }
-        const readyTier = resolveReadyTier(incoming[i].index + offset, desiredTier, true);
+        const readyTier = resolveReadyTier(photoIndex, desiredTier, true);
         if (readyTier < slot.tier) {
           if (canConsumeTierUpgrade(readyTier, frameTier0Upgrades, frameTier1Upgrades, upgradesAllowed, tier0UpgradesAllowed)) {
             same = false;
@@ -301,18 +332,24 @@ export function createSlotPool(offset = 0) {
     }
 
     const next: PooledSlot[] = [];
-    const freeIdx: number[] = [];
+    const freeByKind: Record<SlotKind, number[]> = { a: [], i: [], f: [] };
+    const freeCursors: Record<SlotKind, number> = { a: 0, i: 0, f: 0 };
     const seen = new Set<string>();
 
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
-      const match = slot.tile !== null ? incomingMap.get(slot.tile.key) : undefined;
+      const candidate = slot.tile !== null ? incomingMap.get(slot.tile.key) : undefined;
+      const match =
+        candidate !== undefined && kindForPhoto(candidate.index + offset) === slot.kind
+          ? candidate
+          : undefined;
       if (match !== undefined) {
         seen.add(match.key);
         const photoIndex = match.index + offset;
+        const srcId = sourceIdOf(photoIndex);
         const readyTier = resolveReadyTier(photoIndex, desiredTier, true);
         let nextTier = slot.tier;
-        if (slot.tile === match) {
+        if (slot.tile === match && slot.heldSource === srcId) {
           // Surviving tile: only upgrade smoothly within tier-specific per-frame budget.
           if (readyTier < slot.tier) {
             if (tryConsumeUpgrade(readyTier)) {
@@ -325,87 +362,108 @@ export function createSlotPool(offset = 0) {
           nextTier = readyTier;
         }
 
-        if (slot.tile === match && nextTier === slot.tier && slot.retained) {
+        if (slot.tile === match && nextTier === slot.tier && slot.heldSource === srcId && srcId >= 0) {
           next.push(slot);
         } else {
           releaseSlot(slot);
-          retainTier(photoIndex, nextTier);
+          retainSourceTier(srcId, nextTier);
           next.push({
             slotKey: slot.slotKey,
+            kind: slot.kind,
             tile: match,
             lastIndex: photoIndex,
+            heldSource: srcId,
             lastWidth: match.width,
             lastHeight: match.height,
             tier: nextTier,
-            retained: true,
           });
         }
       } else {
-        freeIdx.push(next.length);
+        freeByKind[slot.kind].push(next.length);
         next.push(slot);
       }
     }
 
-    let freeCursor = 0;
     for (let i = 0; i < incoming.length; i++) {
       const tile = incoming[i];
       if (seen.has(tile.key)) continue;
       const photoIndex = tile.index + offset;
+      const kind = kindForPhoto(photoIndex);
+      const srcId = sourceIdOf(photoIndex);
       const readyTier = resolveReadyTier(photoIndex, desiredTier, true);
-      if (freeCursor < freeIdx.length) {
-        const idx = freeIdx[freeCursor++];
+      const pool = freeByKind[kind];
+      const cursor = freeCursors[kind];
+      if (cursor < pool.length) {
+        freeCursors[kind] = cursor + 1;
+        const idx = pool[cursor];
         const old = next[idx];
         releaseSlot(old);
-        retainTier(photoIndex, readyTier);
+        retainSourceTier(srcId, readyTier);
         next[idx] = {
           slotKey: old.slotKey,
+          kind,
           tile,
           lastIndex: photoIndex,
+          heldSource: srcId,
           lastWidth: tile.width,
           lastHeight: tile.height,
           tier: readyTier,
-          retained: true,
         };
       } else {
-        retainTier(photoIndex, readyTier);
+        retainSourceTier(srcId, readyTier);
         next.push({
-          slotKey: "s" + (nextId++),
+          slotKey: "s" + kind + (nextId++),
+          kind,
           tile,
           lastIndex: photoIndex,
+          heldSource: srcId,
           lastWidth: tile.width,
           lastHeight: tile.height,
           tier: readyTier,
-          retained: true,
         });
       }
     }
 
-    if (freeCursor < freeIdx.length) {
+    const hasUnused =
+      freeCursors.a < freeByKind.a.length
+      || freeCursors.i < freeByKind.i.length
+      || freeCursors.f < freeByKind.f.length;
+    if (hasUnused) {
+      const kinds: readonly SlotKind[] = ["a", "i", "f"];
       if (plane.promoted) {
         // Park unused slots offscreen at opacity 0 (preserving tile size) and release their LRU refCounts.
-        for (let i = freeCursor; i < freeIdx.length; i++) {
-          const idx = freeIdx[i];
-          const old = next[idx];
-          releaseSlot(old);
-          if (old.tile !== null) {
-            next[idx] = {
-              slotKey: old.slotKey,
-              tile: null,
-              lastIndex: old.lastIndex,
-              lastWidth: old.tile.width,
-              lastHeight: old.tile.height,
-              tier: old.tier,
-              retained: false,
-            };
+        for (let k = 0; k < kinds.length; k++) {
+          const kind = kinds[k];
+          const pool = freeByKind[kind];
+          for (let i = freeCursors[kind]; i < pool.length; i++) {
+            const idx = pool[i];
+            const old = next[idx];
+            releaseSlot(old);
+            if (old.tile !== null) {
+              next[idx] = {
+                slotKey: old.slotKey,
+                kind: old.kind,
+                tile: null,
+                lastIndex: old.lastIndex,
+                heldSource: -1,
+                lastWidth: old.tile.width,
+                lastHeight: old.tile.height,
+                tier: old.tier,
+              };
+            }
           }
         }
         slots = next;
         return next;
       }
       const unused = new Set<number>();
-      for (let i = freeCursor; i < freeIdx.length; i++) {
-        releaseSlot(next[freeIdx[i]]);
-        unused.add(freeIdx[i]);
+      for (let k = 0; k < kinds.length; k++) {
+        const kind = kinds[k];
+        const pool = freeByKind[kind];
+        for (let i = freeCursors[kind]; i < pool.length; i++) {
+          releaseSlot(next[pool[i]]);
+          unused.add(pool[i]);
+        }
       }
       const compacted: PooledSlot[] = [];
       for (let i = 0; i < next.length; i++) {
@@ -609,7 +667,31 @@ function slotPhotoIndex(slot: PooledSlot, offset: number): number {
   return slot.tile ? slot.tile.index + offset : slot.lastIndex;
 }
 
+function failedTileStyle(slot: PooledSlot, opacity: number): ViewStyle {
+  const tile = slot.tile;
+  const w = tile ? tile.width : slot.lastWidth;
+  const h = tile ? tile.height : slot.lastHeight;
+  return {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    width: w > 0 ? w : FOCAL_BASE,
+    height: h > 0 ? h : FOCAL_BASE,
+    backgroundColor: token("m3-surface-container-highest"),
+    opacity: tile ? opacity : 0,
+    transform: [
+      { translateX: tile ? tile.left : -9999 },
+      { translateY: tile ? tile.top : -9999 },
+    ],
+  };
+}
+
 /** One photograph/sticker:
+ * - `props.slot.kind` (`"a"` | `"i"` | `"f"`) is immutable for each `slotKey`, so `<Each>`
+ *   never cross-recycles incompatible native view structures.
+ * - Every `props.slot` / `slotPhotoIndex` read runs strictly inside reactive JSX prop expressions
+ *   (NSH evaluates a component body only once per `slotKey`), guaranteeing recycled slots update
+ *   `src`, `placeholder`, and `style` synchronously on every scroll direction.
  * - Animated stickers wrap `<Image>` in a positioned `<View>` so Android `Mounter.inSight`
  *   checks tile bounds instead of the scrolled `PlaneView` container, and bind `opacityAnim`
  *   on the leaf `<Image>` for zero-diff, zero-saveLayer crossfades.
@@ -624,41 +706,19 @@ function TileView(props: {
   offset: number;
   active: () => boolean;
 }) {
-  const index = slotPhotoIndex(props.slot, props.offset);
-  const photo = photos[index];
-  // The flat placeholder is the last resort: only when no tier at all is ready.
-  if (
-    photo !== undefined
-    && hasFailedTier(photo.sourceId, TIER_XS)
-    && (readyMask[photo.sourceId] & (MASK_ORIG | MASK_M | MASK_S)) === 0
-  ) {
-    const tile = props.slot.tile;
-    const w = tile ? tile.width : props.slot.lastWidth;
-    const h = tile ? tile.height : props.slot.lastHeight;
-    return (
-      <View
-        style={{
-          position: "absolute",
-          left: 0,
-          top: 0,
-          width: w > 0 ? w : FOCAL_BASE,
-          height: h > 0 ? h : FOCAL_BASE,
-          backgroundColor: token("m3-surface-container-highest"),
-          opacity: props.opacity,
-          transform: [
-            { translateX: tile ? tile.left : -9999 },
-            { translateY: tile ? tile.top : -9999 },
-          ],
-        }}
-      />
-    );
+  const kind = props.slot.kind;
+  const index = () => {
+    tierReadySignal();
+    return slotPhotoIndex(props.slot, props.offset);
+  };
+  if (kind === "f") {
+    return <View style={failedTileStyle(props.slot, props.opacity)} />;
   }
-  const animated = photo !== undefined && isAnimatedSource(photo.sourceId);
-  if (!animated) {
+  if (kind === "i") {
     return (
       <Image
-        src={srcFor(index, props.slot.tier, false, false)}
-        placeholder={placeholderFor(index)}
+        src={srcFor(index(), props.slot.tier, false, false)}
+        placeholder={placeholderFor(index())}
         fadeDuration={0}
         style={
           props.slot.tile
@@ -678,16 +738,16 @@ function TileView(props: {
     >
       <Image
         src={srcFor(
-          index,
+          index(),
           props.slot.tier,
           props.active() && props.slot.tile !== null && props.visible,
           props.alternate,
         )}
-        placeholder={placeholderFor(index)}
+        placeholder={placeholderFor(index())}
         fadeDuration={0}
         style={tileImageStyle(
           props.slot.tile,
-          index,
+          index(),
           props.slot.tier,
           props.alternate,
           props.opacityAnim,
@@ -780,20 +840,22 @@ function PlaneView(props: {
 /** The anchored photograph during active pinch morphing, bound to a static ready tier so
  * unmounting FocalView on pinch settle never shares or stops a tile's AnimatedImageDrawable. */
 function FocalView(props: { focal: Focal; offset: number }) {
-  let heldIndex = -1;
+  let heldSource = -1;
   let heldTier = -1;
   cleanup(() => {
-    if (heldIndex >= 0) releaseTier(heldIndex, heldTier);
+    if (heldSource >= 0) releaseSourceTier(heldSource, heldTier);
   });
 
   function resolveFocalTier(focal: Focal): number {
+    tierReadySignal();
     const photoIndex = focal.index + props.offset;
+    const srcId = sourceIdOf(photoIndex);
     const desired = focal.w >= 240 ? 0 : focal.w >= 100 ? 1 : focal.w >= 60 ? 2 : 3;
     const ready = resolveReadyTier(photoIndex, desired, true);
-    if (photoIndex !== heldIndex || ready !== heldTier) {
-      if (heldIndex >= 0) releaseTier(heldIndex, heldTier);
-      retainTier(photoIndex, ready);
-      heldIndex = photoIndex;
+    if (srcId !== heldSource || ready !== heldTier) {
+      if (heldSource >= 0) releaseSourceTier(heldSource, heldTier);
+      retainSourceTier(srcId, ready);
+      heldSource = srcId;
       heldTier = ready;
     }
     return ready;

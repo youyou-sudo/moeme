@@ -1,7 +1,7 @@
 // Standalone category detail sub-page reusing Home's exact photo grid engine
 // (`createGridEngine` + `Grid`) scoped strictly to the selected category's slice.
 
-import { cleanup, Text, token, View } from "nsh";
+import { cleanup, effect, Text, token, View } from "nsh";
 import { AppBar, Card, Divider, Icon, IconButton, M3, Shape, ThemeToggleButton } from "nsh-m3";
 import { ARROW_BACK, PHOTO_LIBRARY } from "nsh-m3/icons/outlined";
 import { clamp } from "../grid/constants";
@@ -12,24 +12,34 @@ import { strings } from "../i18n";
 import { activeTabSignal, closeCategoryDetail, type CategoryDetailTarget } from "./state";
 
 export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
-  const wallLimit = Math.max(photos.length, wallCountSignal());
-  const start =
-    props.target.count <= 0 || wallLimit <= 0
-      ? 0
-      : clamp(props.target.startIndex, 0, wallLimit - 1);
-  const total =
-    props.target.count <= 0 || wallLimit <= 0
-      ? 0
-      : Math.max(0, Math.min(props.target.count, wallLimit - start));
+  const computeSlice = () => {
+    const wallLimit = Math.max(photos.length, wallCountSignal());
+    const s =
+      props.target.count <= 0 || wallLimit <= 0
+        ? 0
+        : clamp(props.target.startIndex, 0, wallLimit - 1);
+    const c =
+      props.target.count <= 0 || wallLimit <= 0
+        ? 0
+        : Math.max(0, Math.min(props.target.count, wallLimit - s));
+    return { start: s, total: c };
+  };
+  const initial = computeSlice();
 
   // Dedicated instance of Home's exact pinch-to-zoom grid engine, scoped to [start, start + total).
   const wall = createGridEngine({
-    startIndex: start,
-    count: total,
+    startIndex: initial.start,
+    count: initial.total,
     initialIndex: 0,
     primary: false,
   });
   wall.start();
+  effect(() => {
+    const next = computeSlice();
+    if (next.start === wall.state.startIndex && next.total !== wall.state.count) {
+      wall.syncWallCount(next.total);
+    }
+  });
   cleanup(() => wall.dispose());
 
   const title = () =>
@@ -42,7 +52,7 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
         variant="small"
         containerColor="surfaceContainerLow"
         title={title()}
-        subtitle={strings(langSignal()).itemsCount(total)}
+        subtitle={strings(langSignal()).itemsCount(computeSlice().total)}
         navigation={
           <IconButton
             testID="category-detail-back"
@@ -89,11 +99,11 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
       >
         <Grid
           frame={wall.frameSignal}
-          offset={start}
+          offset={computeSlice().start}
           active={() => activeTabSignal() === "categories" && viewerSignal() === null}
         />
 
-        <If when={total === 0}>
+        <If when={computeSlice().total === 0}>
           <View
             style={{
               position: "absolute",
