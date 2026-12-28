@@ -327,6 +327,37 @@ export function animatedAssetForSource(
   return meta.webpL;
 }
 
+/**
+ * Returns the maximum pixel side length (`72`, `160`, or `512`) of the animated WebP
+ * selected by `animatedAssetForSource(sourceId, tier, alternate)`.
+ * Used by `Grid.tsx` to size animated `<Image>` views to their decoded pixel dimensions
+ * (scaled up via GPU `transform`), so Android `ImageBox.invalidateDrawable` (which uses
+ * `drawable.getBounds() = (0, 0, intrinsicW, intrinsicH)`) always invalidates 100% of
+ * the tile instead of clipping the rightmost column / bottommost row when idle.
+ */
+export function animatedMaxSideForSource(
+  sourceId: number,
+  tier: number = TIER_ORIG,
+  alternate = false,
+): number {
+  const meta = importedMetaBySource.get(sourceId);
+  if (!meta || !meta.isAnimated) return 512;
+  if (alternate) {
+    if (tier <= TIER_ORIG) return 512;
+    if (tier === TIER_M) return meta.animXs ? 72 : 512;
+    return meta.animM ? 160 : 512;
+  }
+  if (tier >= TIER_XS) {
+    if (meta.animXs) return 72;
+    if (meta.animM) return 160;
+    return 512;
+  }
+  if (tier >= TIER_M) {
+    return meta.animM ? 160 : 512;
+  }
+  return 512;
+}
+
 export function importedMetaForRecord(photoIndex: number): ImportedStickerInput | undefined {
   const photo = photos[photoIndex];
   if (!photo) return undefined;

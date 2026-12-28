@@ -14,6 +14,7 @@ import {
   View,
   cleanup,
   createAnimatedValue,
+  pixelRatio,
   token,
   type AnimatedNode,
   type ImageStyle,
@@ -29,6 +30,7 @@ import {
   TIER_ORIG,
   TIER_XS,
   animatedAssetForSource,
+  animatedMaxSideForSource,
   assetForTier,
   hasFailedTier,
   isAnimatedSource,
@@ -511,33 +513,96 @@ function staticTileImageStyle(tile: Tile, offset: number, opacity: number): Imag
   return { ...base, opacity: alpha };
 }
 
-/** Per-plane animated-tile `<Image>` style cache keyed by `(opacityAnim, objectPosition)`.
- * Binding `PlaneView`'s `AnimatedValue` directly on each leaf `<Image>` (whose parent is the
- * tile's own on-screen `<View>`, so `Mounter.inSight` stays true at any scroll depth) drives
- * native `ImageBox.setAlpha()` with zero per-frame JS allocations and zero `saveLayer` FBO. */
-const tileImgStyleByAnim = new WeakMap<AnimatedNode, Map<string, ImageStyle>>();
+/** Per-plane animated-tile `<Image>` style cache keyed by `(opacityAnim, tile, tier, alternate)`.
+ * - Binds `PlaneView`'s `AnimatedValue` directly on each leaf `<Image>` (whose parent is the
+ *   tile's own on-screen `<View>`, so `Mounter.inSight` stays true at any scroll depth) for
+ *   zero per-frame JS allocations and zero `saveLayer` FBO.
+ * - Sizes the `<Image>` view to the bound animated WebP's exact decoded pixel size
+ *   (`iw / dpr x ih / dpr`) and scales it up via GPU `transform` inside the `overflow: "hidden"`
+ *   tile wrapper. Because `ImageBox` physical bounds match `AnimatedImageDrawable.getBounds()`
+ *   `(0, 0, iw, ih)`, Android `View.invalidateDrawable()` invalidates 100% of the tile instead
+ *   of leaving the rightmost column / bottommost row half-frozen when scrolling stops. */
+const tileImgStyleByAnim = new WeakMap<AnimatedNode, WeakMap<Tile, (ImageStyle | undefined)[]>>();
+const parkedAnimImgStyleByAnim = new WeakMap<AnimatedNode, ImageStyle>();
 
-function tileImageStyle(photoIndex: number, opacityAnim: AnimatedNode): ImageStyle {
-  const photo = photos[photoIndex];
-  const pos = photo ? positionOf(photoIndex, photo) : "50.00% 50.00%";
-  let byPos = tileImgStyleByAnim.get(opacityAnim);
-  if (byPos === undefined) {
-    byPos = new Map<string, ImageStyle>();
-    tileImgStyleByAnim.set(opacityAnim, byPos);
-  }
-  let cached = byPos.get(pos);
+function parkedAnimImageStyle(opacityAnim: AnimatedNode): ImageStyle {
+  let cached = parkedAnimImgStyleByAnim.get(opacityAnim);
   if (cached === undefined) {
-    if (byPos.size >= 128) byPos.clear();
     cached = {
       width: "100%",
       height: "100%",
       opacity: opacityAnim,
       objectFit: "cover",
-      objectPosition: pos,
     };
-    byPos.set(pos, cached);
+    parkedAnimImgStyleByAnim.set(opacityAnim, cached);
   }
   return cached;
+}
+
+function tileImageStyle(
+  tile: Tile | null,
+  photoIndex: number,
+  tier: number,
+  alternate: boolean,
+  opacityAnim: AnimatedNode,
+): ImageStyle {
+  if (tile === null || tile.width <= 0 || tile.height <= 0) {
+    return parkedAnimImageStyle(opacityAnim);
+  }
+  const variant = ((tier & 3) << 1) | (alternate ? 1 : 0);
+  let byTile = tileImgStyleByAnim.get(opacityAnim);
+  if (byTile === undefined) {
+    byTile = new WeakMap<Tile, (ImageStyle | undefined)[]>();
+    tileImgStyleByAnim.set(opacityAnim, byTile);
+  }
+  let variants = byTile.get(tile);
+  if (variants !== undefined) {
+    const cached = variants[variant];
+    if (cached !== undefined) return cached;
+  }
+
+  const photo = photos[photoIndex];
+  const size = photo ? sizes[photo.sourceId] : undefined;
+  if (!photo || !size || !size.width || !size.height) {
+    return parkedAnimImageStyle(opacityAnim);
+  }
+
+  const maxSide = animatedMaxSideForSource(photo.sourceId, tier, alternate);
+  const longer = Math.max(size.width, size.height);
+  const s = longer <= maxSide ? 1 : maxSide / longer;
+  const iw = Math.max(1, Math.round(size.width * s));
+  const ih = Math.max(1, Math.round(size.height * s));
+  const dpr = Math.max(1, pixelRatio());
+  const imgW = Math.max(1, iw / dpr);
+  const imgH = Math.max(1, ih / dpr);
+  const scale = Math.max(tile.width / imgW, tile.height / imgH);
+  const dx = (tile.width - imgW * scale) * photo.cropX;
+  const dy = (tile.height - imgH * scale) * photo.cropY;
+
+  const style: ImageStyle = {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    width: imgW,
+    height: imgH,
+    opacity: opacityAnim,
+    transformOrigin: "0 0",
+    transform: [
+      { translateX: dx },
+      { translateY: dy },
+      { scaleX: scale },
+      { scaleY: scale },
+    ],
+    objectFit: "cover",
+    objectPosition: positionOf(photoIndex, photo),
+  };
+
+  if (variants === undefined) {
+    variants = new Array<ImageStyle | undefined>(8);
+    byTile.set(tile, variants);
+  }
+  variants[variant] = style;
+  return style;
 }
 
 function slotPhotoIndex(slot: PooledSlot, offset: number): number {
@@ -620,7 +685,13 @@ function TileView(props: {
         )}
         placeholder={placeholderFor(index)}
         fadeDuration={0}
-        style={tileImageStyle(index, props.opacityAnim)}
+        style={tileImageStyle(
+          props.slot.tile,
+          index,
+          props.slot.tier,
+          props.alternate,
+          props.opacityAnim,
+        )}
       />
     </View>
   );
