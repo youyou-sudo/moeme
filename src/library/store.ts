@@ -7,6 +7,7 @@ import { COUNT, DAY_SIZE } from "../grid/constants";
 import { engine, langSignal } from "../grid/engine";
 import {
   applyImportedWallEntries,
+  importedMetaForRecord,
   loadPhotos,
   photos,
   thumbS,
@@ -51,6 +52,7 @@ export interface StickerDto {
   isAnimated: boolean;
   frameCount: number;
   durationMs: number;
+  sha256: string;
   categoryId: string | null;
   isFavorite: boolean;
   createdAt: number;
@@ -74,6 +76,11 @@ export interface ImportOutcome {
   archiveName: string | null;
 }
 
+export interface ImportTargetCategory {
+  /** DB category ID (e.g. "cat_...") or "uncategorized" for 未分类. */
+  id: string;
+}
+
 export interface ImportToast {
   kind: "success" | "info" | "error";
   message: string;
@@ -87,10 +94,31 @@ export interface ArchivePasswordPrompt {
   submitting: boolean;
 }
 
+export interface StorageStats {
+  totalBytes: number;
+  originalsBytes: number;
+  originalsFiles: number;
+  webpStaticBytes: number;
+  webpStaticFiles: number;
+  webpAnimBytes: number;
+  webpAnimFiles: number;
+  gifsBytes: number;
+  gifsFiles: number;
+  databaseBytes: number;
+  databaseFiles: number;
+  tempBytes: number;
+  tempFiles: number;
+  stickerCount: number;
+  categoryCount: number;
+  dataDir: string;
+}
+
 export const importBusySignal = signal<boolean>(false);
 export const importToastSignal = signal<ImportToast | null>(null);
 export const archivePasswordPromptSignal = signal<ArchivePasswordPrompt | null>(null);
 export const libraryRevisionSignal = signal<number>(0);
+export const storageStatsSignal = signal<StorageStats | null>(null);
+export const storageStatsLoadingSignal = signal<boolean>(false);
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let hydratedOnce = false;
@@ -169,6 +197,7 @@ function toImportedInput(s: StickerDto, categoryName: string): ImportedStickerIn
     isAnimated: Boolean(s.isAnimated),
     frameCount: s.frameCount,
     durationMs: s.durationMs,
+    sha256: s.sha256,
     categoryId: s.categoryId ?? null,
     categoryName,
     isFavorite: Boolean(s.isFavorite),
@@ -203,8 +232,12 @@ async function applySnapshot(
   const uncategorized: StickerDto[] = [];
   const byCat = new Map<string, StickerDto[]>();
   const knownCatIds = new Set(snap.categories.map((c) => c.id));
+  const seenHashes = new Set<string>();
 
   for (const st of snap.stickers) {
+    const uniqueKey = st.sha256 || st.id;
+    if (seenHashes.has(uniqueKey)) continue;
+    seenHashes.add(uniqueKey);
     if (st.categoryId && knownCatIds.has(st.categoryId)) {
       let arr = byCat.get(st.categoryId);
       if (!arr) {
@@ -324,60 +357,83 @@ export function initMediaLibrary(): Promise<void> {
   return initInFlight;
 }
 
-/** Multi-file image import (`png`, `jpg`, `jpeg`, `jpge`, `gif`, `webm`, `webp`, `avif`) -> Uncategorized. */
-export async function runImportImages(): Promise<void> {
-  if (importBusySignal()) return;
-  importBusySignal.set(true);
+/** Reads real disk usage statistics from `MediaLibrary.storageStats()`. */
+export async function refreshStorageStats(): Promise<void> {
+  if (storageStatsLoadingSignal()) return;
+  storageStatsLoadingSignal.set(true);
   try {
-    const raw = await MediaLibrary.importImages();
-    const outcome = parseOutcome(raw);
-    if (outcome.status === "cancelled") return;
-    const s = strings(langSignal());
-    if (outcome.status === "error") {
-      showImportToast("error", s.importFailedPrefix(outcome.errors[0] ?? "Unknown error"));
-      return;
-    }
-    const added = outcome.imported + outcome.updated;
-    await refreshMediaLibrary({ jumpToUncategorized: added > 0 });
-    if (added > 0) {
-      showImportToast("success", s.importDoneUncategorized(added));
-    } else if (outcome.errors.length > 0) {
-      showImportToast("error", s.importFailedPrefix(outcome.errors[0]));
-    } else {
-      showImportToast("info", s.importNoNewItems(outcome.skipped));
-    }
-  } catch (e) {
-    showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
+    const raw = await MediaLibrary.storageStats();
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<StorageStats>;
+    if (!parsed || typeof parsed !== "object") return;
+    storageStatsSignal.set({
+      totalBytes: Number(parsed.totalBytes ?? 0),
+      originalsBytes: Number(parsed.originalsBytes ?? 0),
+      originalsFiles: Number(parsed.originalsFiles ?? 0),
+      webpStaticBytes: Number(parsed.webpStaticBytes ?? 0),
+      webpStaticFiles: Number(parsed.webpStaticFiles ?? 0),
+      webpAnimBytes: Number(parsed.webpAnimBytes ?? 0),
+      webpAnimFiles: Number(parsed.webpAnimFiles ?? 0),
+      gifsBytes: Number(parsed.gifsBytes ?? 0),
+      gifsFiles: Number(parsed.gifsFiles ?? 0),
+      databaseBytes: Number(parsed.databaseBytes ?? 0),
+      databaseFiles: Number(parsed.databaseFiles ?? 0),
+      tempBytes: Number(parsed.tempBytes ?? 0),
+      tempFiles: Number(parsed.tempFiles ?? 0),
+      stickerCount: Number(parsed.stickerCount ?? 0),
+      categoryCount: Number(parsed.categoryCount ?? 0),
+      dataDir: typeof parsed.dataDir === "string" ? parsed.dataDir : "",
+    });
+  } catch {
+    // Ignore in headless tests that do not mock storageStats.
   } finally {
-    importBusySignal.set(false);
+    storageStatsLoadingSignal.set(false);
   }
 }
 
-/** Folder batch import -> finds or creates category named after the folder. */
-export async function runImportFolder(): Promise<void> {
-  if (importBusySignal()) return;
-  importBusySignal.set(true);
-  try {
-    const raw = await MediaLibrary.importFolder();
-    const outcome = parseOutcome(raw);
-    if (outcome.status === "cancelled") return;
-    const s = strings(langSignal());
-    if (outcome.status === "error") {
-      showImportToast("error", s.importFailedPrefix(outcome.errors[0] ?? "Unknown error"));
-      return;
-    }
-    const added = outcome.imported + outcome.updated;
-    await refreshMediaLibrary({ jumpToCategoryId: outcome.categoryId });
-    if (added > 0) {
+function showImportDoneToast(outcome: ImportOutcome, fallbackCategoryName?: string | null): void {
+  const s = strings(langSignal());
+  const added = outcome.imported + outcome.updated;
+  if (added > 0) {
+    if (outcome.categoryName) {
+      showImportToast("success", s.importDoneCategory(added, outcome.categoryName));
+    } else if (outcome.categoryId === null && !fallbackCategoryName) {
+      showImportToast("success", s.importDoneUncategorized(added));
+    } else {
       showImportToast(
         "success",
-        s.importDoneCategory(added, outcome.categoryName ?? s.uncategorizedAlbum),
+        s.importDoneCategory(added, fallbackCategoryName ?? s.uncategorizedAlbum),
       );
-    } else if (outcome.errors.length > 0) {
-      showImportToast("error", s.importFailedPrefix(outcome.errors[0]));
-    } else {
-      showImportToast("info", s.importNoNewItems(outcome.skipped));
     }
+  } else if (outcome.errors.length > 0) {
+    showImportToast("error", s.importFailedPrefix(outcome.errors[0]));
+  } else {
+    showImportToast("info", s.importNoNewItems(outcome.skipped));
+  }
+}
+
+/** Multi-file image import (`png`, `jpg`, `jpeg`, `jpge`, `gif`, `webm`, `webp`, `avif`) -> Uncategorized or target category. */
+export async function runImportImages(target?: ImportTargetCategory): Promise<void> {
+  if (importBusySignal()) return;
+  importBusySignal.set(true);
+  try {
+    const raw = target
+      ? await MediaLibrary.importImagesTo(target.id)
+      : await MediaLibrary.importImages();
+    const outcome = parseOutcome(raw);
+    if (outcome.status === "cancelled") return;
+    const s = strings(langSignal());
+    if (outcome.status === "error") {
+      showImportToast("error", s.importFailedPrefix(outcome.errors[0] ?? "Unknown error"));
+      return;
+    }
+    const added = outcome.imported + outcome.updated;
+    await refreshMediaLibrary(
+      target
+        ? undefined
+        : { jumpToUncategorized: added > 0 },
+    );
+    showImportDoneToast(outcome);
   } catch (e) {
     showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
   } finally {
@@ -385,12 +441,42 @@ export async function runImportFolder(): Promise<void> {
   }
 }
 
-/** Archive import (`.zip`, `.7z`, `.rar`) -> prompts password dialog if encrypted, then imports into archive-named category. */
-export async function runImportArchive(): Promise<void> {
+/** Folder batch import -> finds or creates category named after the folder, or imports into target category. */
+export async function runImportFolder(target?: ImportTargetCategory): Promise<void> {
   if (importBusySignal()) return;
   importBusySignal.set(true);
   try {
-    const raw = await MediaLibrary.pickAndImportArchive();
+    const raw = target
+      ? await MediaLibrary.importFolderTo(target.id)
+      : await MediaLibrary.importFolder();
+    const outcome = parseOutcome(raw);
+    if (outcome.status === "cancelled") return;
+    const s = strings(langSignal());
+    if (outcome.status === "error") {
+      showImportToast("error", s.importFailedPrefix(outcome.errors[0] ?? "Unknown error"));
+      return;
+    }
+    await refreshMediaLibrary(
+      target
+        ? undefined
+        : { jumpToCategoryId: outcome.categoryId },
+    );
+    showImportDoneToast(outcome, target ? null : s.uncategorizedAlbum);
+  } catch (e) {
+    showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
+  } finally {
+    importBusySignal.set(false);
+  }
+}
+
+/** Archive import (`.zip`, `.7z`, `.rar`) -> prompts password dialog if encrypted, then imports into archive-named or target category. */
+export async function runImportArchive(target?: ImportTargetCategory): Promise<void> {
+  if (importBusySignal()) return;
+  importBusySignal.set(true);
+  try {
+    const raw = target
+      ? await MediaLibrary.pickAndImportArchiveTo(target.id)
+      : await MediaLibrary.pickAndImportArchive();
     const outcome = parseOutcome(raw);
     if (outcome.status === "cancelled") return;
     if (outcome.status === "password_required" && outcome.pendingId) {
@@ -408,18 +494,12 @@ export async function runImportArchive(): Promise<void> {
       showImportToast("error", s.importFailedPrefix(outcome.errors[0] ?? "Unknown error"));
       return;
     }
-    const added = outcome.imported + outcome.updated;
-    await refreshMediaLibrary({ jumpToCategoryId: outcome.categoryId });
-    if (added > 0) {
-      showImportToast(
-        "success",
-        s.importDoneCategory(added, outcome.categoryName ?? outcome.archiveName ?? ""),
-      );
-    } else if (outcome.errors.length > 0) {
-      showImportToast("error", s.importFailedPrefix(outcome.errors[0]));
-    } else {
-      showImportToast("info", s.importNoNewItems(outcome.skipped));
-    }
+    await refreshMediaLibrary(
+      target
+        ? undefined
+        : { jumpToCategoryId: outcome.categoryId },
+    );
+    showImportDoneToast(outcome, target ? null : outcome.archiveName);
   } catch (e) {
     showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
   } finally {
@@ -485,22 +565,58 @@ export async function submitArchivePassword(): Promise<void> {
       return;
     }
 
-    const added = outcome.imported + outcome.updated;
-    await refreshMediaLibrary({ jumpToCategoryId: outcome.categoryId });
-    if (added > 0) {
-      showImportToast(
-        "success",
-        s.importDoneCategory(added, outcome.categoryName ?? current.archiveName),
-      );
-    } else if (outcome.errors.length > 0) {
-      showImportToast("error", s.importFailedPrefix(outcome.errors[0]));
-    } else {
-      showImportToast("info", s.importNoNewItems(outcome.skipped));
-    }
+    await refreshMediaLibrary(
+      categoryDetailSignal() !== null
+        ? undefined
+        : { jumpToCategoryId: outcome.categoryId },
+    );
+    showImportDoneToast(outcome, categoryDetailSignal() !== null ? null : current.archiveName);
   } catch (e) {
     archivePasswordPromptSignal.set(null);
     showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
   } finally {
     importBusySignal.set(false);
+  }
+}
+
+/** Opens the native folder picker for the floating-window single-slot save directory. */
+export async function pickSlotFolder(): Promise<string | null> {
+  try {
+    const picked = await MediaLibrary.pickSlotFolder();
+    const trimmed = typeof picked === "string" ? picked.trim() : "";
+    return trimmed.length > 0 ? trimmed : null;
+  } catch (e) {
+    showImportToast("error", strings(langSignal()).slotPickFailedPrefix(String(e)));
+    return null;
+  }
+}
+
+/** Saves (or refreshes mtime of) the tapped sticker into `<folderPath>/slot/` as a single-image slot. */
+export async function saveStickerToSlot(
+  photoIndex: number,
+  folderPath: string,
+  format?: string,
+): Promise<{ kind: "success" | "error"; message: string } | null> {
+  const folder = folderPath.trim();
+  if (!folder) return null;
+  const meta = importedMetaForRecord(photoIndex);
+  if (!meta) return null;
+  // Always convert from the full-quality original file when a target format is selected.
+  const sourcePath = (meta.originalPath || meta.gifPath || "").trim();
+  if (!sourcePath) return null;
+  const stickerKey = meta.sha256 || meta.id;
+  try {
+    const raw = await MediaLibrary.saveToSlot(folder, sourcePath, stickerKey, format ?? null);
+    const parsed = raw ? (JSON.parse(raw) as { status?: string }) : null;
+    const s = strings(langSignal());
+    return {
+      kind: "success",
+      message: parsed?.status === "touched" ? s.slotTouchedToast : s.slotSavedToast,
+    };
+  } catch (e) {
+    return {
+      kind: "error",
+      message: strings(langSignal()).slotSaveFailedPrefix(String(e)),
+    };
   }
 }

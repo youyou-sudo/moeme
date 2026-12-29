@@ -9,11 +9,13 @@ pub mod webm;
 
 use std::{
     collections::HashMap,
+    fs::{FileTimes, OpenOptions},
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::SystemTime,
 };
 
 use nsh_core::prelude::*;
@@ -21,12 +23,14 @@ use nsh_core::prelude::*;
 use archive::{ArchiveOutcome, archive_category_name, detect_archive_format, extract_archive_images};
 use convert::{BatchMediaInput, has_supported_media_extension, ingest_batch_parallel};
 use db::{
-    ImportOutcome, LibraryStore, find_or_create_category, library_store, load_snapshot,
+    ImportOutcome, LibraryStore, compute_storage_stats, find_category_by_id,
+    find_or_create_category, library_store, load_snapshot,
 };
 
 struct PendingArchive {
     path: PathBuf,
     archive_name: String,
+    target_category_id: Option<String>,
 }
 
 fn pending_archives() -> &'static Mutex<HashMap<String, PendingArchive>> {
@@ -125,13 +129,38 @@ pub(crate) fn notify_library_changed(store: &LibraryStore) {
     }
 }
 
-fn import_folder_path(store: &LibraryStore, folder: &Path) -> Result<ImportOutcome, String> {
-    let cat_raw_name = folder_category_name(folder);
-    let (cat_id, cat_name) = find_or_create_category(store, &cat_raw_name)?;
+fn resolve_explicit_target(
+    store: &LibraryStore,
+    target_category_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    let trimmed = target_category_id.trim();
+    if trimmed.is_empty() || trimmed == "uncategorized" {
+        return Ok(None);
+    }
+    let Some(found) = find_category_by_id(store, trimmed)? else {
+        return Err("目标分类不存在".into());
+    };
+    Ok(Some(found))
+}
+
+fn import_folder_path(
+    store: &LibraryStore,
+    folder: &Path,
+    target_category_id: Option<&str>,
+) -> Result<ImportOutcome, String> {
+    let target_cat = match target_category_id {
+        Some(raw) => resolve_explicit_target(store, raw)?,
+        None => {
+            let cat_raw_name = folder_category_name(folder);
+            Some(find_or_create_category(store, &cat_raw_name)?)
+        }
+    };
     let files = collect_folder_media_files(folder);
     let mut outcome = ImportOutcome::ok();
-    outcome.category_id = Some(cat_id.clone());
-    outcome.category_name = Some(cat_name);
+    if let Some((ref cat_id, ref cat_name)) = target_cat {
+        outcome.category_id = Some(cat_id.clone());
+        outcome.category_name = Some(cat_name.clone());
+    }
 
     let mut batch = Vec::with_capacity(files.len());
     for file_path in &files {
@@ -147,8 +176,16 @@ fn import_folder_path(store: &LibraryStore, folder: &Path) -> Result<ImportOutco
             Err(e) => outcome.errors.push(format!("{fname}: 读取失败 ({e})")),
         }
     }
-    ingest_batch_parallel(store, batch, Some(&cat_id), true, &mut outcome)?;
-    notify_library_changed(store);
+    ingest_batch_parallel(
+        store,
+        batch,
+        target_cat.as_ref().map(|(id, _)| id.as_str()),
+        target_cat.is_some(),
+        &mut outcome,
+    )?;
+    if outcome.imported > 0 || outcome.updated > 0 || target_category_id.is_none() {
+        notify_library_changed(store);
+    }
     Ok(outcome)
 }
 
@@ -157,11 +194,17 @@ fn commit_extracted_archive(
     archive_name: &str,
     files: Vec<archive::ExtractedMedia>,
     warnings: Vec<String>,
+    target_category_id: Option<&str>,
 ) -> Result<ImportOutcome, String> {
-    let (cat_id, cat_name) = find_or_create_category(store, archive_name)?;
+    let target_cat = match target_category_id {
+        Some(raw) => resolve_explicit_target(store, raw)?,
+        None => Some(find_or_create_category(store, archive_name)?),
+    };
     let mut outcome = ImportOutcome::ok();
-    outcome.category_id = Some(cat_id.clone());
-    outcome.category_name = Some(cat_name);
+    if let Some((ref cat_id, ref cat_name)) = target_cat {
+        outcome.category_id = Some(cat_id.clone());
+        outcome.category_name = Some(cat_name.clone());
+    }
     outcome.errors.extend(warnings);
 
     let batch: Vec<BatchMediaInput> = files
@@ -171,9 +214,341 @@ fn commit_extracted_archive(
             bytes: item.bytes,
         })
         .collect();
-    ingest_batch_parallel(store, batch, Some(&cat_id), true, &mut outcome)?;
-    notify_library_changed(store);
+    ingest_batch_parallel(
+        store,
+        batch,
+        target_cat.as_ref().map(|(id, _)| id.as_str()),
+        target_cat.is_some(),
+        &mut outcome,
+    )?;
+    if outcome.imported > 0 || outcome.updated > 0 || target_category_id.is_none() {
+        notify_library_changed(store);
+    }
     Ok(outcome)
+}
+
+async fn run_import_images(target_category_id: Option<String>) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    let dialog = file_dialog();
+    #[cfg(not(target_os = "android"))]
+    let dialog = file_dialog().filter(FileFilter::new(
+        "图片与动图",
+        ["png", "jpg", "jpeg", "jpge", "gif", "webm", "webp", "avif"],
+    ));
+
+    let picked = dialog
+        .open_files()
+        .await
+        .map_err(|e| format!("无法打开图片选择器: {e}"))?;
+    if picked.is_empty() {
+        return Ok(ImportOutcome::cancelled().to_json());
+    }
+
+    let store = library_store()?.clone();
+    run_blocking(move || {
+        let target_cat = match target_category_id.as_deref() {
+            Some(raw) => resolve_explicit_target(&store, raw)?,
+            None => None,
+        };
+        let mut outcome = ImportOutcome::ok();
+        if let Some((ref cat_id, ref cat_name)) = target_cat {
+            outcome.category_id = Some(cat_id.clone());
+            outcome.category_name = Some(cat_name.clone());
+        }
+        let mut batch = Vec::with_capacity(picked.len());
+        for path in &picked {
+            let fname = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "image".into());
+            match std::fs::read(path) {
+                Ok(bytes) => batch.push(BatchMediaInput {
+                    filename: fname,
+                    bytes,
+                }),
+                Err(e) => outcome.errors.push(format!("{fname}: 读取失败 ({e})")),
+            }
+        }
+        ingest_batch_parallel(
+            &store,
+            batch,
+            target_cat.as_ref().map(|(id, _)| id.as_str()),
+            target_cat.is_some(),
+            &mut outcome,
+        )?;
+        cleanup_android_picked(&picked);
+        if outcome.imported > 0 || outcome.updated > 0 {
+            notify_library_changed(&store);
+        }
+        Ok(outcome.to_json())
+    })
+    .await
+}
+
+async fn run_import_folder(target_category_id: Option<String>) -> Result<String, String> {
+    let Some(folder) = file_dialog()
+        .open_folder()
+        .await
+        .map_err(|e| format!("无法打开文件夹选择器: {e}"))?
+    else {
+        return Ok(ImportOutcome::cancelled().to_json());
+    };
+
+    let store = library_store()?.clone();
+    run_blocking(move || {
+        let outcome = import_folder_path(&store, &folder, target_category_id.as_deref())?;
+        cleanup_android_picked(std::slice::from_ref(&folder));
+        Ok(outcome.to_json())
+    })
+    .await
+}
+
+async fn run_pick_and_import_archive(target_category_id: Option<String>) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    let dialog = file_dialog();
+    #[cfg(not(target_os = "android"))]
+    let dialog = file_dialog().filter(FileFilter::new("压缩包", ["zip", "7z", "rar"]));
+
+    let Some(path) = dialog
+        .open_file()
+        .await
+        .map_err(|e| format!("无法打开压缩包选择器: {e}"))?
+    else {
+        return Ok(ImportOutcome::cancelled().to_json());
+    };
+
+    let store = library_store()?.clone();
+    run_blocking(move || {
+        if detect_archive_format(&path).is_none() {
+            cleanup_android_picked(std::slice::from_ref(&path));
+            let mut out = ImportOutcome {
+                status: "error".into(),
+                ..ImportOutcome::default()
+            };
+            out.errors
+                .push("不支持的压缩包格式（请选择 .zip、.7z 或 .rar 文件）".into());
+            return Ok(out.to_json());
+        }
+
+        let archive_name = archive_category_name(&path);
+        match extract_archive_images(&path, None) {
+            ArchiveOutcome::PasswordRequired => {
+                static PENDING_SEQ: AtomicU64 = AtomicU64::new(1);
+                let pid = format!("arch_{}", PENDING_SEQ.fetch_add(1, Ordering::Relaxed));
+                if let Ok(mut map) = pending_archives().lock() {
+                    map.insert(
+                        pid.clone(),
+                        PendingArchive {
+                            path,
+                            archive_name: archive_name.clone(),
+                            target_category_id,
+                        },
+                    );
+                }
+                let out = ImportOutcome {
+                    status: "password_required".into(),
+                    pending_id: Some(pid),
+                    archive_name: Some(archive_name),
+                    ..ImportOutcome::default()
+                };
+                Ok(out.to_json())
+            }
+            ArchiveOutcome::WrongPassword => {
+                cleanup_android_picked(std::slice::from_ref(&path));
+                let mut out = ImportOutcome {
+                    status: "error".into(),
+                    ..ImportOutcome::default()
+                };
+                out.errors.push("压缩包需要密码且校验失败".into());
+                Ok(out.to_json())
+            }
+            ArchiveOutcome::Extracted { files, warnings } => {
+                let out = commit_extracted_archive(
+                    &store,
+                    &archive_name,
+                    files,
+                    warnings,
+                    target_category_id.as_deref(),
+                );
+                cleanup_android_picked(std::slice::from_ref(&path));
+                Ok(out?.to_json())
+            }
+            ArchiveOutcome::Error(msg) => {
+                cleanup_android_picked(std::slice::from_ref(&path));
+                let mut out = ImportOutcome {
+                    status: "error".into(),
+                    ..ImportOutcome::default()
+                };
+                out.errors.push(msg);
+                Ok(out.to_json())
+            }
+        }
+    })
+    .await
+}
+
+fn sanitize_slot_key(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    if cleaned.is_empty() {
+        "slot_image".into()
+    } else {
+        cleaned
+    }
+}
+
+fn touch_file_now(path: &Path) -> Result<(), String> {
+    let now = SystemTime::now();
+    let times = FileTimes::new().set_accessed(now).set_modified(now);
+    let file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("无法打开插槽文件更新时间: {e}"))?;
+    file.set_times(times)
+        .map_err(|e| format!("无法更新插槽文件时间: {e}"))
+}
+
+fn notify_media_scanner(paths: &[String]) {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::scan_media_paths(paths);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = paths;
+    }
+}
+
+fn save_image_to_slot(
+    folder_path: &str,
+    source_path: &str,
+    sticker_key: &str,
+    target_format: Option<&str>,
+) -> Result<String, String> {
+    let base_trimmed = folder_path.trim();
+    if base_trimmed.is_empty() {
+        return Err("请先在设置中选择图片保存目录".into());
+    }
+    let src = PathBuf::from(source_path.trim());
+    if !src.is_file() {
+        return Err("源图片文件不存在".into());
+    }
+
+    let mut temp_converted: Option<PathBuf> = None;
+    let effective_src: PathBuf = if let Some(fmt) = target_format
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let source_bytes =
+            std::fs::read(&src).map_err(|e| format!("读取源图片失败: {e}"))?;
+        let (converted, ext) =
+            convert::convert_media_for_slot(&source_bytes, source_path.trim(), fmt)?;
+        if let Some(bytes) = converted {
+            let tmp_dir = library_store()
+                .ok()
+                .and_then(|s| s.media_root().parent().map(|p| p.join("tmp")))
+                .unwrap_or_else(std::env::temp_dir);
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let tmp_path = tmp_dir.join(format!(
+                "slot_conv_{}_{}.{ext}",
+                sanitize_slot_key(sticker_key),
+                db::now_ms()
+            ));
+            std::fs::write(&tmp_path, &bytes)
+                .map_err(|e| format!("写入临时转换文件失败: {e}"))?;
+            temp_converted = Some(tmp_path.clone());
+            tmp_path
+        } else {
+            src.clone()
+        }
+    } else {
+        src.clone()
+    };
+
+    let result = save_prepared_file_to_slot(base_trimmed, &effective_src, sticker_key);
+    if let Some(tmp) = temp_converted {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+fn save_prepared_file_to_slot(
+    base_trimmed: &str,
+    src: &Path,
+    sticker_key: &str,
+) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        if base_trimmed.contains("/cache/nsh-picked-") {
+            return Err("当前目录为临时缓存路径，请在设置中重新选择文件夹".into());
+        }
+        if base_trimmed.starts_with("content://") {
+            let source_path_str = src.to_string_lossy();
+            let raw = crate::android::save_to_slot(base_trimmed, source_path_str.as_ref(), sticker_key)?;
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+                    return Err(err.to_string());
+                }
+            }
+            return Ok(raw);
+        }
+    }
+
+    let slot_dir = PathBuf::from(base_trimmed).join("slot");
+    std::fs::create_dir_all(&slot_dir)
+        .map_err(|e| format!("无法创建 slot 文件夹: {e}"))?;
+
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or_else(|| "webp".into());
+    let target_name = format!("{}.{ext}", sanitize_slot_key(sticker_key));
+    let target_path = slot_dir.join(&target_name);
+    let target_str = target_path.to_string_lossy().into_owned();
+
+    let mut scan_paths: Vec<String> = Vec::new();
+    let already_exists = target_path.is_file();
+
+    // Remove any other files in `slot/` so it strictly acts as a single-image slot.
+    if let Ok(entries) = std::fs::read_dir(&slot_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let is_target = already_exists
+                    && entry.file_name().to_string_lossy().eq_ignore_ascii_case(&target_name);
+                if !is_target {
+                    let removed_str = path.to_string_lossy().into_owned();
+                    if std::fs::remove_file(&path).is_ok() {
+                        scan_paths.push(removed_str);
+                    }
+                }
+            }
+        }
+    }
+
+    let status = if already_exists {
+        touch_file_now(&target_path)?;
+        "touched"
+    } else {
+        std::fs::copy(&src, &target_path)
+            .map_err(|e| format!("保存图片到 slot 失败: {e}"))?;
+        let _ = touch_file_now(&target_path);
+        "saved"
+    };
+
+    scan_paths.push(target_str.clone());
+    notify_media_scanner(&scan_paths);
+
+    serde_json::to_string(&serde_json::json!({
+        "status": status,
+        "path": target_str,
+    }))
+    .map_err(|e| e.to_string())
 }
 
 /// Cross-platform sticker and media library (`MediaLibrary`).
@@ -198,70 +573,75 @@ impl MediaLibrary {
         Ok(store.revision.load(Ordering::SeqCst) as i64)
     }
 
+    /// Returns real disk usage statistics broken down by media tiers, GIFs, database, and temp cache.
+    pub async fn storage_stats() -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let stats = compute_storage_stats(&store)?;
+            serde_json::to_string(&stats).map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Opens the system folder picker to choose the persistent directory whose `slot` subfolder
+    /// receives images tapped in the floating window. Returns `""` if cancelled.
+    pub async fn pick_slot_folder() -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            return run_blocking(crate::android::pick_slot_folder).await;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(folder) = file_dialog()
+                .open_folder()
+                .await
+                .map_err(|e| format!("无法打开文件夹选择器: {e}"))?
+            else {
+                return Ok(String::new());
+            };
+            Ok(folder.to_string_lossy().into_owned())
+        }
+    }
+
+    /// Saves a tapped sticker into `<folder_path>/slot/` using single-slot replacement semantics,
+    /// optionally converting it to the selected output format (`"gif"`, `"png"`, `"jpeg"`, `"webp"`):
+    /// - If the same sticker (and format) is already in `slot/`, updates its modification time to now (`"touched"`).
+    /// - Otherwise deletes any previous file(s) in `slot/`, writes the new file in, and sets its
+    ///   modification time to now (`"saved"`).
+    pub async fn save_to_slot(
+        folder_path: String,
+        source_path: String,
+        sticker_key: String,
+        format: Option<String>,
+    ) -> Result<String, String> {
+        run_blocking(move || {
+            save_image_to_slot(&folder_path, &source_path, &sticker_key, format.as_deref())
+        })
+        .await
+    }
+
     /// Opens the multi-file picker (`png`, `jpg`, `jpeg`, `jpge`, `gif`, `webm`, `webp`, `avif`)
     /// and imports all picked files into Uncategorized (`category_id = NULL`).
     pub async fn import_images() -> Result<String, String> {
-        #[cfg(target_os = "android")]
-        let dialog = file_dialog();
-        #[cfg(not(target_os = "android"))]
-        let dialog = file_dialog().filter(FileFilter::new(
-            "图片与动图",
-            ["png", "jpg", "jpeg", "jpge", "gif", "webm", "webp", "avif"],
-        ));
+        run_import_images(None).await
+    }
 
-        let picked = dialog
-            .open_files()
-            .await
-            .map_err(|e| format!("无法打开图片选择器: {e}"))?;
-        if picked.is_empty() {
-            return Ok(ImportOutcome::cancelled().to_json());
-        }
-
-        let store = library_store()?.clone();
-        run_blocking(move || {
-            let mut outcome = ImportOutcome::ok();
-            let mut batch = Vec::with_capacity(picked.len());
-            for path in &picked {
-                let fname = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "image".into());
-                match std::fs::read(path) {
-                    Ok(bytes) => batch.push(BatchMediaInput {
-                        filename: fname,
-                        bytes,
-                    }),
-                    Err(e) => outcome.errors.push(format!("{fname}: 读取失败 ({e})")),
-                }
-            }
-            ingest_batch_parallel(&store, batch, None, false, &mut outcome)?;
-            cleanup_android_picked(&picked);
-            if outcome.imported > 0 || outcome.updated > 0 {
-                notify_library_changed(&store);
-            }
-            Ok(outcome.to_json())
-        })
-        .await
+    /// Opens the multi-file picker and imports all picked files into the specified category ID
+    /// (or Uncategorized when `"uncategorized"`).
+    pub async fn import_images_to(target_category_id: String) -> Result<String, String> {
+        run_import_images(Some(target_category_id)).await
     }
 
     /// Opens the system folder picker, reads the folder's name, finds or creates a category with
     /// that name, and batch-imports all supported images inside the folder into that category.
     pub async fn import_folder() -> Result<String, String> {
-        let Some(folder) = file_dialog()
-            .open_folder()
-            .await
-            .map_err(|e| format!("无法打开文件夹选择器: {e}"))?
-        else {
-            return Ok(ImportOutcome::cancelled().to_json());
-        };
+        run_import_folder(None).await
+    }
 
-        let store = library_store()?.clone();
-        run_blocking(move || {
-            let outcome = import_folder_path(&store, &folder)?;
-            cleanup_android_picked(std::slice::from_ref(&folder));
-            Ok(outcome.to_json())
-        })
-        .await
+    /// Opens the system folder picker and batch-imports all supported images inside the folder
+    /// directly into the specified category ID (or Uncategorized when `"uncategorized"`).
+    pub async fn import_folder_to(target_category_id: String) -> Result<String, String> {
+        run_import_folder(Some(target_category_id)).await
     }
 
     /// Opens the archive picker (`.zip`, `.7z`, `.rar`).
@@ -269,80 +649,13 @@ impl MediaLibrary {
     /// - If encrypted: returns `{ status: "password_required", pendingId, archiveName }` so the UI
     ///   can prompt for a password without re-picking the file.
     pub async fn pick_and_import_archive() -> Result<String, String> {
-        #[cfg(target_os = "android")]
-        let dialog = file_dialog();
-        #[cfg(not(target_os = "android"))]
-        let dialog = file_dialog().filter(FileFilter::new("压缩包", ["zip", "7z", "rar"]));
+        run_pick_and_import_archive(None).await
+    }
 
-        let Some(path) = dialog
-            .open_file()
-            .await
-            .map_err(|e| format!("无法打开压缩包选择器: {e}"))?
-        else {
-            return Ok(ImportOutcome::cancelled().to_json());
-        };
-
-        let store = library_store()?.clone();
-        run_blocking(move || {
-            if detect_archive_format(&path).is_none() {
-                cleanup_android_picked(std::slice::from_ref(&path));
-                let mut out = ImportOutcome {
-                    status: "error".into(),
-                    ..ImportOutcome::default()
-                };
-                out.errors
-                    .push("不支持的压缩包格式（请选择 .zip、.7z 或 .rar 文件）".into());
-                return Ok(out.to_json());
-            }
-
-            let archive_name = archive_category_name(&path);
-            match extract_archive_images(&path, None) {
-                ArchiveOutcome::PasswordRequired => {
-                    static PENDING_SEQ: AtomicU64 = AtomicU64::new(1);
-                    let pid = format!("arch_{}", PENDING_SEQ.fetch_add(1, Ordering::Relaxed));
-                    if let Ok(mut map) = pending_archives().lock() {
-                        map.insert(
-                            pid.clone(),
-                            PendingArchive {
-                                path,
-                                archive_name: archive_name.clone(),
-                            },
-                        );
-                    }
-                    let out = ImportOutcome {
-                        status: "password_required".into(),
-                        pending_id: Some(pid),
-                        archive_name: Some(archive_name),
-                        ..ImportOutcome::default()
-                    };
-                    Ok(out.to_json())
-                }
-                ArchiveOutcome::WrongPassword => {
-                    cleanup_android_picked(std::slice::from_ref(&path));
-                    let mut out = ImportOutcome {
-                        status: "error".into(),
-                        ..ImportOutcome::default()
-                    };
-                    out.errors.push("压缩包需要密码且校验失败".into());
-                    Ok(out.to_json())
-                }
-                ArchiveOutcome::Extracted { files, warnings } => {
-                    let out = commit_extracted_archive(&store, &archive_name, files, warnings);
-                    cleanup_android_picked(std::slice::from_ref(&path));
-                    Ok(out?.to_json())
-                }
-                ArchiveOutcome::Error(msg) => {
-                    cleanup_android_picked(std::slice::from_ref(&path));
-                    let mut out = ImportOutcome {
-                        status: "error".into(),
-                        ..ImportOutcome::default()
-                    };
-                    out.errors.push(msg);
-                    Ok(out.to_json())
-                }
-            }
-        })
-        .await
+    /// Opens the archive picker (`.zip`, `.7z`, `.rar`) and imports all extracted media directly
+    /// into the specified category ID (or Uncategorized when `"uncategorized"`).
+    pub async fn pick_and_import_archive_to(target_category_id: String) -> Result<String, String> {
+        run_pick_and_import_archive(Some(target_category_id)).await
     }
 
     /// Decrypts and imports a previously picked password-protected archive (`pendingId`).
@@ -351,12 +664,16 @@ impl MediaLibrary {
         pending_id: String,
         password: String,
     ) -> Result<String, String> {
-        let (path, archive_name) = {
+        let (path, archive_name, target_category_id) = {
             let map = pending_archives().lock().map_err(|e| e.to_string())?;
             let Some(entry) = map.get(&pending_id) else {
                 return Err("待解压的压缩包会话已过期，请重新选择压缩包".into());
             };
-            (entry.path.clone(), entry.archive_name.clone())
+            (
+                entry.path.clone(),
+                entry.archive_name.clone(),
+                entry.target_category_id.clone(),
+            )
         };
 
         if password.is_empty() {
@@ -386,7 +703,13 @@ impl MediaLibrary {
                 if let Ok(mut map) = pending_archives().lock() {
                     map.remove(&pending_id);
                 }
-                let res = commit_extracted_archive(&store, &archive_name, files, warnings);
+                let res = commit_extracted_archive(
+                    &store,
+                    &archive_name,
+                    files,
+                    warnings,
+                    target_category_id.as_deref(),
+                );
                 cleanup_android_picked(std::slice::from_ref(&path));
                 Ok(res?.to_json())
             }
@@ -432,7 +755,7 @@ impl MediaLibrary {
             if paths.len() == 1 {
                 let single = PathBuf::from(&paths[0]);
                 if single.is_dir() {
-                    let out = import_folder_path(&store, &single)?;
+                    let out = import_folder_path(&store, &single, None)?;
                     return Ok(out.to_json());
                 }
                 if single.is_file() && detect_archive_format(&single).is_some() {
@@ -458,7 +781,8 @@ impl MediaLibrary {
                             return Ok(out.to_json());
                         }
                         ArchiveOutcome::Extracted { files, warnings } => {
-                            let out = commit_extracted_archive(&store, &arch_name, files, warnings)?;
+                            let out =
+                                commit_extracted_archive(&store, &arch_name, files, warnings, None)?;
                             return Ok(out.to_json());
                         }
                         ArchiveOutcome::Error(msg) => {

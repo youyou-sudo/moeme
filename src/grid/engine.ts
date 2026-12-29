@@ -86,10 +86,18 @@ export const hintSignal = signal(true);
 export const announceSignal = signal("");
 
 let primaryZoomSettledListener: ((level: number) => void) | null = null;
+let primaryTileTapListener: ((photoIndex: number) => boolean | void) | null = null;
 
 /** Registers a callback invoked whenever the primary Home grid settles on an integer zoom level. */
 export function setPrimaryZoomSettledListener(fn: ((level: number) => void) | null): void {
   primaryZoomSettledListener = fn;
+}
+
+/** Registers an optional callback for single taps on tiles in the primary Home grid. Return true to suppress opening PhotoViewer. */
+export function setPrimaryTileTapListener(
+  fn: ((photoIndex: number) => boolean | void) | null,
+): void {
+  primaryTileTapListener = fn;
 }
 
 function t() {
@@ -209,7 +217,7 @@ export interface GridEngineOptions {
  * run the exact same state machine, rAF loop, pinch-to-zoom morphing, and fling physics.
  */
 export function createGridEngine(options: GridEngineOptions = {}) {
-  const startIndex = options.startIndex ?? 0;
+  let startIndex = options.startIndex ?? 0;
   let count = options.count ?? (photos.length > 0 ? photos.length : COUNT);
   let initialIndex = options.initialIndex ?? 0;
   const primary = options.primary ?? false;
@@ -734,8 +742,16 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     jumpToIndex(day * DAY_SIZE, false);
   }
 
-  function syncWallCount(nextCount: number, jumpToRecord?: number | null): void {
+  function syncWallCount(
+    nextCount: number,
+    jumpToRecord?: number | null,
+    nextStartIndex?: number,
+  ): void {
     const safeCount = Math.max(0, nextCount);
+    if (nextStartIndex !== undefined) {
+      startIndex = Math.max(0, nextStartIndex);
+      state.startIndex = startIndex;
+    }
     count = safeCount;
     state.count = safeCount;
     if (jumpToRecord !== undefined && jumpToRecord !== null) {
@@ -980,6 +996,9 @@ export function createGridEngine(options: GridEngineOptions = {}) {
       requestFrame();
       pendingViewerTimer = setTimeout(() => {
         pendingViewerTimer = 0;
+        if (primary && primaryTileTapListener && primaryTileTapListener(hit.index) === true) {
+          return;
+        }
         openViewer(hit.index);
       }, 300);
     }

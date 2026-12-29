@@ -28,6 +28,7 @@ export interface ImportedStickerInput {
   isAnimated: boolean;
   frameCount: number;
   durationMs: number;
+  sha256?: string;
   categoryId: string | null;
   categoryName: string;
   isFavorite: boolean;
@@ -193,6 +194,7 @@ const tier3Sources: ImageSrc[] = [...thumbXS];
 const TIERS: readonly ImageSrc[][] = [tier0Sources, tier1Sources, tier2Sources, tier3Sources];
 let totalSourceCount = BUNDLED_SOURCE_COUNT;
 const importedMetaBySource = new Map<number, ImportedStickerInput>();
+const sourceByHash = new Map<string, number>();
 
 /** Reactive total record count in `photos[]` (user imported stickers only). */
 export const wallCountSignal = signal<number>(0);
@@ -289,6 +291,11 @@ export function assetForTier(source: number, tier: number): ImageSrc | undefined
 
 export function importedMetaOf(sourceId: number): ImportedStickerInput | undefined {
   return importedMetaBySource.get(sourceId);
+}
+
+/** Returns the assigned wall `sourceId` for a sticker SHA-256 hash, if currently loaded. */
+export function sourceIdForHash(sha256: string): number | undefined {
+  return sourceByHash.get(sha256);
 }
 
 /** True when `sourceId` is an imported animated sticker (GIF, animated WebP, WebM, or AVIF). */
@@ -858,7 +865,17 @@ let bundledLoaded = false;
 let pendingImportedEntries: readonly ImportedStickerInput[] | null = null;
 
 function rebuildWallRecords(orderedImported: readonly ImportedStickerInput[]): void {
-  ensureSourceCapacity(BUNDLED_SOURCE_COUNT + orderedImported.length);
+  const seenUnique = new Set<string>();
+  const uniqueImported: ImportedStickerInput[] = [];
+  for (let i = 0; i < orderedImported.length; i++) {
+    const item = orderedImported[i];
+    const key = item.sha256 || item.id;
+    if (seenUnique.has(key)) continue;
+    seenUnique.add(key);
+    uniqueImported.push(item);
+  }
+
+  ensureSourceCapacity(BUNDLED_SOURCE_COUNT + uniqueImported.length);
 
   for (const [key, entry] of heavyLru) {
     if (entry.src >= BUNDLED_SOURCE_COUNT) {
@@ -869,7 +886,7 @@ function rebuildWallRecords(orderedImported: readonly ImportedStickerInput[]): v
   pendingQueue = pendingQueue.filter((t) => t.src < BUNDLED_SOURCE_COUNT);
 
   const prevTotal = totalSourceCount;
-  totalSourceCount = BUNDLED_SOURCE_COUNT + orderedImported.length;
+  totalSourceCount = BUNDLED_SOURCE_COUNT + uniqueImported.length;
   const clearEnd = Math.max(prevTotal, totalSourceCount);
   for (let s = BUNDLED_SOURCE_COUNT; s < clearEnd; s++) {
     readyMask[s] = 0;
@@ -895,9 +912,10 @@ function rebuildWallRecords(orderedImported: readonly ImportedStickerInput[]): v
     sizes.push(bundledSizes[i] ?? { width: assets[i].size.width, height: assets[i].size.height });
   }
   importedMetaBySource.clear();
+  sourceByHash.clear();
 
-  for (let k = 0; k < orderedImported.length; k++) {
-    const item = orderedImported[k];
+  for (let k = 0; k < uniqueImported.length; k++) {
+    const item = uniqueImported[k];
     const srcId = BUNDLED_SOURCE_COUNT + k;
     tier0Sources.push(item.webpL);
     tier1Sources.push(item.webpM);
@@ -907,6 +925,9 @@ function rebuildWallRecords(orderedImported: readonly ImportedStickerInput[]): v
     const h = item.height > 0 ? item.height : 256;
     sizes.push({ width: w, height: h });
     importedMetaBySource.set(srcId, item);
+    if (item.sha256) {
+      sourceByHash.set(item.sha256, srcId);
+    }
     // Animated stickers bind their animated WebP directly on visible tiles across all zoom levels,
     // keeping all tiers permanently ready so they never stall behind heavy bitmap prefetch queues.
     readyMask[srcId] = item.isAnimated
@@ -920,7 +941,7 @@ function rebuildWallRecords(orderedImported: readonly ImportedStickerInput[]): v
   }
 
   photos.length = 0;
-  for (let k = 0; k < orderedImported.length; k++) {
+  for (let k = 0; k < uniqueImported.length; k++) {
     const srcId = BUNDLED_SOURCE_COUNT + k;
     const s = sizes[srcId];
     photos.push({

@@ -37,8 +37,18 @@ export const KEY_SYNC_COLUMNS = "sync_columns";
 export const KEY_MAIN_ZOOM_LEVEL = "main_zoom_level";
 export const KEY_OVERLAY_ZOOM_LEVEL = "overlay_zoom_level";
 export const KEY_LIBRARY_REV = "library_rev";
+export const KEY_SLOT_FOLDER = "slot_folder";
+export const KEY_SLOT_SAVE_FORMAT = "slot_save_format";
 
 export type ColorMode = "system" | "light" | "dark";
+export type SlotSaveFormat = "gif" | "png" | "jpeg" | "webp";
+
+const VALID_SLOT_SAVE_FORMATS: ReadonlySet<string> = new Set([
+  "gif",
+  "png",
+  "jpeg",
+  "webp",
+]);
 
 const VALID_SCHEMES: ReadonlySet<string> = new Set([
   "vibrant",
@@ -66,6 +76,10 @@ export const colorModeSignal = signal<ColorMode>("system");
 export const floatingCloseOnOutsideSignal = signal<boolean>(true);
 /** Whether grid column count is synchronized between the main app and the floating window. */
 export const syncColumnsSignal = signal<boolean>(true);
+/** Selected base folder whose `slot/` subfolder receives single-slot images tapped in the floating window. */
+export const slotFolderSignal = signal<string>("");
+/** Output image format used when tapping a sticker in the floating window to save into `slot/`. */
+export const slotSaveFormatSignal = signal<SlotSaveFormat>("gif");
 /** Becomes true after the initial SQLite settings hydration finishes. */
 export const settingsReadySignal = signal<boolean>(false);
 
@@ -209,6 +223,22 @@ function applyRecord(
       const wantSync = record[KEY_SYNC_COLUMNS] === "1";
       if (syncColumnsSignal() !== wantSync) {
         syncColumnsSignal.set(wantSync);
+      }
+    }
+    if (record[KEY_SLOT_FOLDER] !== undefined) {
+      const rawSlotFolder = record[KEY_SLOT_FOLDER].trim();
+      const nextSlotFolder =
+        platform.os === "android" && rawSlotFolder.includes("/cache/nsh-picked-")
+          ? ""
+          : rawSlotFolder;
+      if (slotFolderSignal() !== nextSlotFolder) {
+        slotFolderSignal.set(nextSlotFolder);
+      }
+    }
+    const rawSlotFormat = record[KEY_SLOT_SAVE_FORMAT]?.trim().toLowerCase();
+    if (rawSlotFormat && VALID_SLOT_SAVE_FORMATS.has(rawSlotFormat)) {
+      if (slotSaveFormatSignal() !== rawSlotFormat) {
+        slotSaveFormatSignal.set(rawSlotFormat as SlotSaveFormat);
       }
     }
     const syncCols = syncColumnsSignal();
@@ -402,4 +432,16 @@ export async function saveGridZoomLevel(level: number, isOverlay: boolean): Prom
       ? KEY_OVERLAY_ZOOM_LEVEL
       : KEY_MAIN_ZOOM_LEVEL;
   await persistSetting(key, String(clamped));
+}
+
+export async function saveSlotFolder(folderPath: string): Promise<void> {
+  const normalized = folderPath.trim();
+  slotFolderSignal.set(normalized);
+  await persistSetting(KEY_SLOT_FOLDER, normalized);
+}
+
+export async function saveSlotSaveFormat(format: SlotSaveFormat): Promise<void> {
+  if (!VALID_SLOT_SAVE_FORMATS.has(format)) return;
+  slotSaveFormatSignal.set(format);
+  await persistSetting(KEY_SLOT_SAVE_FORMAT, format);
 }

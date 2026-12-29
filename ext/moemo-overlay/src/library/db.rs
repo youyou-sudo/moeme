@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS categories (
@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS stickers (
 
 CREATE INDEX IF NOT EXISTS idx_stickers_created ON stickers(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_stickers_category ON stickers(category_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stickers_sha256 ON stickers(sha256);
 "#;
 
 pub const MEDIA_DIRS: &[&str] = &[
@@ -230,6 +231,24 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             [],
         );
     }
+    if version < 4 {
+        // Deduplicate any legacy rows sharing the same SHA-256 (keep favorited, newest row)
+        // and guarantee a unique index on sha256.
+        let _ = conn.execute_batch(
+            "DELETE FROM stickers
+             WHERE rowid NOT IN (
+                 SELECT rowid FROM (
+                     SELECT rowid,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY sha256
+                                ORDER BY is_favorite DESC, updated_at DESC, created_at DESC, id ASC
+                            ) AS rn
+                     FROM stickers
+                 ) WHERE rn = 1
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_stickers_sha256 ON stickers(sha256);",
+        );
+    }
     if version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| format!("user_version update: {e}"))?;
@@ -315,6 +334,25 @@ pub fn abs_media_path(media_root: &Path, rel: &str) -> String {
     media_root.join(rel).to_string_lossy().into_owned()
 }
 
+/// Finds an existing category by ID.
+pub fn find_category_by_id(
+    store: &LibraryStore,
+    cat_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    let trimmed = cat_id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let conn = store.conn.lock().map_err(|e| e.to_string())?;
+    conn.query_row(
+        "SELECT id, name FROM categories WHERE id = ?1",
+        [trimmed],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )
+    .optional()
+    .map_err(|e| format!("query category by id: {e}"))
+}
+
 /// Finds an existing category by exact trimmed name or creates a new one.
 pub fn find_or_create_category(store: &LibraryStore, raw_name: &str) -> Result<(String, String), String> {
     let trimmed = raw_name.trim();
@@ -387,6 +425,7 @@ pub struct StickerDto {
     pub is_animated: bool,
     pub frame_count: i64,
     pub duration_ms: i64,
+    pub sha256: String,
     pub category_id: Option<String>,
     pub is_favorite: bool,
     pub created_at: i64,
@@ -471,7 +510,7 @@ pub fn load_snapshot(store: &LibraryStore) -> Result<LibrarySnapshot, String> {
                     webp_l_key, webp_m_key, webp_s_key, webp_xs_key,
                     anim_m_key, anim_xs_key,
                     mime_type, file_ext, file_size, width, height,
-                    is_animated, frame_count, duration_ms, category_id,
+                    is_animated, frame_count, duration_ms, sha256, category_id,
                     is_favorite, created_at
              FROM stickers
              ORDER BY created_at DESC, id ASC",
@@ -507,9 +546,10 @@ pub fn load_snapshot(store: &LibraryStore) -> Result<LibrarySnapshot, String> {
                 is_animated: row.get::<_, i64>(16)? != 0,
                 frame_count: row.get(17)?,
                 duration_ms: row.get(18)?,
-                category_id: row.get(19)?,
-                is_favorite: row.get::<_, i64>(20)? != 0,
-                created_at: row.get(21)?,
+                sha256: row.get(19)?,
+                category_id: row.get(20)?,
+                is_favorite: row.get::<_, i64>(21)? != 0,
+                created_at: row.get(22)?,
             })
         })
         .map_err(|e| format!("query stickers: {e}"))?
@@ -520,5 +560,129 @@ pub fn load_snapshot(store: &LibraryStore) -> Result<LibrarySnapshot, String> {
         revision,
         categories,
         stickers,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStatsDto {
+    pub total_bytes: u64,
+    pub originals_bytes: u64,
+    pub originals_files: u64,
+    pub webp_static_bytes: u64,
+    pub webp_static_files: u64,
+    pub webp_anim_bytes: u64,
+    pub webp_anim_files: u64,
+    pub gifs_bytes: u64,
+    pub gifs_files: u64,
+    pub database_bytes: u64,
+    pub database_files: u64,
+    pub temp_bytes: u64,
+    pub temp_files: u64,
+    pub sticker_count: i64,
+    pub category_count: i64,
+    pub data_dir: String,
+}
+
+fn dir_usage(path: &Path) -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                bytes = bytes.saturating_add(meta.len());
+                files = files.saturating_add(1);
+            }
+        }
+    }
+    (bytes, files)
+}
+
+fn top_level_files_usage(dir: &Path) -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            bytes = bytes.saturating_add(meta.len());
+            files = files.saturating_add(1);
+        }
+    }
+    (bytes, files)
+}
+
+pub fn compute_storage_stats(store: &LibraryStore) -> Result<StorageStatsDto, String> {
+    let media_root = store.media_root();
+    let (originals_bytes, originals_files) = dir_usage(&media_root.join("originals"));
+
+    let mut webp_static_bytes = 0u64;
+    let mut webp_static_files = 0u64;
+    for sub in ["webp_l", "webp_m", "webp_s", "webp_xs"] {
+        let (b, f) = dir_usage(&media_root.join(sub));
+        webp_static_bytes = webp_static_bytes.saturating_add(b);
+        webp_static_files = webp_static_files.saturating_add(f);
+    }
+
+    let mut webp_anim_bytes = 0u64;
+    let mut webp_anim_files = 0u64;
+    for sub in ["anim_m", "anim_xs"] {
+        let (b, f) = dir_usage(&media_root.join(sub));
+        webp_anim_bytes = webp_anim_bytes.saturating_add(b);
+        webp_anim_files = webp_anim_files.saturating_add(f);
+    }
+
+    let (gifs_bytes, gifs_files) = dir_usage(&media_root.join("gifs"));
+    let (temp_bytes, temp_files) = dir_usage(&media_root.join("tmp"));
+    let (database_bytes, database_files) = top_level_files_usage(&store.root);
+
+    let (sticker_count, category_count) = {
+        let conn = store.conn.lock().map_err(|e| e.to_string())?;
+        let stickers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stickers", [], |r| r.get(0))
+            .unwrap_or(0);
+        let categories: i64 = conn
+            .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))
+            .unwrap_or(0);
+        (stickers, categories)
+    };
+
+    let total_bytes = originals_bytes
+        .saturating_add(webp_static_bytes)
+        .saturating_add(webp_anim_bytes)
+        .saturating_add(gifs_bytes)
+        .saturating_add(database_bytes)
+        .saturating_add(temp_bytes);
+
+    Ok(StorageStatsDto {
+        total_bytes,
+        originals_bytes,
+        originals_files,
+        webp_static_bytes,
+        webp_static_files,
+        webp_anim_bytes,
+        webp_anim_files,
+        gifs_bytes,
+        gifs_files,
+        database_bytes,
+        database_files,
+        temp_bytes,
+        temp_files,
+        sticker_count,
+        category_count,
+        data_dir: store.root.to_string_lossy().into_owned(),
     })
 }

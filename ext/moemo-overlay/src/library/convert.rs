@@ -1174,8 +1174,8 @@ pub fn ingest_media_bytes(
     let p = convert_and_write_media(store, bytes, filename, format, sha, created_at)?;
 
     let conn = store.conn.lock().map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT INTO stickers (
+    let changed = conn.execute(
+        "INSERT OR IGNORE INTO stickers (
             id, title, original_filename, original_key, gif_key,
             webp_l_key, webp_m_key, webp_s_key, webp_xs_key,
             anim_m_key, anim_xs_key,
@@ -1217,8 +1217,281 @@ pub fn ingest_media_bytes(
     )
     .map_err(|e| format!("保存图片记录失败: {e}"))?;
 
-    outcome.imported += 1;
+    if changed > 0 {
+        outcome.imported += 1;
+    } else {
+        outcome.skipped += 1;
+    }
     Ok(())
+}
+
+fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder as _;
+    let mut out = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut out);
+    encoder
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("PNG 编码失败: {e}"))?;
+    Ok(out)
+}
+
+fn encode_rgba_to_jpeg(rgba: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder as _;
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for px in rgba.chunks_exact(4) {
+        let a = u16::from(px[3]);
+        let inv = 255u16 - a;
+        let r = ((u16::from(px[0]) * a + 255 * inv) / 255) as u8;
+        let g = ((u16::from(px[1]) * a + 255 * inv) / 255) as u8;
+        let b = ((u16::from(px[2]) * a + 255 * inv) / 255) as u8;
+        rgb.push(r);
+        rgb.push(g);
+        rgb.push(b);
+    }
+    let mut out = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    encoder
+        .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
+        .map_err(|e| format!("JPEG 编码失败: {e}"))?;
+    Ok(out)
+}
+
+/// Encodes a single RGBA frame into a 1-frame highest-quality GIF (full resolution up to 2048px,
+/// NeuQuant samplefac = 1).
+fn encode_hq_static_gif(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    const HQ_STATIC_GIF_MAX_SIDE: u32 = 2048;
+    let (nw, nh, buf) = resize_rgba(rgba, w, h, HQ_STATIC_GIF_MAX_SIDE)?;
+    if nw > u32::from(u16::MAX) || nh > u32::from(u16::MAX) {
+        return Err("GIF 转换尺寸超出上限".into());
+    }
+    let has_alpha = buf.chunks_exact(4).any(|px| px[3] < 128);
+    let mut train_rgba = Vec::with_capacity(buf.len());
+    for px in buf.chunks_exact(4) {
+        if px[3] >= 128 {
+            train_rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+    }
+    if train_rgba.len() < 4 * 256 {
+        train_rgba.resize(4 * 256, 128);
+    }
+    let nq = color_quant::NeuQuant::new(1, 255, &train_rgba);
+    let mut palette = nq.color_map_rgb();
+    palette.resize(768, 0);
+
+    let pixel_count = (nw as usize) * (nh as usize);
+    let mut indexed = Vec::with_capacity(pixel_count);
+    if has_alpha {
+        for px in buf.chunks_exact(4) {
+            if px[3] < 128 {
+                indexed.push(255u8);
+            } else {
+                indexed.push((nq.index_of(&[px[0], px[1], px[2], 255]) as u8).min(254));
+            }
+        }
+    } else {
+        for px in buf.chunks_exact(4) {
+            indexed.push((nq.index_of(&[px[0], px[1], px[2], 255]) as u8).min(254));
+        }
+    }
+
+    let mut out = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut out, nw as u16, nh as u16, &palette)
+            .map_err(|e| format!("GIF 编码器初始化失败: {e}"))?;
+        let mut frame = gif::Frame::from_indexed_pixels(
+            nw as u16,
+            nh as u16,
+            indexed,
+            if has_alpha { Some(255) } else { None },
+        );
+        frame.delay = 0;
+        frame.dispose = gif::DisposalMethod::Keep;
+        encoder
+            .write_frame(&frame)
+            .map_err(|e| format!("GIF 帧写入失败: {e}"))?;
+    }
+    Ok(out)
+}
+
+/// Encodes all animation frames into a high-quality looping GIF using per-frame local palettes
+/// (255 colors + index 255 transparency) and preserving full resolution up to 1024px.
+fn encode_hq_animated_gif(frames: &[AnimFrame], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    if frames.is_empty() {
+        return Err("GIF 转换失败：空帧序列".into());
+    }
+    if frames.len() == 1 {
+        return encode_hq_static_gif(&frames[0].rgba, w, h);
+    }
+    const HQ_ANIM_GIF_MAX_SIDE: u32 = 1024;
+    let (nw, nh) = scaled_dims(w, h, HQ_ANIM_GIF_MAX_SIDE);
+    if nw > u32::from(u16::MAX) || nh > u32::from(u16::MAX) {
+        return Err("GIF 转换尺寸超出上限".into());
+    }
+    let sample_fac = if frames.len() <= 24 { 1 } else { 5 };
+    let pixel_count = (nw as usize) * (nh as usize);
+
+    let mut out = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut out, nw as u16, nh as u16, &[])
+            .map_err(|e| format!("GIF 编码器初始化失败: {e}"))?;
+        encoder
+            .set_repeat(gif::Repeat::Infinite)
+            .map_err(|e| format!("GIF 循环属性写入失败: {e}"))?;
+
+        for f in frames {
+            let (_, _, rgba) = resize_rgba(&f.rgba, w, h, HQ_ANIM_GIF_MAX_SIDE)?;
+            let has_alpha = rgba.chunks_exact(4).any(|px| px[3] < 128);
+            let mut train_rgba = Vec::with_capacity(rgba.len().min(65_536 * 4));
+            let stride = ((rgba.len() / 4) / 65_536).max(1);
+            for px in rgba.chunks_exact(4).step_by(stride) {
+                if px[3] >= 128 {
+                    train_rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+            }
+            if train_rgba.len() < 4 * 256 {
+                train_rgba.resize(4 * 256, 128);
+            }
+            let nq = color_quant::NeuQuant::new(sample_fac, 255, &train_rgba);
+            let mut local_palette = nq.color_map_rgb();
+            local_palette.resize(768, 0);
+
+            let mut indexed = Vec::with_capacity(pixel_count);
+            if has_alpha {
+                for px in rgba.chunks_exact(4) {
+                    if px[3] < 128 {
+                        indexed.push(255u8);
+                    } else {
+                        indexed.push((nq.index_of(&[px[0], px[1], px[2], 255]) as u8).min(254));
+                    }
+                }
+            } else {
+                for px in rgba.chunks_exact(4) {
+                    indexed.push((nq.index_of(&[px[0], px[1], px[2], 255]) as u8).min(254));
+                }
+            }
+
+            let mut gif_frame = gif::Frame::from_indexed_pixels(
+                nw as u16,
+                nh as u16,
+                indexed,
+                if has_alpha { Some(255) } else { None },
+            );
+            gif_frame.palette = Some(local_palette);
+            gif_frame.delay = ((f.duration_ms + 5) / 10).clamp(2, 500) as u16;
+            gif_frame.dispose = if has_alpha {
+                gif::DisposalMethod::Background
+            } else {
+                gif::DisposalMethod::Keep
+            };
+            encoder
+                .write_frame(&gif_frame)
+                .map_err(|e| format!("GIF 帧写入失败: {e}"))?;
+        }
+    }
+    Ok(out)
+}
+
+/// Converts a sticker's original bytes into the user's chosen slot save format
+/// (`"gif" | "png" | "jpeg" | "webp"`).
+///
+/// Returns `(None, ext)` when the original file is already in the target format and can be
+/// copied directly without re-encoding; otherwise returns `(Some(bytes), ext)`.
+pub fn convert_media_for_slot(
+    source_bytes: &[u8],
+    source_name: &str,
+    target_format: &str,
+) -> Result<(Option<Vec<u8>>, &'static str), String> {
+    let src_format = detect_media_format(source_bytes, source_name)
+        .ok_or_else(|| "无法识别源图片格式".to_owned())?;
+    let target = target_format.trim().to_ascii_lowercase();
+    match target.as_str() {
+        "gif" => {
+            if src_format == MediaFormat::Gif {
+                return Ok((None, "gif"));
+            }
+            let bytes = match decode_media(source_bytes, src_format)? {
+                DecodedMedia::Static {
+                    width,
+                    height,
+                    rgba,
+                } => encode_hq_static_gif(&rgba, width, height)?,
+                DecodedMedia::Animated {
+                    width,
+                    height,
+                    frames,
+                } => encode_hq_animated_gif(&frames, width, height)?,
+            };
+            Ok((Some(bytes), "gif"))
+        }
+        "png" => {
+            if src_format == MediaFormat::Png {
+                return Ok((None, "png"));
+            }
+            let bytes = match decode_media(source_bytes, src_format)? {
+                DecodedMedia::Static {
+                    width,
+                    height,
+                    rgba,
+                } => encode_rgba_to_png(&rgba, width, height)?,
+                DecodedMedia::Animated {
+                    width,
+                    height,
+                    frames,
+                } => {
+                    let first = frames.first().ok_or_else(|| "动图没有帧".to_owned())?;
+                    encode_rgba_to_png(&first.rgba, width, height)?
+                }
+            };
+            Ok((Some(bytes), "png"))
+        }
+        "jpeg" | "jpg" | "jpge" => {
+            if src_format == MediaFormat::Jpeg {
+                return Ok((None, "jpg"));
+            }
+            let bytes = match decode_media(source_bytes, src_format)? {
+                DecodedMedia::Static {
+                    width,
+                    height,
+                    rgba,
+                } => encode_rgba_to_jpeg(&rgba, width, height, 95)?,
+                DecodedMedia::Animated {
+                    width,
+                    height,
+                    frames,
+                } => {
+                    let first = frames.first().ok_or_else(|| "动图没有帧".to_owned())?;
+                    encode_rgba_to_jpeg(&first.rgba, width, height, 95)?
+                }
+            };
+            Ok((Some(bytes), "jpg"))
+        }
+        "webp" => {
+            if src_format == MediaFormat::Webp {
+                return Ok((None, "webp"));
+            }
+            let bytes = match decode_media(source_bytes, src_format)? {
+                DecodedMedia::Static {
+                    width,
+                    height,
+                    rgba,
+                } => encode_webp_raw(&rgba, width, height, 92.0, 2)?,
+                DecodedMedia::Animated {
+                    width,
+                    height,
+                    frames,
+                } => encode_animated_webp_with_limits(
+                    &frames,
+                    width,
+                    height,
+                    width.max(height).min(1024),
+                    frames.len().max(1),
+                    90.0,
+                )?,
+            };
+            Ok((Some(bytes), "webp"))
+        }
+        _ => Ok((None, src_format.ext())),
+    }
 }
 
 #[cfg(test)]
