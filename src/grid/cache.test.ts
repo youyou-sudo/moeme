@@ -83,8 +83,8 @@ test("pinch velocity gate blocks heavy decode during fast pinch and orders cente
   const W = 412;
   const H = 860;
   const drops = [0, 0, 0, 0, 0];
-  // Level 1 (3 cols -> TIER_M) requests: visible tiles first, then the preload
-  // pages; within a band, nearer the viewport center comes first.
+  // Level 1 (3 cols -> TIER_ORIG) and Level 2 (5 cols -> TIER_M) requests: visible tiles first,
+  // then the preload pages; within a band, nearer the viewport center comes first.
   const reqs = buildCenterFirstRequests(1, 2000, W, H, drops);
   expect(reqs.length).toBeGreaterThan(10);
   for (let i = 1; i < reqs.length; i++) {
@@ -92,12 +92,15 @@ test("pinch velocity gate blocks heavy decode during fast pinch and orders cente
     if (reqs[i].priority === reqs[i - 1].priority) {
       expect(reqs[i].dist).toBeGreaterThanOrEqual(reqs[i - 1].dist);
     }
-    expect(reqs[i].tier).toBe(TIER_M);
+    expect(reqs[i].tier).toBe(TIER_ORIG);
   }
+  const reqs5 = buildCenterFirstRequests(2, 2000, W, H, drops);
+  expect(reqs5.length).toBeGreaterThan(10);
+  expect(reqs5.every((r) => r.tier === TIER_M)).toBe(true);
   // The window really has both bands: on-screen tiles and the preload pages.
   expect(reqs[0].priority).toBe(PRIORITY_VISIBLE);
   expect(reqs.some((r) => r.priority === PRIORITY_NEAR)).toBe(true);
-  // Dense levels (9/13 cols -> TIER_XS) need no heavy decode requests.
+  // Dense levels (9 cols -> TIER_S, 13 cols -> TIER_XS) need no heavy decode requests.
   expect(buildCenterFirstRequests(3, 2000, W, H, drops).length).toBe(0);
   expect(buildCenterFirstRequests(4, 2000, W, H, drops).length).toBe(0);
 });

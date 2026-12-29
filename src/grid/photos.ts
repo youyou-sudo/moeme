@@ -278,9 +278,9 @@ function tierBit(tier: number): number {
 
 /** Maps grid zoom level (0..4) to quality tier (0=full, 1=256px, 2=144px, 3=72px). */
 export function tierForLevel(level: number): number {
-  if (level <= 0) return TIER_ORIG;
-  if (level === 1) return TIER_M;
-  if (level === 2) return TIER_S;
+  if (level <= 1) return TIER_ORIG;
+  if (level === 2) return TIER_M;
+  if (level === 3) return TIER_S;
   return TIER_XS;
 }
 
@@ -305,9 +305,9 @@ export function isAnimatedSource(sourceId: number): boolean {
 
 /**
  * Returns the best infinite-looping animated WebP asset path for an animated sticker source:
- * - Full-res viewer / 1-col (`TIER_ORIG`): `webpL`
- * - 3-col / 5-col (`TIER_M`, `TIER_S`): `animM` (160px, <=24f) fallback to `webpL`
- * - 9-col / 13-col (`TIER_XS`): `animXs` (72px, <=16f) fallback to `animM` -> `webpL`
+ * - Full-res viewer / 1-col / 3-col (`TIER_ORIG`): `webpL`
+ * - 5-col / 9-col (`TIER_M`, `TIER_S`): `animM` (160px, <=24f) fallback to `webpL`
+ * - 13-col (`TIER_XS`): `animXs` (72px, <=16f) fallback to `animM` -> `webpL`
  *
  * When `alternate` is true (used ONLY by the fading top `planeA` during crossfade), picks a
  * distinct animated tier from the opaque base `planeB` so two live `ImageView`s never share
