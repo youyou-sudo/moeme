@@ -1,28 +1,27 @@
 // The Material 3 Expressive app surface: 3-tab NavigationBar, keep-alive Home photo grid,
 // Categories & Settings pages, FAB quick-actions sheet, M3 overlays, and floating window Home surface.
 
-import { cleanup, colorScheme, effect, host, platform, safeAreaInsets, signal, Text, token, View, type JSX } from "nsh";
+import { cleanup, colorScheme, effect, host, safeAreaInsets, signal, Text, token, View, type JSX } from "nsh";
 import {
   Card,
-  FabMenu,
-  FabMenuItem,
   Icon,
+  IconButton,
   M3,
+  NavigationRail,
+  NavigationRailItem,
   Shape,
+  SnackbarHost,
   Tab,
   Tabs,
+  type SnackbarHostRef,
 } from "nsh-m3";
 import {
-  ADD_PHOTO_ALTERNATE,
   APPS,
-  CATEGORY,
-  DRIVE_FOLDER_UPLOAD,
-  FOLDER_ZIP,
+  MENU,
+  MENU_OPEN,
   PHOTO_LIBRARY,
-  SCHEDULE,
   SELL,
   SETTINGS,
-  TRANSLATE,
 } from "nsh-m3/icons/outlined";
 import { PerformanceOverlay } from "../debug/PerformanceOverlay";
 import {
@@ -31,36 +30,36 @@ import {
   emptySignal,
   engine,
   langSignal,
+  setPrimaryTileTapListener,
   viewerSignal,
 } from "../grid/engine";
 import { Grid } from "../grid/Grid";
 import { strings } from "../i18n";
-import {
-  runImportArchive,
-  runImportFolder,
-  runImportImages,
-} from "../library/store";
+import { saveStickerToSlot } from "../library/store";
 import {
   applyPushedSetting,
   pollSettingsVersionIfChanged,
-  saveLang,
+  slotFolderSignal,
+  slotSaveFormatSignal,
 } from "../settings/store";
 import { CategoriesPage } from "./CategoriesPage";
 import { DateHud } from "./DateHud";
-import { datePanelSignal } from "./DatePicker";
 import { GestureHint } from "./GestureHint";
 import { CategoryStrip, Header, HomeSearchOverlay } from "./Header";
-import { ArchivePasswordDialog, ImportStatusBanner } from "./ImportDialogs";
+import { ArchivePasswordDialog, ImportFabMenu } from "./ImportDialogs";
 import { Loading } from "./Loading";
 import { PhotoViewer } from "./PhotoViewer";
 import { SettingsPage } from "./SettingsPage";
 import {
   activeTabSignal,
   addSheetOpenSignal,
+  categoryDetailSignal,
   closeCategoryDetail,
+  closeSettingsSubPage,
   effectiveSeedColor,
   schemeSignal,
   searchOpenSignal,
+  settingsSubPageSignal,
 } from "./state";
 
 /** The gesture surface: the mosaic and the M3 loading overlay. */
@@ -180,95 +179,10 @@ export function HomePage(props: { overlay?: boolean; active?: () => boolean }) {
         </If>
 
         {!isOverlay ? (
-          <>
-            {/* Tap-outside scrim to close expanded FAB menu */}
-            <If when={addSheetOpenSignal()}>
-              <View
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  top: 0,
-                  right: 0,
-                  bottom: 0,
-                }}
-                onPress={() => addSheetOpenSignal.set(false)}
-              />
-            </If>
-
-            {/* Bottom-right Material 3 Expressive FAB Menu */}
-            <View
-              style={{
-                position: "absolute",
-                right: 16,
-                bottom: 16,
-                pointerEvents: "box-none",
-              }}
-            >
-              <FabMenu
-                testID="moemo-fab"
-                open={addSheetOpenSignal()}
-                variant="primary"
-                accessibilityLabel={strings(langSignal()).addSticker}
-                onToggle={(e) => addSheetOpenSignal.set(e.open)}
-              >
-                <FabMenuItem
-                  testID="fab-menu-import-images"
-                  label={strings(langSignal()).importImages}
-                  icon={<Icon source={ADD_PHOTO_ALTERNATE} size={20} />}
-                  onPress={() => {
-                    addSheetOpenSignal.set(false);
-                    void runImportImages();
-                  }}
-                />
-                <FabMenuItem
-                  testID="fab-menu-import-folder"
-                  label={strings(langSignal()).importFolder}
-                  icon={<Icon source={DRIVE_FOLDER_UPLOAD} size={20} />}
-                  onPress={() => {
-                    addSheetOpenSignal.set(false);
-                    void runImportFolder();
-                  }}
-                />
-                <FabMenuItem
-                  testID="fab-menu-import-archive"
-                  label={strings(langSignal()).importArchive}
-                  icon={<Icon source={FOLDER_ZIP} size={20} />}
-                  onPress={() => {
-                    addSheetOpenSignal.set(false);
-                    void runImportArchive();
-                  }}
-                />
-                <FabMenuItem
-                  testID="fab-menu-album"
-                  label={strings(langSignal()).addFromAlbum}
-                  icon={<Icon source={CATEGORY} size={20} />}
-                  onPress={() => {
-                    addSheetOpenSignal.set(false);
-                    activeTabSignal.set("categories");
-                  }}
-                />
-                <FabMenuItem
-                  testID="fab-menu-category"
-                  label={strings(langSignal()).addJumpDate}
-                  icon={<Icon source={SCHEDULE} size={20} />}
-                  onPress={() => {
-                    addSheetOpenSignal.set(false);
-                    datePanelSignal.set(true);
-                  }}
-                />
-                <FabMenuItem
-                  testID="fab-menu-lang"
-                  label={strings(langSignal()).addCreateCategory}
-                  icon={<Icon source={TRANSLATE} size={20} />}
-                  onPress={() => {
-                    addSheetOpenSignal.set(false);
-                    void saveLang(langSignal() === "zh" ? "en" : "zh");
-                  }}
-                />
-              </FabMenu>
-            </View>
-            <ImportStatusBanner />
-          </>
+          <ImportFabMenu
+            open={() => addSheetOpenSignal()}
+            onOpenChange={(open) => addSheetOpenSignal.set(open)}
+          />
         ) : null}
 
         <LiveRegion />
@@ -317,14 +231,32 @@ export function OverlaySurface() {
     const bg = toOpaqueHex(palette["m3-surface-container-low"], dark ? "#1D1B20" : "#F7F2FA");
     const fg = toOpaqueHex(palette["m3-on-surface"], dark ? "#E6E0E9" : "#1D1B20");
     const divider = toOpaqueHex(palette["m3-outline-variant"], dark ? "#49454F" : "#CAC4D0");
+    const accent = toOpaqueHex(palette["m3-primary"], dark ? "#D0BCFF" : "#6750A4");
     if (host.available()) {
-      host.post("panel_theme", { bg, fg, divider });
+      host.post("panel_theme", { bg, fg, divider, accent });
     }
   };
 
   // Sync the active Material 3 surface/on-surface colors to the native PanelFrame top bar.
   effect(() => {
     pushPanelTheme();
+  });
+
+  let snackbarRef: SnackbarHostRef | null = null;
+
+  setPrimaryTileTapListener((photoIndex) => {
+    const folder = slotFolderSignal().trim();
+    if (!folder) return false;
+    void saveStickerToSlot(photoIndex, folder, slotSaveFormatSignal()).then((result) => {
+      if (!result || !snackbarRef) return;
+      void snackbarRef.show({
+        id: "slot-save",
+        message: result.message,
+        tone: result.kind === "error" ? "error" : "inverse",
+        durationMs: result.kind === "error" ? 4000 : 2200,
+      });
+    });
+    return true;
   });
 
   const offVisible = host.on("panel_visible", (payload) => {
@@ -338,7 +270,7 @@ export function OverlaySurface() {
       engine.flushSettledZoom();
       searchOpenSignal.set(false);
       addSheetOpenSignal.set(false);
-      datePanelSignal.set(false);
+      snackbarRef?.clear();
       closeViewer();
     }
   });
@@ -353,6 +285,7 @@ export function OverlaySurface() {
   cleanup(() => {
     offVisible();
     offSettings();
+    setPrimaryTileTapListener(null);
   });
 
   return (
@@ -368,6 +301,14 @@ export function OverlaySurface() {
     >
       <HomePage overlay active={() => panelVisibleSignal() && viewerSignal() === null} />
       <PhotoViewer />
+      <SnackbarHost
+        testID="overlay-snackbar-host"
+        placement="bottomCenter"
+        maxVisible={1}
+        ref={(r) => {
+          snackbarRef = r;
+        }}
+      />
       <If when={searchOpenSignal()}>
         <HomeSearchOverlay />
       </If>
@@ -375,10 +316,23 @@ export function OverlaySurface() {
   );
 }
 
-/** The whole app inside its Material 3 surface with bottom NavigationBar. */
+/** Material 3 adaptive breakpoints: <600 compact (bottom tabs), 600..839 collapsed rail, >=840 expanded rail. */
+const RAIL_BREAKPOINT = 600;
+const RAIL_EXPANDED_BREAKPOINT = 840;
+
+/** The whole app inside its Material 3 surface with adaptive bottom Tabs / left NavigationRail. */
 export function Surface() {
   engine.start();
   const insets = safeAreaInsets();
+  const surfaceWidth = signal(0);
+  const railManualExpanded = signal<boolean | null>(null);
+  let lastAutoExpanded: boolean | null = null;
+  const useRail = () => surfaceWidth() >= RAIL_BREAKPOINT;
+  const autoExpanded = () => surfaceWidth() >= RAIL_EXPANDED_BREAKPOINT;
+  const railExpanded = () => railManualExpanded() ?? autoExpanded();
+  const inSubPage = () =>
+    (activeTabSignal() === "categories" && categoryDetailSignal() !== null)
+    || (activeTabSignal() === "settings" && settingsSubPageSignal() !== null);
 
   // Workaround for nsh-m3 0.3.0 Tabs: `.indicator_style` captures a static
   // `theme().adaptive(|c| c.primary)` snapshot on mount instead of a reactive closure.
@@ -400,6 +354,8 @@ export function Surface() {
     }, 0);
   });
   effect(() => {
+    void useRail();
+    void railExpanded();
     if (activeTabSignal() === "home") {
       setTimeout(() => engine.measureNow(), 0);
     }
@@ -409,6 +365,46 @@ export function Surface() {
       clearTimeout(remountTimer);
     }
   });
+
+  const handleSelectHome = () => activeTabSignal.set("home");
+  const handleSelectCategories = () => {
+    if (activeTabSignal() === "categories") {
+      closeCategoryDetail();
+    } else {
+      activeTabSignal.set("categories");
+    }
+  };
+  const handleSelectSettings = () => {
+    if (activeTabSignal() === "settings") {
+      closeSettingsSubPage();
+    } else {
+      activeTabSignal.set("settings");
+    }
+  };
+
+  const railDestinations = () => [
+    {
+      testID: "nav-home",
+      label: strings(langSignal()).tabHome,
+      icon: APPS,
+      selected: activeTabSignal() === "home",
+      onPress: handleSelectHome,
+    },
+    {
+      testID: "nav-categories",
+      label: strings(langSignal()).tabCategories,
+      icon: SELL,
+      selected: activeTabSignal() === "categories",
+      onPress: handleSelectCategories,
+    },
+    {
+      testID: "nav-settings",
+      label: strings(langSignal()).tabSettings,
+      icon: SETTINGS,
+      selected: activeTabSignal() === "settings",
+      onPress: handleSelectSettings,
+    },
+  ];
 
   const renderBottomTabs = () => (
     <Tabs
@@ -421,41 +417,94 @@ export function Surface() {
         label={strings(langSignal()).tabHome}
         icon={<Icon source={APPS} size={22} />}
         selected={activeTabSignal() === "home"}
-        onPress={() => activeTabSignal.set("home")}
+        onPress={handleSelectHome}
       />
       <Tab
         testID="nav-categories"
         label={strings(langSignal()).tabCategories}
         icon={<Icon source={SELL} size={22} />}
         selected={activeTabSignal() === "categories"}
-        onPress={() => {
-          if (activeTabSignal() === "categories") {
-            closeCategoryDetail();
-          } else {
-            activeTabSignal.set("categories");
-          }
-        }}
+        onPress={handleSelectCategories}
       />
       <Tab
         testID="nav-settings"
         label={strings(langSignal()).tabSettings}
         icon={<Icon source={SETTINGS} size={22} />}
         selected={activeTabSignal() === "settings"}
-        onPress={() => activeTabSignal.set("settings")}
+        onPress={handleSelectSettings}
       />
     </Tabs>
   );
 
   return (
-    <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
+    <View
+      style={{ flex: 1, backgroundColor: token("m3-surface") }}
+      onLayout={(e) => {
+        const w = e.bounds.size.width;
+        if (w > 0 && w !== surfaceWidth()) {
+          const nextAuto = w >= RAIL_EXPANDED_BREAKPOINT;
+          if (lastAutoExpanded !== null && nextAuto !== lastAutoExpanded) {
+            railManualExpanded.set(null);
+          }
+          lastAutoExpanded = nextAuto;
+          surfaceWidth.set(w);
+        }
+      }}
+    >
       <View
         style={{
           flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          flexDirection: useRail() ? "row" : "column",
           backgroundColor: token("m3-surface-container-low"),
           paddingTop: insets().top,
         }}
       >
-        {/* Main content area above the bottom NavigationBar */}
+        {/* Left Material 3 Expressive NavigationRail on medium/expanded widths */}
+        <If when={useRail()}>
+          <View
+            style={{
+              flexDirection: "row",
+              backgroundColor: token("m3-surface-container-low"),
+              paddingLeft: insets().left,
+              paddingBottom: insets().bottom,
+            }}
+          >
+            <NavigationRail
+              testID="moemo-navbar"
+              expanded={railExpanded()}
+              containerColor="surfaceContainerLow"
+              accessibilityLabel={strings(langSignal()).navBarLabel}
+              header={
+                <View style={{ width: 56, alignItems: "center" }}>
+                  <IconButton
+                    testID="nav-rail-toggle"
+                    variant="text"
+                    size="small"
+                    accessibilityLabel={strings(langSignal()).navRailToggle}
+                    onPress={() => railManualExpanded.set(!railExpanded())}
+                  >
+                    <Icon source={railExpanded() ? MENU_OPEN : MENU} size={22} />
+                  </IconButton>
+                </View>
+              }
+            >
+              {railDestinations().map((item) => (
+                <NavigationRailItem
+                  testID={item.testID}
+                  label={item.label}
+                  icon={<Icon source={item.icon} size={22} />}
+                  selected={item.selected}
+                  onPress={item.onPress}
+                />
+              ))}
+            </NavigationRail>
+            <View style={{ width: 1, backgroundColor: token("m3-outline-variant") }} />
+          </View>
+        </If>
+
+        {/* Main content area */}
         <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative", overflow: "hidden" }}>
           {/* Keep Home mounted with real layout bounds (never display: "none" / View.GONE)
               so switching tabs preserves grid scroll/zoom and Android ImageViews never skip layout. */}
@@ -483,15 +532,17 @@ export function Surface() {
           </If>
         </View>
 
-        {/* Bottom Material 3 Primary Tabs */}
-        <View
-          style={{
-            backgroundColor: token("m3-surface-container"),
-            paddingBottom: insets().bottom,
-          }}
-        >
-          {tabsThemeTick() % 2 === 0 ? renderBottomTabs() : renderBottomTabs()}
-        </View>
+        {/* Bottom Material 3 Primary Tabs on compact widths (hidden on sub-pages) */}
+        <If when={!useRail() && !inSubPage()}>
+          <View
+            style={{
+              backgroundColor: token("m3-surface-container"),
+              paddingBottom: insets().bottom,
+            }}
+          >
+            {tabsThemeTick() % 2 === 0 ? renderBottomTabs() : renderBottomTabs()}
+          </View>
+        </If>
       </View>
 
       {/* Full-screen PhotoViewer shared by Home and CategoryDetailPage */}
@@ -506,61 +557,11 @@ export function Surface() {
   );
 }
 
-/** The Material 3 phone-shaped elevated card on a desktop, the whole screen on a phone. */
+/** Full-window Material 3 container that adapts dynamically to the viewport width on all platforms. */
 export function Frame(props: { children?: JSX.Element }) {
-  if (!platform.desktop) {
-    return <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>{props.children}</View>;
-  }
   return (
-    <View
-      style={{
-        flex: 1,
-        backgroundColor: token("m3-surface-container"),
-        alignItems: "center",
-        justifyContent: "center",
-        paddingTop: 20,
-        paddingBottom: 14,
-        paddingLeft: 16,
-        paddingRight: 16,
-        gap: 12,
-      }}
-    >
-      <Card
-        variant="elevated"
-        shape="extraLarge"
-        elevation="level3"
-        containerColor="surface"
-        style={{
-          width: "100%",
-          maxWidth: 440,
-          flex: 1,
-          maxHeight: 908,
-          overflow: "hidden",
-        }}
-      >
-        {props.children}
-      </Card>
-      <Card
-        variant="filled"
-        shape="full"
-        containerColor="surfaceContainerHigh"
-        style={{
-          paddingTop: 6,
-          paddingBottom: 6,
-          paddingLeft: 16,
-          paddingRight: 16,
-        }}
-      >
-        <Text
-          style={{
-            ...M3.typography("labelMedium"),
-            color: token("m3-on-surface-variant"),
-            textAlign: "center",
-          }}
-        >
-          {strings(langSignal()).help}
-        </Text>
-      </Card>
+    <View style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: token("m3-surface") }}>
+      {props.children}
     </View>
   );
 }

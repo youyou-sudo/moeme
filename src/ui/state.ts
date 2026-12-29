@@ -12,6 +12,7 @@ export function isOverlaySurface(): boolean {
 }
 
 export type TabId = "home" | "categories" | "settings";
+export type SettingsSubPage = "theme" | "storage" | "floating";
 export type CategoryId = number | string;
 export type CategoryFilter = "favorites" | "recent" | "all" | CategoryId;
 
@@ -68,6 +69,8 @@ export const activeTabSignal = signal<TabId>("home");
 export const activeCategorySignal = signal<CategoryFilter>("all");
 /** Standalone category detail sub-page opened from the Categories tab (independent of Home). */
 export const categoryDetailSignal = signal<CategoryDetailTarget | null>(null);
+/** Standalone settings sub-page opened from the Settings tab (e.g. floating window settings). */
+export const settingsSubPageSignal = signal<SettingsSubPage | null>(null);
 /** Transient pin set when the user taps Favorites or Recent; automatically clears as soon as the wall scrolls away. */
 export const quickViewPinSignal = signal<QuickViewPin | null>(null);
 export const searchQuerySignal = signal<string>("");
@@ -184,6 +187,16 @@ export function openCategoryDetail(target: CategoryDetailTarget): void {
 /** Close the category detail sub-page and return to the Categories list. */
 export function closeCategoryDetail(): void {
   categoryDetailSignal.set(null);
+}
+
+/** Open a standalone settings sub-page inside the Settings tab. */
+export function openSettingsSubPage(page: SettingsSubPage): void {
+  settingsSubPageSignal.set(page);
+}
+
+/** Close the active settings sub-page and return to the main Settings page. */
+export function closeSettingsSubPage(): void {
+  settingsSubPageSignal.set(null);
 }
 
 /** Display name for the floating HUD pill on the Home grid from exact record index. */

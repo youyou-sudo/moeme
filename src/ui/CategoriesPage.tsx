@@ -1,7 +1,7 @@
 // Material 3 Expressive Categories page for browsing quick views and sticker/photo albums.
 // Selection state is independent of Home; tapping any item opens a standalone CategoryDetailPage.
 
-import { Image, Scroll, Text, token, View } from "nsh";
+import { Image, Text, token, View } from "nsh";
 import {
   AppBar,
   Card,
@@ -14,7 +14,6 @@ import {
 } from "nsh-m3";
 import {
   CHEVRON_RIGHT,
-  FOLDER,
   SCHEDULE,
   STAR,
 } from "nsh-m3/icons/outlined";
@@ -23,6 +22,7 @@ import { langSignal } from "../grid/engine";
 import { wallCountSignal } from "../grid/photos";
 import { strings } from "../i18n";
 import { CategoryDetailPage } from "./CategoryDetailPage";
+import { DragScroll } from "./DragScroll";
 import {
   categoriesSignal,
   categoryDetailSignal,
@@ -37,15 +37,6 @@ export function CategoriesPage() {
     const total = wallCountSignal();
     const imported = importedTotalCountSignal();
     return [
-      {
-        id: "all",
-        titleZh: "全部",
-        titleEn: "All",
-        label: strings(langSignal()).quickAll,
-        startIndex: 0,
-        count: total,
-        icon: FOLDER,
-      },
       {
         id: "favorites",
         titleZh: "收藏",
@@ -88,7 +79,7 @@ export function CategoriesPage() {
           </AppBar>
           <Divider />
 
-          <Scroll
+          <DragScroll
             style={{ flex: 1, backgroundColor: token("m3-surface") }}
             contentStyle={{ padding: 16, gap: 16, paddingBottom: 24 }}
           >
@@ -194,7 +185,7 @@ export function CategoriesPage() {
                 ))}
               </List>
             </View>
-          </Scroll>
+          </DragScroll>
         </View>
       </If>
     </View>

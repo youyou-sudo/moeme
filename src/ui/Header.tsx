@@ -26,13 +26,16 @@ import {
   List,
   ListItem,
   M3,
+  Menu,
+  MenuItem,
   SearchView,
   ThemeToggleButton,
 } from "nsh-m3";
 import {
+  ARROW_DROP_DOWN,
+  CHECK,
   CHEVRON_RIGHT,
   CLOSE,
-  FOLDER,
   FULLSCREEN,
   SCHEDULE,
   SEARCH,
@@ -41,6 +44,11 @@ import {
 import { DAY_SIZE } from "../grid/constants";
 import { engine, hudSignal, langSignal } from "../grid/engine";
 import { strings } from "../i18n";
+import {
+  saveSlotSaveFormat,
+  slotSaveFormatSignal,
+  type SlotSaveFormat,
+} from "../settings/store";
 import {
   categoriesSignal,
   categoryLabel,
@@ -97,7 +105,7 @@ const STRIP_FADE_WIDTH = 32;
 const STRIP_FADE_RAMP = 20;
 const STRIP_DRAG_THRESHOLD = 5;
 function estimatedStripContentWidth(isBottom = false): number {
-  const itemCount = 3 + categoriesSignal().length;
+  const itemCount = 2 + categoriesSignal().length;
   const size = isBottom ? 30 : 40;
   const gap = isBottom ? 6 : 8;
   return 14 + 14 + itemCount * size + Math.max(0, itemCount - 1) * gap;
@@ -141,11 +149,12 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
   const isMouseDragging = signal(false);
 
   // Mouse drag-to-scroll state (desktop); native touch scrolling stays untouched.
+  let currentStripX = 0;
+  let lastSentStripPx = -1;
+  let programmaticStripUntil = 0;
   let dragStartPageX = 0;
   let dragStartScrollX = 0;
-  let dragLastPageX = 0;
-  let dragLastTime = 0;
-  let dragVelocityX = 0;
+  let dragSamples: Array<{ x: number; t: number }> = [];
   let suppressPressUntil = 0;
   let coastRaf = 0;
 
@@ -167,13 +176,35 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
 
   const applyStripScroll = (x: number, animated = false) => {
     const clamped = clampStripX(x);
-    stripScrollX.set(clamped);
-    stripRef?.scrollTo({ x: clamped, animated });
+    currentStripX = clamped;
+    const rounded = Math.round(clamped);
+    if (animated || rounded !== lastSentStripPx) {
+      lastSentStripPx = rounded;
+      programmaticStripUntil = Date.now() + 90;
+      stripScrollX.set(clamped);
+      stripRef?.scrollTo({ x: rounded, animated });
+    }
+  };
+
+  const computeStripVelocity = (): number => {
+    if (dragSamples.length < 2) return 0;
+    const last = dragSamples[dragSamples.length - 1]!;
+    if (Date.now() - last.t > 70) return 0;
+    let first = dragSamples[0]!;
+    for (let i = dragSamples.length - 2; i >= 0; i--) {
+      const s = dragSamples[i]!;
+      first = s;
+      if (last.t - s.t >= 60) break;
+    }
+    const dtMs = last.t - first.t;
+    if (dtMs < 8) return 0;
+    return ((first.x - last.x) / dtMs) * 1000;
   };
 
   const startCoast = (initialVelocity: number) => {
     stopCoast();
     let v = Math.max(-2400, Math.min(2400, initialVelocity));
+    let pos = currentStripX;
     let lastTs = 0;
     const step = (ts: number) => {
       if (!lastTs) {
@@ -183,13 +214,14 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
       }
       const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
-      const next = stripScrollX() + v * dt;
+      const next = pos + v * dt;
       const clamped = clampStripX(next);
-      stripScrollX.set(clamped);
-      stripRef?.scrollTo({ x: clamped, animated: false });
+      pos = clamped;
+      applyStripScroll(clamped, false);
       v *= Math.exp(-6.5 * dt);
       if (Math.abs(v) < 18 || clamped !== next) {
         coastRaf = 0;
+        stripScrollX.set(currentStripX);
         return;
       }
       coastRaf = requestAnimationFrame(step);
@@ -223,13 +255,11 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
     if (active !== "favorites" && active !== "recent" && active !== "all") {
       const idx = Math.max(0, list.findIndex((c) => c.id === active));
       const step = isBottom ? 36 : 48;
-      const itemCenter = 14 + 3 * step + idx * step + step / 2;
+      const itemCenter = 14 + 2 * step + idx * step + step / 2;
       const targetX = clampStripX(itemCenter - stripWidth / 2);
-      stripScrollX.set(targetX);
-      stripRef.scrollTo({ x: targetX, animated: true });
+      applyStripScroll(targetX, true);
     } else {
-      stripScrollX.set(0);
-      stripRef.scrollTo({ x: 0, animated: true });
+      applyStripScroll(0, true);
     }
   });
 
@@ -245,21 +275,19 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
     stopCoast();
     isMouseDragging.set(true);
     dragStartPageX = e.pageX;
-    dragStartScrollX = stripScrollX();
-    dragLastPageX = e.pageX;
-    dragLastTime = e.timestamp;
-    dragVelocityX = 0;
+    dragStartScrollX = currentStripX;
+    lastSentStripPx = Math.round(currentStripX);
+    dragSamples = [{ x: e.pageX, t: Date.now() }];
     return true;
   };
 
   const handleStripResponderMove = (e: GestureResponderEvent) => {
     if (!isMouseDragging()) return;
-    const now = e.timestamp;
-    const dt = Math.max(1, now - dragLastTime) / 1000;
-    const stepDx = dragLastPageX - e.pageX;
-    dragVelocityX = dragVelocityX * 0.55 + (stepDx / dt) * 0.45;
-    dragLastPageX = e.pageX;
-    dragLastTime = now;
+    const now = Date.now();
+    dragSamples.push({ x: e.pageX, t: now });
+    while (dragSamples.length > 8 && now - dragSamples[0]!.t > 120) {
+      dragSamples.shift();
+    }
     applyStripScroll(dragStartScrollX + (dragStartPageX - e.pageX), false);
   };
 
@@ -267,10 +295,11 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
     if (!isMouseDragging()) return;
     isMouseDragging.set(false);
     suppressPressUntil = Date.now() + 80;
-    if (withMomentum && Math.abs(dragVelocityX) > 120) {
-      startCoast(dragVelocityX);
+    const v = withMomentum ? computeStripVelocity() : 0;
+    dragSamples = [];
+    if (Math.abs(v) > 120) {
+      startCoast(v);
     }
-    dragVelocityX = 0;
   };
 
   const handleStripWheel = (e: WheelEvent) => {
@@ -278,7 +307,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
     if (Math.abs(e.delta.x) > 0.01 || Math.abs(e.delta.y) < 0.01) return;
     stopCoast();
     const scale = e.deltaMode === "lines" ? 28 : 1;
-    applyStripScroll(stripScrollX() + e.delta.y * scale, false);
+    applyStripScroll(currentStripX + e.delta.y * scale, false);
   };
 
   const stripHeight = isBottom ? 42 : 52;
@@ -330,8 +359,12 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
             syncStripBounds(e.bounds.size.width, stripContentWidth);
           }}
           onScroll={(e) => {
-            stripScrollX.set(e.offset.x);
             syncStripBounds(e.size.width, e.contentSize.width);
+            if (!isMouseDragging() && coastRaf === 0 && Date.now() >= programmaticStripUntil) {
+              currentStripX = e.offset.x;
+              lastSentStripPx = Math.round(e.offset.x);
+              stripScrollX.set(e.offset.x);
+            }
           }}
           contentStyle={{
             flexDirection: "row",
@@ -373,22 +406,6 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
             }}
           >
             <Icon source={SCHEDULE} size={iconSize} />
-          </IconButton>
-
-          <IconButton
-            testID="quick-all"
-            variant="tonal"
-            size={isBottom ? "extraSmall" : "small"}
-            shape="round"
-            selected={liveSelection() !== "favorites" && liveSelection() !== "recent"}
-            accessibilityLabel={strings(langSignal()).quickAll}
-            onPress={() => {
-              if (Date.now() < suppressPressUntil) return;
-              selectQuickView("all", 0, hudSignal().dateIndex);
-              engine.jumpToIndex(0);
-            }}
-          >
-            <Icon source={FOLDER} size={iconSize} />
           </IconButton>
 
           {categoriesSignal().map((cat) => {
@@ -463,6 +480,26 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
   );
 }
 
+const SLOT_FORMAT_OPTIONS: readonly { value: SlotSaveFormat; label: string }[] = [
+  { value: "gif", label: "GIF" },
+  { value: "png", label: "PNG" },
+  { value: "jpeg", label: "JPEG" },
+  { value: "webp", label: "WebP" },
+];
+
+function slotFormatLabel(fmt: SlotSaveFormat): string {
+  switch (fmt) {
+    case "gif":
+      return "GIF";
+    case "png":
+      return "PNG";
+    case "jpeg":
+      return "JPEG";
+    case "webp":
+      return "WebP";
+  }
+}
+
 export function Header(props?: { showCategoryStrip?: boolean; overlay?: boolean }) {
   const showCategoryStrip = props?.showCategoryStrip !== false;
   const isOverlay = props?.overlay === true;
@@ -477,44 +514,117 @@ export function Header(props?: { showCategoryStrip?: boolean; overlay?: boolean 
           backgroundColor: token("m3-surface-container-low"),
         }}
       >
-        <AppBar
+        <View
           testID="overlay-appbar"
-          variant="centerAligned"
-          containerColor="surfaceContainerLow"
-          title={strings(langSignal()).brand}
-          navigation={
-            <IconButton
-              testID="overlay-open-main"
-              variant="text"
-              size="small"
-              accessibilityLabel={strings(langSignal()).floatingOpenMain}
-              onPress={() => {
-                if (host.available()) host.post("open_main", true);
-              }}
-            >
-              <Icon source={FULLSCREEN} size={18} />
-            </IconButton>
-          }
+          style={{
+            width: "100%",
+            height: 32,
+            paddingLeft: 4,
+            paddingRight: 4,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            backgroundColor: token("m3-surface-container-low"),
+          }}
         >
-          <IconButton
+          <View
+            testID="overlay-open-main"
+            role="button"
+            accessibilityLabel={strings(langSignal()).floatingOpenMain}
+            onPress={() => {
+              if (host.available()) host.post("open_main", true);
+            }}
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 16,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon source={FULLSCREEN} size={16} color="onSurfaceVariant" />
+          </View>
+          <View
+            style={{
+              flex: 1,
+              height: 32,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Menu
+              testID="overlay-format-menu"
+              presentation="popover"
+              placement="bottom"
+              align="center"
+              trigger={
+                <View
+                  testID="overlay-format-trigger"
+                  role="button"
+                  accessibilityLabel={strings(langSignal()).slotFormatTitle}
+                  style={{
+                    height: 26,
+                    paddingLeft: 10,
+                    paddingRight: 6,
+                    borderRadius: 13,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 2,
+                  }}
+                >
+                  <Text
+                    style={{
+                      ...M3.typography("labelLargeEmphasized"),
+                      color: token("m3-on-surface"),
+                    }}
+                  >
+                    {slotFormatLabel(slotSaveFormatSignal())}
+                  </Text>
+                  <Icon source={ARROW_DROP_DOWN} size={16} color="onSurfaceVariant" />
+                </View>
+              }
+            >
+              {SLOT_FORMAT_OPTIONS.map((opt) => (
+                <MenuItem
+                  testID={"overlay-format-opt-" + opt.value}
+                  label={opt.label}
+                  checked={slotSaveFormatSignal() === opt.value}
+                  leadingIcon={
+                    slotSaveFormatSignal() === opt.value
+                      ? <Icon source={CHECK} size={18} color="primary" />
+                      : undefined
+                  }
+                  onSelect={() => void saveSlotSaveFormat(opt.value)}
+                />
+              ))}
+            </Menu>
+          </View>
+          <View
             testID="overlay-close"
-            variant="text"
-            size="small"
+            role="button"
             accessibilityLabel={strings(langSignal()).floatingClosePanel}
             onPress={() => {
               if (host.available()) host.post("panel_close", true);
             }}
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 16,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
           >
-            <Icon source={CLOSE} size={18} />
-          </IconButton>
-        </AppBar>
+            <Icon source={CLOSE} size={16} color="onSurfaceVariant" />
+          </View>
+        </View>
         <View
           style={{
             width: "100%",
             paddingLeft: 12,
             paddingRight: 12,
-            paddingTop: 4,
-            paddingBottom: 8,
+            paddingTop: 2,
+            paddingBottom: 6,
             flexDirection: "row",
             alignItems: "center",
           }}

@@ -82,7 +82,9 @@ export interface Strings {
   itemsCount: (n: number) => string;
   // Settings page
   settingsTitle: string;
+  backToSettings: string;
   appearanceSection: string;
+  themeSettings: string;
   colorMode: string;
   colorModeSystem: string;
   colorModeLight: string;
@@ -104,6 +106,7 @@ export interface Strings {
   languageDesc: string;
   // Floating window settings
   floatingSection: string;
+  floatingEntryDesc: string;
   floatingToggle: string;
   floatingToggleDesc: string;
   floatingCloseOnOutside: string;
@@ -131,6 +134,36 @@ export interface Strings {
   syncColumnsDesc: string;
   perfOverlay: string;
   perfOverlayDesc: string;
+  navRailToggle: string;
+  // Storage overview
+  storageSection: string;
+  storageTotal: string;
+  storageSummary: (stickers: number, categories: number) => string;
+  storageRefresh: string;
+  storageLoading: string;
+  storageEmpty: string;
+  storageOriginals: string;
+  storageWebpStatic: string;
+  storageWebpAnim: string;
+  storageGifs: string;
+  storageDatabase: string;
+  storageTemp: string;
+  storageFilesCount: (n: number) => string;
+  storageDataDir: string;
+  // Floating window single-slot save folder
+  slotFolderTitle: string;
+  slotFolderUnset: string;
+  slotFolderChoose: string;
+  slotFolderClear: string;
+  slotFormatTitle: string;
+  slotFormatDescGif: string;
+  slotFormatDescPng: string;
+  slotFormatDescJpeg: string;
+  slotFormatDescWebp: string;
+  slotSavedToast: string;
+  slotTouchedToast: string;
+  slotSaveFailedPrefix: (msg: string) => string;
+  slotPickFailedPrefix: (msg: string) => string;
   aboutSection: string;
   aboutDesc: string;
 }
@@ -211,7 +244,9 @@ export const zh: Strings = {
   albumsSection: "表情相册",
   itemsCount: (n: number) => n + " 张",
   settingsTitle: "设置",
+  backToSettings: "返回设置",
   appearanceSection: "外观与主题",
+  themeSettings: "主题",
   colorMode: "深浅模式",
   colorModeSystem: "跟随系统",
   colorModeLight: "浅色",
@@ -232,6 +267,7 @@ export const zh: Strings = {
   language: "界面语言",
   languageDesc: "切换中文或英文界面显示",
   floatingSection: "悬浮窗",
+  floatingEntryDesc: "悬浮球开关、大小、圆角与交互行为",
   floatingToggle: "悬浮框",
   floatingToggleDesc: "在其他应用上层显示可拖动悬浮球，点击展开主页表情窗口",
   floatingCloseOnOutside: "点击外部自动关闭",
@@ -261,6 +297,35 @@ export const zh: Strings = {
   syncColumnsDesc: "开启后主应用与悬浮窗共享列数；关闭后各自独立记住列数",
   perfOverlay: "性能浮层",
   perfOverlayDesc: "显示帧率、视图池与解码统计",
+  navRailToggle: "展开或折叠侧边导航栏",
+  storageSection: "存储概览",
+  storageTotal: "应用总占用",
+  storageSummary: (stickers: number, categories: number) =>
+    stickers + " 张表情 · " + categories + " 个分类",
+  storageRefresh: "刷新",
+  storageLoading: "正在统计存储占用…",
+  storageEmpty: "暂无已存储的本地媒体文件",
+  storageOriginals: "原图与原片",
+  storageWebpStatic: "静态 WebP 缩略图",
+  storageWebpAnim: "动图 WebP 缩略图",
+  storageGifs: "伴随 GIF",
+  storageDatabase: "数据库与配置",
+  storageTemp: "临时文件",
+  storageFilesCount: (n: number) => n + " 个文件",
+  storageDataDir: "存储路径",
+  slotFolderTitle: "图片插槽文件夹",
+  slotFolderUnset: "未选择（选择后在悬浮窗点击图片将保存到其 slot 子文件夹）",
+  slotFolderChoose: "选择",
+  slotFolderClear: "清除",
+  slotFormatTitle: "保存图片格式",
+  slotFormatDescGif: "GIF · 最高质量动图，静图保存为单帧 GIF",
+  slotFormatDescPng: "PNG · 自动转 PNG，动图截取第一帧",
+  slotFormatDescJpeg: "JPEG · 自动转 JPEG，动图截取第一帧",
+  slotFormatDescWebp: "WebP · 自动转换为高质量 WebP",
+  slotSavedToast: "已保存到 slot 文件夹",
+  slotTouchedToast: "已更新 slot 图片时间",
+  slotSaveFailedPrefix: (msg: string) => "保存到 slot 失败：" + msg,
+  slotPickFailedPrefix: (msg: string) => "选择文件夹失败：" + msg,
   aboutSection: "关于",
   aboutDesc: "Material 3 Expressive · 864 张照片网格",
 };
@@ -341,7 +406,9 @@ export const en: Strings = {
   albumsSection: "Albums",
   itemsCount: (n: number) => n + " items",
   settingsTitle: "Settings",
+  backToSettings: "Back to settings",
   appearanceSection: "Appearance",
+  themeSettings: "Theme",
   colorMode: "Theme mode",
   colorModeSystem: "System",
   colorModeLight: "Light",
@@ -362,6 +429,7 @@ export const en: Strings = {
   language: "Language",
   languageDesc: "Switch between Chinese and English",
   floatingSection: "Floating window",
+  floatingEntryDesc: "Floating ball toggle, size, corner radius, and behavior",
   floatingToggle: "Floating ball",
   floatingToggleDesc: "Show a draggable floating ball over other apps that opens the Home grid",
   floatingCloseOnOutside: "Close when tapping outside",
@@ -391,6 +459,35 @@ export const en: Strings = {
   syncColumnsDesc: "Share column count between main app and floating window, or remember each separately",
   perfOverlay: "Performance overlay",
   perfOverlayDesc: "Show FPS, pool size, and decode stats",
+  navRailToggle: "Toggle navigation rail",
+  storageSection: "Storage overview",
+  storageTotal: "Total app storage",
+  storageSummary: (stickers: number, categories: number) =>
+    stickers + " stickers · " + categories + " categories",
+  storageRefresh: "Refresh",
+  storageLoading: "Calculating storage usage…",
+  storageEmpty: "No local media files stored yet",
+  storageOriginals: "Originals",
+  storageWebpStatic: "Static WebP cache",
+  storageWebpAnim: "Animated WebP cache",
+  storageGifs: "Companion GIFs",
+  storageDatabase: "Database & settings",
+  storageTemp: "Temporary files",
+  storageFilesCount: (n: number) => n + (n === 1 ? " file" : " files"),
+  storageDataDir: "Data directory",
+  slotFolderTitle: "Image slot folder",
+  slotFolderUnset: "Not set (tapping an image in the floating window saves to its slot/ subfolder)",
+  slotFolderChoose: "Choose",
+  slotFolderClear: "Clear",
+  slotFormatTitle: "Save format",
+  slotFormatDescGif: "GIF · Highest quality; static images saved as 1-frame GIF",
+  slotFormatDescPng: "PNG · Converts to PNG; extracts first frame for animations",
+  slotFormatDescJpeg: "JPEG · Converts to JPEG; extracts first frame for animations",
+  slotFormatDescWebp: "WebP · Automatically converts to high-quality WebP",
+  slotSavedToast: "Saved to slot folder",
+  slotTouchedToast: "Updated slot image timestamp",
+  slotSaveFailedPrefix: (msg: string) => "Slot save failed: " + msg,
+  slotPickFailedPrefix: (msg: string) => "Folder selection failed: " + msg,
   aboutSection: "About",
   aboutDesc: "Material 3 Expressive · 864-photo grid",
 };

@@ -16,7 +16,7 @@ import {
 import { effectiveSeedColor, isOverlaySurface, schemeSignal } from "./src/ui/state";
 import { Frame, OverlaySurface, Surface } from "./src/ui/Surface";
 
-/** The Material 3 Expressive photo grid: phone frame on desktop, full screen on phone, or Home-only inside the floating panel. */
+/** The Material 3 Expressive photo grid: adaptive full-window layout on desktop & phone, or Home-only inside the floating panel. */
 function App() {
   const overlay = isOverlaySurface();
   void initAppSettings(overlay);
@@ -88,7 +88,7 @@ function App() {
       <ThemeProvider
         seed={effectiveSeedColor()}
         scheme={schemeSignal()}
-        containerColor={!overlay && platform.desktop ? "surfaceContainer" : "surface"}
+        containerColor="surface"
         style={{ flex: 1 }}
       >
         {overlay ? (

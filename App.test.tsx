@@ -138,23 +138,25 @@ test("the Material 3 theme toggle switches light and dark surfaces", async () =>
   expect(app.viewStyle("id:moemo-appbar")?.backgroundColor).toBe(lightBar);
 });
 
-test("the Home + button expands FabMenu actions and navigates to Categories", async () => {
+test("the Home + button expands FabMenu import actions only", async () => {
   const app = await open("./App.tsx");
   await app.waitFor("id:moemo-fab");
+  expect(app.texts()).not.toContain("双指捏合，或 Ctrl + 滚轮缩放 · 拖动照片可上下浏览");
+
   await app.press("label:添加表情");
-  await app.waitFor("id:fab-menu-album");
+  await app.waitFor("id:fab-menu-import-images");
   expect(app.shows("id:fab-menu-import-images")).toBe(true);
   expect(app.shows("id:fab-menu-import-folder")).toBe(true);
   expect(app.shows("id:fab-menu-import-archive")).toBe(true);
-  expect(app.shows("id:fab-menu-category")).toBe(true);
-  expect(app.shows("id:fab-menu-lang")).toBe(true);
+  expect(app.shows("id:fab-menu-album")).toBe(false);
+  expect(app.shows("id:fab-menu-category")).toBe(false);
+  expect(app.shows("id:fab-menu-lang")).toBe(false);
   expect(app.texts()).toContain("导入图片");
   expect(app.texts()).toContain("导入文件夹");
   expect(app.texts()).toContain("导入压缩包");
-
-  await app.press("id:fab-menu-album");
-  await app.waitFor("id:categories-appbar");
-  expect(app.texts()).toContain("表情相册");
+  expect(app.texts()).not.toContain("查看全部分类");
+  expect(app.texts()).not.toContain("按分类定位");
+  expect(app.texts()).not.toContain("切换界面语言");
 });
 
 test("Settings floating window toggle, live preview, size and corner radius sliders work end-to-end", async () => {
@@ -257,7 +259,7 @@ test("the floating overlay surface renders the current project's Home page direc
   expect(app.shows("id:home-category-strip")).toBe(true);
   expect(app.shows("id:quick-favorites")).toBe(true);
   expect(app.shows("id:quick-recent")).toBe(true);
-  expect(app.shows("id:quick-all")).toBe(true);
+  expect(app.shows("id:quick-all")).toBe(false);
   expect(app.shows("id:category-hud-pill")).toBe(true);
   expect(app.shows("id:moemo-fab")).toBe(false);
 

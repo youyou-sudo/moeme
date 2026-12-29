@@ -1,6 +1,6 @@
 // Material 3 Expressive Settings page for appearance, language, floating window, grid diagnostics, and app info.
 
-import { accentColor, effect, Image, lifecycle, platform, Scroll, signal, Text, token, View } from "nsh";
+import { accentColor, effect, Image, lifecycle, platform, signal, Text, token, View } from "nsh";
 import { ColorArea, ColorPicker, ColorSlider, ColorSwatch } from "nsh/base";
 import {
   AppBar,
@@ -11,9 +11,12 @@ import {
   Dialog,
   Divider,
   Icon,
+  IconButton,
   List,
   ListItem,
   M3,
+  Menu,
+  MenuItem,
   Slider,
   Switch,
   TextField,
@@ -22,23 +25,36 @@ import {
   type SliderValue,
 } from "nsh-m3";
 import {
+  ARROW_BACK,
+  ARROW_DROP_DOWN,
   CHECK,
+  CHEVRON_RIGHT,
   CLOSE,
   COLORIZE,
   CONTRAST,
+  DRIVE_FOLDER_UPLOAD,
   GRID_VIEW,
   INFO,
   PALETTE,
+  PHOTO_LIBRARY,
   PICTURE_IN_PICTURE_MOBILE,
   RESIZE,
   ROUNDED_CORNER,
   SPEED,
   TRANSLATE,
+  TUNE,
   WALLPAPER,
 } from "nsh-m3/icons/outlined";
 import { debugSignal } from "../debug/metrics";
 import { langSignal } from "../grid/engine";
 import { strings } from "../i18n";
+import {
+  libraryRevisionSignal,
+  pickSlotFolder,
+  refreshStorageStats,
+  storageStatsLoadingSignal,
+  storageStatsSignal,
+} from "../library/store";
 import {
   colorModeSignal,
   floatingCloseOnOutsideSignal,
@@ -49,9 +65,14 @@ import {
   savePerfOverlay,
   saveScheme,
   saveSeedColor,
+  saveSlotFolder,
+  saveSlotSaveFormat,
   saveSyncColumns,
+  slotFolderSignal,
+  slotSaveFormatSignal,
   syncColumnsSignal,
   type ColorMode,
+  type SlotSaveFormat,
 } from "../settings/store";
 import {
   canDrawFloatingOverlay,
@@ -74,7 +95,15 @@ import {
   startFloatingOverlay,
   stopFloatingOverlay,
 } from "../overlay/floating";
-import { customSeedColorSignal, schemeSignal, seedColorSignal } from "./state";
+import { DragScroll } from "./DragScroll";
+import {
+  closeSettingsSubPage,
+  customSeedColorSignal,
+  openSettingsSubPage,
+  schemeSignal,
+  seedColorSignal,
+  settingsSubPageSignal,
+} from "./state";
 
 const COLOR_MODES: readonly ColorMode[] = ["system", "light", "dark"];
 
@@ -151,7 +180,7 @@ function schemeLabel(scheme: SchemeVariant): string {
   }
 }
 
-function FloatingSettingsSection() {
+function FloatingSettingsSubPage() {
   const pendingPermission = signal(false);
   const busy = signal(false);
   const statusMessage = signal("");
@@ -250,248 +279,572 @@ function FloatingSettingsSection() {
   };
 
   return (
-    <View style={{ gap: 10 }}>
-      <Text
-        style={{
-          ...M3.typography("titleSmall"),
-          color: token("m3-on-surface-variant"),
-        }}
-      >
-        {strings(langSignal()).floatingSection}
-      </Text>
-
-      <List variant="segmented">
-        <ListItem
-          testID="settings-floating-item"
-          headline={strings(langSignal()).floatingToggle}
-          supportingText={strings(langSignal()).floatingToggleDesc}
-          leading={<Icon source={PICTURE_IN_PICTURE_MOBILE} size={22} color="primary" />}
-          trailing={
-            <Switch
-              testID="settings-floating-switch"
-              checked={floatingRunningSignal()}
-              disabled={!isAndroid() || busy()}
-              icons
-              accessibilityLabel={strings(langSignal()).floatingToggle}
-              onChange={(e) => void handleToggle(e.checked)}
-            />
-          }
-        />
-        <ListItem
-          testID="settings-floating-close-outside-item"
-          headline={strings(langSignal()).floatingCloseOnOutside}
-          supportingText={strings(langSignal()).floatingCloseOnOutsideDesc}
-          leading={<Icon source={CLOSE} size={22} color="secondary" />}
-          trailing={
-            <Switch
-              testID="settings-floating-close-outside-switch"
-              checked={floatingCloseOnOutsideSignal()}
-              icons
-              accessibilityLabel={strings(langSignal()).floatingCloseOnOutside}
-              onChange={(e) => void saveFloatingCloseOnOutside(e.checked)}
-            />
-          }
-        />
-      </List>
-
-      <Card
-        variant="filled"
-        shape="large"
+    <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
+      <AppBar
+        testID="settings-floating-appbar"
+        variant="small"
         containerColor="surfaceContainerLow"
-        style={{ padding: 14, gap: 14 }}
+        title={strings(langSignal()).floatingSection}
+        navigation={
+          <IconButton
+            testID="settings-floating-back"
+            variant="text"
+            size="small"
+            accessibilityLabel={strings(langSignal()).backToSettings}
+            onPress={() => closeSettingsSubPage()}
+          >
+            <Icon source={ARROW_BACK} size={22} />
+          </IconButton>
+        }
       >
-        <Text
-          testID="settings-floating-note"
-          style={{
-            ...M3.typography("bodySmall"),
-            color: statusMessage()
-              ? token("m3-primary")
-              : token("m3-on-surface-variant"),
-          }}
-        >
-          {statusMessage() ||
-            (isAndroid()
-              ? strings(langSignal()).floatingAndroidNote
-              : strings(langSignal()).floatingDesktopNote)}
-        </Text>
+        <ThemeToggleButton variant="text" size="small" />
+      </AppBar>
+      <Divider />
 
-        {/* Live Floating Ball Preview */}
-        <View
-          testID="settings-floating-preview"
-          style={{
-            height: 104,
-            borderRadius: 14,
-            backgroundColor: token("m3-surface-container"),
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-          }}
+      <DragScroll
+        style={{ flex: 1, backgroundColor: token("m3-surface") }}
+        contentStyle={{ padding: 16, gap: 16, paddingBottom: 24 }}
+      >
+        <List variant="segmented">
+          <ListItem
+            testID="settings-floating-item"
+            headline={strings(langSignal()).floatingToggle}
+            supportingText={strings(langSignal()).floatingToggleDesc}
+            leading={<Icon source={PICTURE_IN_PICTURE_MOBILE} size={22} color="primary" />}
+            trailing={
+              <Switch
+                testID="settings-floating-switch"
+                checked={floatingRunningSignal()}
+                disabled={!isAndroid() || busy()}
+                icons
+                accessibilityLabel={strings(langSignal()).floatingToggle}
+                onChange={(e) => void handleToggle(e.checked)}
+              />
+            }
+          />
+          <ListItem
+            testID="settings-floating-close-outside-item"
+            headline={strings(langSignal()).floatingCloseOnOutside}
+            supportingText={strings(langSignal()).floatingCloseOnOutsideDesc}
+            leading={<Icon source={CLOSE} size={22} color="secondary" />}
+            trailing={
+              <Switch
+                testID="settings-floating-close-outside-switch"
+                checked={floatingCloseOnOutsideSignal()}
+                icons
+                accessibilityLabel={strings(langSignal()).floatingCloseOnOutside}
+                onChange={(e) => void saveFloatingCloseOnOutside(e.checked)}
+              />
+            }
+          />
+          <ListItem
+            testID="settings-sync-columns-item"
+            headline={strings(langSignal()).syncColumns}
+            supportingText={strings(langSignal()).syncColumnsDesc}
+            leading={<Icon source={GRID_VIEW} size={22} color="primary" />}
+            trailing={
+              <Switch
+                testID="settings-sync-columns-switch"
+                checked={syncColumnsSignal()}
+                icons
+                accessibilityLabel={strings(langSignal()).syncColumns}
+                onChange={(e) => void saveSyncColumns(e.checked)}
+              />
+            }
+          />
+        </List>
+
+        <Card
+          variant="filled"
+          shape="large"
+          containerColor="surfaceContainerLow"
+          style={{ padding: 14, gap: 14 }}
         >
-          <View
-            testID="settings-floating-preview-ball"
+          <Text
+            testID="settings-floating-note"
             style={{
-              width: previewDiameter(),
-              height: previewDiameter(),
-              borderRadius: previewCornerRadius(),
-              overflow: "hidden",
-              backgroundColor: "#7C3AED",
+              ...M3.typography("bodySmall"),
+              color: statusMessage()
+                ? token("m3-primary")
+                : token("m3-on-surface-variant"),
+            }}
+          >
+            {statusMessage() ||
+              (isAndroid()
+                ? strings(langSignal()).floatingAndroidNote
+                : strings(langSignal()).floatingDesktopNote)}
+          </Text>
+
+          {/* Live Floating Ball Preview */}
+          <View
+            testID="settings-floating-preview"
+            style={{
+              height: 104,
+              borderRadius: 14,
+              backgroundColor: token("m3-surface-container"),
               alignItems: "center",
               justifyContent: "center",
-            }}
-          >
-            <If when={floatingIconSignal() !== ""}>
-              <Image
-                src={floatingIconSignal()}
-                style={{ width: "100%", height: "100%", objectFit: "cover" }}
-              />
-            </If>
-            <If when={floatingIconSignal() === ""}>
-              <Text
-                style={{
-                  color: "#FFFFFF",
-                  fontSize: Math.round(previewDiameter() * 0.45),
-                  fontWeight: "700",
-                }}
-              >
-                ☺
-              </Text>
-            </If>
-          </View>
-          <Text
-            style={{
-              ...M3.typography("labelSmall"),
-              color: token("m3-on-surface-variant"),
-              fontVariant: ["tabular-nums"],
-            }}
-          >
-            {strings(langSignal()).floatingPreviewCaption(
-              Math.round(localSize()),
-              Math.round(localRadius()),
-              radiusDp(),
-            )}
-          </Text>
-        </View>
-
-        {/* Floating Ball Size Slider (44–96 dp) */}
-        <View style={{ gap: 6 }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
               gap: 8,
             }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Icon source={RESIZE} size={18} color="primary" />
-              <Text
-                style={{
-                  ...M3.typography("titleSmall"),
-                  color: token("m3-on-surface"),
-                }}
-              >
-                {strings(langSignal()).floatingSize}
-              </Text>
+            <View
+              testID="settings-floating-preview-ball"
+              style={{
+                width: previewDiameter(),
+                height: previewDiameter(),
+                borderRadius: previewCornerRadius(),
+                overflow: "hidden",
+                backgroundColor: "#7C3AED",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <If when={floatingIconSignal() !== ""}>
+                <Image
+                  src={floatingIconSignal()}
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                />
+              </If>
+              <If when={floatingIconSignal() === ""}>
+                <Text
+                  style={{
+                    color: "#FFFFFF",
+                    fontSize: Math.round(previewDiameter() * 0.45),
+                    fontWeight: "700",
+                  }}
+                >
+                  ☺
+                </Text>
+              </If>
             </View>
             <Text
-              testID="settings-floating-size-value"
               style={{
-                ...M3.typography("labelMediumEmphasized"),
-                color: token("m3-primary"),
+                ...M3.typography("labelSmall"),
+                color: token("m3-on-surface-variant"),
                 fontVariant: ["tabular-nums"],
               }}
             >
-              {Math.round(localSize())} dp
+              {strings(langSignal()).floatingPreviewCaption(
+                Math.round(localSize()),
+                Math.round(localRadius()),
+                radiusDp(),
+              )}
             </Text>
           </View>
-          <Slider
-            testID="settings-floating-size"
-            accessibilityLabel={strings(langSignal()).floatingSize}
-            min={FLOATING_SIZE_MIN}
-            max={FLOATING_SIZE_MAX}
-            step={1}
-            value={localSize()}
-            onChange={(e) => handleSizeChange(e.value)}
-            onChangeEnd={(e) => handleSizeCommit(e.value)}
-          />
+
+          {/* Floating Ball Size Slider (44–96 dp) */}
+          <View style={{ gap: 6 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Icon source={RESIZE} size={18} color="primary" />
+                <Text
+                  style={{
+                    ...M3.typography("titleSmall"),
+                    color: token("m3-on-surface"),
+                  }}
+                >
+                  {strings(langSignal()).floatingSize}
+                </Text>
+              </View>
+              <Text
+                testID="settings-floating-size-value"
+                style={{
+                  ...M3.typography("labelMediumEmphasized"),
+                  color: token("m3-primary"),
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {Math.round(localSize())} dp
+              </Text>
+            </View>
+            <Slider
+              testID="settings-floating-size"
+              accessibilityLabel={strings(langSignal()).floatingSize}
+              min={FLOATING_SIZE_MIN}
+              max={FLOATING_SIZE_MAX}
+              step={1}
+              value={localSize()}
+              onChange={(e) => handleSizeChange(e.value)}
+              onChangeEnd={(e) => handleSizeCommit(e.value)}
+            />
+            <Text
+              style={{
+                ...M3.typography("bodySmall"),
+                color: token("m3-on-surface-variant"),
+              }}
+            >
+              {strings(langSignal()).floatingSizeDesc}
+            </Text>
+          </View>
+
+          <Divider />
+
+          {/* Floating Ball Corner Radius Slider (0–100%) */}
+          <View style={{ gap: 6 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Icon source={ROUNDED_CORNER} size={18} color="primary" />
+                <Text
+                  style={{
+                    ...M3.typography("titleSmall"),
+                    color: token("m3-on-surface"),
+                  }}
+                >
+                  {strings(langSignal()).floatingRadius}
+                </Text>
+              </View>
+              <Text
+                testID="settings-floating-radius-value"
+                style={{
+                  ...M3.typography("labelMediumEmphasized"),
+                  color: token("m3-primary"),
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {Math.round(localRadius())}% · {radiusDp()} dp
+              </Text>
+            </View>
+            <Slider
+              testID="settings-floating-radius"
+              accessibilityLabel={strings(langSignal()).floatingRadius}
+              min={FLOATING_RADIUS_MIN}
+              max={FLOATING_RADIUS_MAX}
+              step={1}
+              value={localRadius()}
+              onChange={(e) => handleRadiusChange(e.value)}
+              onChangeEnd={(e) => handleRadiusCommit(e.value)}
+            />
+            <Text
+              style={{
+                ...M3.typography("bodySmall"),
+                color: token("m3-on-surface-variant"),
+              }}
+            >
+              {strings(langSignal()).floatingRadiusDesc}
+            </Text>
+          </View>
+
           <Text
             style={{
               ...M3.typography("bodySmall"),
               color: token("m3-on-surface-variant"),
             }}
           >
-            {strings(langSignal()).floatingSizeDesc}
+            {strings(langSignal()).floatingPanelNote}
           </Text>
-        </View>
-
-        <Divider />
-
-        {/* Floating Ball Corner Radius Slider (0–100%) */}
-        <View style={{ gap: 6 }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Icon source={ROUNDED_CORNER} size={18} color="primary" />
-              <Text
-                style={{
-                  ...M3.typography("titleSmall"),
-                  color: token("m3-on-surface"),
-                }}
-              >
-                {strings(langSignal()).floatingRadius}
-              </Text>
-            </View>
-            <Text
-              testID="settings-floating-radius-value"
-              style={{
-                ...M3.typography("labelMediumEmphasized"),
-                color: token("m3-primary"),
-                fontVariant: ["tabular-nums"],
-              }}
-            >
-              {Math.round(localRadius())}% · {radiusDp()} dp
-            </Text>
-          </View>
-          <Slider
-            testID="settings-floating-radius"
-            accessibilityLabel={strings(langSignal()).floatingRadius}
-            min={FLOATING_RADIUS_MIN}
-            max={FLOATING_RADIUS_MAX}
-            step={1}
-            value={localRadius()}
-            onChange={(e) => handleRadiusChange(e.value)}
-            onChangeEnd={(e) => handleRadiusCommit(e.value)}
-          />
-          <Text
-            style={{
-              ...M3.typography("bodySmall"),
-              color: token("m3-on-surface-variant"),
-            }}
-          >
-            {strings(langSignal()).floatingRadiusDesc}
-          </Text>
-        </View>
-
-        <Text
-          style={{
-            ...M3.typography("bodySmall"),
-            color: token("m3-on-surface-variant"),
-          }}
-        >
-          {strings(langSignal()).floatingPanelNote}
-        </Text>
-      </Card>
+        </Card>
+      </DragScroll>
     </View>
   );
 }
 
-export function SettingsPage() {
+function themeColorSummaryLabel(): string {
+  const s = strings(langSignal());
+  const current = seedColorSignal();
+  if (current === null) return s.themeColorWallpaper;
+  const preset = BRIGHT_COLOR_PRESETS.find((p) => p.hex === current);
+  if (preset) return langSignal() === "zh" ? preset.labelZh : preset.labelEn;
+  return current;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  if (unit === 0) return `${Math.round(value)} B`;
+  const fixed = value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2);
+  return `${fixed} ${units[unit]}`;
+}
+
+function StorageSettingsSubPage() {
+  effect(() => {
+    void libraryRevisionSignal();
+    void refreshStorageStats();
+  });
+
+  const buckets = () => {
+    const stats = storageStatsSignal();
+    const s = strings(langSignal());
+    if (!stats) return [];
+    return [
+      {
+        key: "originals",
+        label: s.storageOriginals,
+        bytes: stats.originalsBytes,
+        files: stats.originalsFiles,
+        color: token("m3-primary"),
+      },
+      {
+        key: "webpStatic",
+        label: s.storageWebpStatic,
+        bytes: stats.webpStaticBytes,
+        files: stats.webpStaticFiles,
+        color: token("m3-secondary"),
+      },
+      {
+        key: "webpAnim",
+        label: s.storageWebpAnim,
+        bytes: stats.webpAnimBytes,
+        files: stats.webpAnimFiles,
+        color: token("m3-tertiary"),
+      },
+      {
+        key: "gifs",
+        label: s.storageGifs,
+        bytes: stats.gifsBytes,
+        files: stats.gifsFiles,
+        color: "#F5B700",
+      },
+      {
+        key: "database",
+        label: s.storageDatabase,
+        bytes: stats.databaseBytes,
+        files: stats.databaseFiles,
+        color: token("m3-outline"),
+      },
+      {
+        key: "temp",
+        label: s.storageTemp,
+        bytes: stats.tempBytes,
+        files: stats.tempFiles,
+        color: token("m3-error"),
+      },
+    ];
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
+      <AppBar
+        testID="settings-storage-appbar"
+        variant="small"
+        containerColor="surfaceContainerLow"
+        title={strings(langSignal()).storageSection}
+        navigation={
+          <IconButton
+            testID="settings-storage-back"
+            variant="text"
+            size="small"
+            accessibilityLabel={strings(langSignal()).backToSettings}
+            onPress={() => closeSettingsSubPage()}
+          >
+            <Icon source={ARROW_BACK} size={22} />
+          </IconButton>
+        }
+      >
+        <ThemeToggleButton variant="text" size="small" />
+      </AppBar>
+      <Divider />
+
+      <DragScroll
+        style={{ flex: 1, backgroundColor: token("m3-surface") }}
+        contentStyle={{ padding: 16, gap: 16, paddingBottom: 24 }}
+      >
+        <Card
+          testID="settings-storage-card"
+          variant="filled"
+          shape="large"
+          containerColor="surfaceContainerLow"
+          style={{ padding: 14, gap: 12 }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <View style={{ gap: 2, flexShrink: 1 }}>
+              <Text
+                style={{
+                  ...M3.typography("labelMedium"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {strings(langSignal()).storageTotal}
+              </Text>
+              <Text
+                testID="settings-storage-total"
+                style={{
+                  ...M3.typography("headlineSmall"),
+                  color: token("m3-primary"),
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {storageStatsSignal()
+                  ? formatBytes(storageStatsSignal()!.totalBytes)
+                  : "—"}
+              </Text>
+              <If when={storageStatsSignal() !== null}>
+                <Text
+                  style={{
+                    ...M3.typography("bodySmall"),
+                    color: token("m3-on-surface-variant"),
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {strings(langSignal()).storageSummary(
+                    storageStatsSignal()?.stickerCount ?? 0,
+                    storageStatsSignal()?.categoryCount ?? 0,
+                  )}
+                </Text>
+              </If>
+            </View>
+
+            <Button
+              testID="settings-storage-refresh"
+              variant="tonal"
+              size="extraSmall"
+              shape="round"
+              disabled={storageStatsLoadingSignal()}
+              onPress={() => void refreshStorageStats()}
+            >
+              <Text style={M3.typography("labelMediumEmphasized")}>
+                {strings(langSignal()).storageRefresh}
+              </Text>
+            </Button>
+          </View>
+
+          <If when={storageStatsSignal() === null}>
+            <Text
+              style={{
+                ...M3.typography("bodySmall"),
+                color: token("m3-on-surface-variant"),
+              }}
+            >
+              {storageStatsLoadingSignal()
+                ? strings(langSignal()).storageLoading
+                : strings(langSignal()).storageEmpty}
+            </Text>
+          </If>
+
+          <If when={storageStatsSignal() !== null}>
+            {/* Stacked proportional usage bar */}
+            <View
+              testID="settings-storage-bar"
+              style={{
+                height: 10,
+                borderRadius: 5,
+                overflow: "hidden",
+                flexDirection: "row",
+                gap: 2,
+                backgroundColor: token("m3-surface-container-highest"),
+              }}
+            >
+              {buckets()
+                .filter((b) => b.bytes > 0)
+                .map((b) => {
+                  const total = Math.max(1, storageStatsSignal()?.totalBytes ?? 1);
+                  const weight = Math.max(1, Math.round((b.bytes / total) * 1000));
+                  return (
+                    <View
+                      style={{
+                        flex: weight,
+                        height: "100%",
+                        backgroundColor: b.color,
+                      }}
+                    />
+                  );
+                })}
+            </View>
+
+            {/* Per-category usage breakdown */}
+            <View style={{ gap: 8 }}>
+              {buckets().map((b) => {
+                const total = storageStatsSignal()?.totalBytes ?? 0;
+                const pct = total > 0 ? Math.round((b.bytes / total) * 100) : 0;
+                return (
+                  <View
+                    testID={`settings-storage-row-${b.key}`}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}>
+                      <View
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: 5,
+                          backgroundColor: b.color,
+                          flexShrink: 0,
+                        }}
+                      />
+                      <Text
+                        style={{
+                          ...M3.typography("bodyMedium"),
+                          color: token("m3-on-surface"),
+                        }}
+                      >
+                        {b.label}
+                      </Text>
+                      <Text
+                        style={{
+                          ...M3.typography("labelSmall"),
+                          color: token("m3-on-surface-variant"),
+                          fontVariant: ["tabular-nums"],
+                        }}
+                      >
+                        {strings(langSignal()).storageFilesCount(b.files)}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        ...M3.typography("labelMediumEmphasized"),
+                        color: token("m3-on-surface"),
+                        fontVariant: ["tabular-nums"],
+                        flexShrink: 0,
+                      }}
+                    >
+                      {formatBytes(b.bytes)}
+                      {total > 0 && b.bytes > 0 ? ` · ${pct}%` : ""}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+
+            <If when={(storageStatsSignal()?.dataDir ?? "") !== ""}>
+              <Divider />
+              <Text
+                style={{
+                  ...M3.typography("bodySmall"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {strings(langSignal()).storageDataDir}：{storageStatsSignal()?.dataDir ?? ""}
+              </Text>
+            </If>
+          </If>
+        </Card>
+      </DragScroll>
+    </View>
+  );
+}
+
+function ThemeSettingsSubPage() {
   const customDialogOpen = signal(false);
   const draftCustomColor = signal(customSeedColorSignal());
   const draftHexText = signal(customSeedColorSignal());
@@ -524,426 +877,348 @@ export function SettingsPage() {
   return (
     <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
       <AppBar
-        testID="settings-appbar"
+        testID="settings-theme-appbar"
         variant="small"
         containerColor="surfaceContainerLow"
-        title={strings(langSignal()).settingsTitle}
+        title={strings(langSignal()).themeSettings}
+        navigation={
+          <IconButton
+            testID="settings-theme-back"
+            variant="text"
+            size="small"
+            accessibilityLabel={strings(langSignal()).backToSettings}
+            onPress={() => closeSettingsSubPage()}
+          >
+            <Icon source={ARROW_BACK} size={22} />
+          </IconButton>
+        }
       >
         <ThemeToggleButton variant="text" size="small" />
       </AppBar>
       <Divider />
 
-      <Scroll
+      <DragScroll
         style={{ flex: 1, backgroundColor: token("m3-surface") }}
         contentStyle={{ padding: 16, gap: 16, paddingBottom: 24 }}
       >
-        {/* Appearance */}
-        <View style={{ gap: 10 }}>
-          <Text
+        <Card
+          variant="filled"
+          shape="large"
+          containerColor="surfaceContainerLow"
+          style={{ padding: 14, gap: 12 }}
+        >
+          {/* Row 1: Dark / Light / System mode on a single row */}
+          <View
             style={{
-              ...M3.typography("titleSmall"),
-              color: token("m3-on-surface-variant"),
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
             }}
           >
-            {strings(langSignal()).appearanceSection}
-          </Text>
-
-          <List variant="segmented">
-            <ListItem
-              headline={strings(langSignal()).language}
-              supportingText={strings(langSignal()).languageDesc}
-              leading={<Icon source={TRANSLATE} size={22} color="primary" />}
-              trailing={
-                <Button
-                  testID="settings-lang-toggle"
-                  variant="tonal"
-                  size="extraSmall"
-                  shape="round"
-                  onPress={() => void saveLang(langSignal() === "zh" ? "en" : "zh")}
-                >
-                  <Text style={M3.typography("labelMediumEmphasized")}>
-                    {langSignal() === "zh" ? "中文 / EN" : "EN / 中文"}
-                  </Text>
-                </Button>
-              }
-            />
-          </List>
-
-          <Card
-            variant="filled"
-            shape="large"
-            containerColor="surfaceContainerLow"
-            style={{ padding: 14, gap: 12 }}
-          >
-            {/* Row 1: Dark / Light / System mode on a single row */}
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                <Icon source={CONTRAST} size={20} color="primary" />
-                <Text
-                  style={{
-                    ...M3.typography("titleSmall"),
-                    color: token("m3-on-surface"),
-                  }}
-                >
-                  {strings(langSignal()).colorMode}
-                </Text>
-              </View>
-              <Scroll
-                horizontal
-                style={{ flexShrink: 1 }}
-                contentStyle={{ alignItems: "center" }}
-              >
-                <ButtonGroup
-                  testID="settings-color-mode"
-                  variant="connected"
-                  size="extraSmall"
-                >
-                  {COLOR_MODES.map((mode) => (
-                    <ButtonGroupItem
-                      testID={`settings-color-mode-${mode}`}
-                      label={colorModeLabel(mode)}
-                      selected={colorModeSignal() === mode}
-                      onPress={() => void saveColorMode(mode)}
-                    />
-                  ))}
-                </ButtonGroup>
-              </Scroll>
-            </View>
-
-            <Divider />
-
-            {/* Row 2: Brighter Color Scheme selector on a single row */}
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                <Icon source={PALETTE} size={20} color="primary" />
-                <Text
-                  style={{
-                    ...M3.typography("titleSmall"),
-                    color: token("m3-on-surface"),
-                  }}
-                >
-                  {strings(langSignal()).colorScheme}
-                </Text>
-              </View>
-              <Scroll
-                horizontal
-                style={{ flexShrink: 1 }}
-                contentStyle={{ alignItems: "center" }}
-              >
-                <ButtonGroup
-                  testID="settings-color-scheme"
-                  variant="connected"
-                  size="extraSmall"
-                >
-                  {SCHEMES.map((scheme) => (
-                    <ButtonGroupItem
-                      testID={`settings-color-scheme-${scheme}`}
-                      label={schemeLabel(scheme)}
-                      selected={schemeSignal() === scheme}
-                      onPress={() => void saveScheme(scheme)}
-                    />
-                  ))}
-                </ButtonGroup>
-              </Scroll>
-            </View>
-
-            <Divider />
-
-            {/* Row 3: Theme Color Picker (1st = Wallpaper Accent, middle = Bright Presets, last = Custom) */}
-            <View style={{ gap: 10 }}>
-              <View
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
+              <Icon source={CONTRAST} size={20} color="primary" />
+              <Text
                 style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface"),
                 }}
               >
-                <Text
-                  style={{
-                    ...M3.typography("titleSmall"),
-                    color: token("m3-on-surface"),
-                  }}
-                >
-                  {strings(langSignal()).themeColor}
-                </Text>
-                <Text
-                  testID="settings-theme-color-value"
-                  style={{
-                    ...M3.typography("labelMediumEmphasized"),
-                    color: token("m3-primary"),
-                    fontVariant: ["tabular-nums"],
-                  }}
-                >
-                  {seedColorSignal() ?? strings(langSignal()).themeColorWallpaper}
-                </Text>
-              </View>
+                {strings(langSignal()).colorMode}
+              </Text>
+            </View>
+            <DragScroll
+              horizontal
+              scrollbar={false}
+              style={{ flexShrink: 1 }}
+              contentStyle={{ flexDirection: "row", alignItems: "center" }}
+            >
+              <ButtonGroup
+                testID="settings-color-mode"
+                variant="connected"
+                size="extraSmall"
+              >
+                {COLOR_MODES.map((mode) => (
+                  <ButtonGroupItem
+                    testID={`settings-color-mode-${mode}`}
+                    label={colorModeLabel(mode)}
+                    selected={colorModeSignal() === mode}
+                    onPress={() => void saveColorMode(mode)}
+                  />
+                ))}
+              </ButtonGroup>
+            </DragScroll>
+          </View>
 
-              <Scroll
-                testID="settings-color-picker-row"
-                horizontal
-                contentStyle={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 10,
-                  paddingTop: 2,
-                  paddingBottom: 2,
+          <Divider />
+
+          {/* Row 2: Brighter Color Scheme selector on a single row */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
+              <Icon source={PALETTE} size={20} color="primary" />
+              <Text
+                style={{
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface"),
                 }}
               >
-                {/* First: Wallpaper Accent Color */}
+                {strings(langSignal()).colorScheme}
+              </Text>
+            </View>
+            <DragScroll
+              horizontal
+              scrollbar={false}
+              style={{ flexShrink: 1 }}
+              contentStyle={{ flexDirection: "row", alignItems: "center" }}
+            >
+              <ButtonGroup
+                testID="settings-color-scheme"
+                variant="connected"
+                size="extraSmall"
+              >
+                {SCHEMES.map((scheme) => (
+                  <ButtonGroupItem
+                    testID={`settings-color-scheme-${scheme}`}
+                    label={schemeLabel(scheme)}
+                    selected={schemeSignal() === scheme}
+                    onPress={() => void saveScheme(scheme)}
+                  />
+                ))}
+              </ButtonGroup>
+            </DragScroll>
+          </View>
+
+          <Divider />
+
+          {/* Row 3: Theme Color Picker (1st = Wallpaper Accent, middle = Bright Presets, last = Custom) */}
+          <View style={{ gap: 10 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <Text
+                style={{
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface"),
+                }}
+              >
+                {strings(langSignal()).themeColor}
+              </Text>
+              <Text
+                testID="settings-theme-color-value"
+                style={{
+                  ...M3.typography("labelMediumEmphasized"),
+                  color: token("m3-primary"),
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {seedColorSignal() ?? strings(langSignal()).themeColorWallpaper}
+              </Text>
+            </View>
+
+            <DragScroll
+              testID="settings-color-picker-row"
+              horizontal
+              scrollbar={false}
+              fadeColorToken="m3-surface-container-low"
+              fadeSize={28}
+              estimatedContentSize={446}
+              style={{ width: "100%" }}
+              contentStyle={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 10,
+                paddingLeft: 2,
+                paddingRight: 6,
+                paddingTop: 2,
+                paddingBottom: 2,
+              }}
+            >
+              {/* First: Wallpaper Accent Color */}
+              <View
+                testID="settings-color-wallpaper"
+                role="button"
+                accessibilityLabel={strings(langSignal()).themeColorWallpaper}
+                accessibilityState={{ selected: seedColorSignal() === null }}
+                onPress={() => void saveSeedColor(null)}
+                style={{ alignItems: "center", gap: 4, width: 46 }}
+              >
                 <View
-                  testID="settings-color-wallpaper"
-                  role="button"
-                  accessibilityLabel={strings(langSignal()).themeColorWallpaper}
-                  accessibilityState={{ selected: seedColorSignal() === null }}
-                  onPress={() => void saveSeedColor(null)}
-                  style={{ alignItems: "center", gap: 4, width: 46 }}
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    padding: 2,
+                    borderWidth: 2,
+                    borderColor:
+                      seedColorSignal() === null
+                        ? token("m3-primary")
+                        : token("m3-outline-variant"),
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
                 >
                   <View
                     style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: 20,
-                      padding: 2,
-                      borderWidth: 2,
-                      borderColor:
-                        seedColorSignal() === null
-                          ? token("m3-primary")
-                          : token("m3-outline-variant"),
+                      width: "100%",
+                      height: "100%",
+                      borderRadius: 18,
+                      backgroundColor: wallpaperPreviewHex(),
                       alignItems: "center",
                       justifyContent: "center",
                     }}
                   >
+                    <Icon
+                      source={seedColorSignal() === null ? CHECK : WALLPAPER}
+                      size={18}
+                      color={isLightHex(wallpaperPreviewHex()) ? "#1D1B20" : "#FFFFFF"}
+                    />
+                  </View>
+                </View>
+                <Text
+                  style={{
+                    ...M3.typography("labelSmall"),
+                    color:
+                      seedColorSignal() === null
+                        ? token("m3-primary")
+                        : token("m3-on-surface-variant"),
+                  }}
+                >
+                  {strings(langSignal()).themeColorWallpaper}
+                </Text>
+              </View>
+
+              {/* Middle: Bright Material 3 Preset Colors */}
+              {BRIGHT_COLOR_PRESETS.map((preset) => {
+                const selected = () => seedColorSignal() === preset.hex;
+                return (
+                  <View style={{ alignItems: "center", gap: 4, width: 46 }}>
                     <View
                       style={{
-                        width: "100%",
-                        height: "100%",
-                        borderRadius: 18,
-                        backgroundColor: wallpaperPreviewHex(),
+                        width: 40,
+                        height: 40,
+                        borderRadius: 20,
+                        padding: 2,
+                        borderWidth: 2,
+                        borderColor: selected()
+                          ? token("m3-primary")
+                          : "transparent",
                         alignItems: "center",
                         justifyContent: "center",
                       }}
                     >
-                      <Icon
-                        source={seedColorSignal() === null ? CHECK : WALLPAPER}
-                        size={18}
-                        color={isLightHex(wallpaperPreviewHex()) ? "#1D1B20" : "#FFFFFF"}
-                      />
-                    </View>
-                  </View>
-                  <Text
-                    style={{
-                      ...M3.typography("labelSmall"),
-                      color:
-                        seedColorSignal() === null
-                          ? token("m3-primary")
-                          : token("m3-on-surface-variant"),
-                    }}
-                  >
-                    {strings(langSignal()).themeColorWallpaper}
-                  </Text>
-                </View>
-
-                {/* Middle: Bright Material 3 Preset Colors */}
-                {BRIGHT_COLOR_PRESETS.map((preset) => {
-                  const selected = () => seedColorSignal() === preset.hex;
-                  return (
-                    <View style={{ alignItems: "center", gap: 4, width: 46 }}>
-                      <View
+                      <ColorSwatch
+                        testID={`settings-color-${preset.hex.slice(1)}`}
+                        color={preset.hex}
+                        accessibilityLabel={
+                          langSignal() === "zh" ? preset.labelZh : preset.labelEn
+                        }
+                        onPress={() => void saveSeedColor(preset.hex)}
                         style={{
-                          width: 40,
-                          height: 40,
-                          borderRadius: 20,
-                          padding: 2,
-                          borderWidth: 2,
-                          borderColor: selected()
-                            ? token("m3-primary")
-                            : "transparent",
+                          width: "100%",
+                          height: "100%",
+                          borderRadius: 18,
                           alignItems: "center",
                           justifyContent: "center",
                         }}
                       >
-                        <ColorSwatch
-                          testID={`settings-color-${preset.hex.slice(1)}`}
-                          color={preset.hex}
-                          accessibilityLabel={
-                            langSignal() === "zh" ? preset.labelZh : preset.labelEn
-                          }
-                          onPress={() => void saveSeedColor(preset.hex)}
-                          style={{
-                            width: "100%",
-                            height: "100%",
-                            borderRadius: 18,
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          <If when={selected()}>
-                            <Icon
-                              source={CHECK}
-                              size={18}
-                              color={isLightHex(preset.hex) ? "#1D1B20" : "#FFFFFF"}
-                            />
-                          </If>
-                        </ColorSwatch>
-                      </View>
-                      <Text
-                        style={{
-                          ...M3.typography("labelSmall"),
-                          color: selected()
-                            ? token("m3-primary")
-                            : token("m3-on-surface-variant"),
-                        }}
-                      >
-                        {langSignal() === "zh" ? preset.labelZh : preset.labelEn}
-                      </Text>
+                        <If when={selected()}>
+                          <Icon
+                            source={CHECK}
+                            size={18}
+                            color={isLightHex(preset.hex) ? "#1D1B20" : "#FFFFFF"}
+                          />
+                        </If>
+                      </ColorSwatch>
                     </View>
-                  );
-                })}
+                    <Text
+                      style={{
+                        ...M3.typography("labelSmall"),
+                        color: selected()
+                          ? token("m3-primary")
+                          : token("m3-on-surface-variant"),
+                      }}
+                    >
+                      {langSignal() === "zh" ? preset.labelZh : preset.labelEn}
+                    </Text>
+                  </View>
+                );
+              })}
 
-                {/* Last: Custom Color Picker Trigger */}
+              {/* Last: Custom Color Picker Trigger */}
+              <View
+                testID="settings-color-custom"
+                role="button"
+                accessibilityLabel={strings(langSignal()).themeColorCustom}
+                accessibilityState={{ selected: isCustomSelected() }}
+                onPress={() => openCustomColorDialog()}
+                style={{ alignItems: "center", gap: 4, width: 46 }}
+              >
                 <View
-                  testID="settings-color-custom"
-                  role="button"
-                  accessibilityLabel={strings(langSignal()).themeColorCustom}
-                  accessibilityState={{ selected: isCustomSelected() }}
-                  onPress={() => openCustomColorDialog()}
-                  style={{ alignItems: "center", gap: 4, width: 46 }}
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    padding: 2,
+                    borderWidth: 2,
+                    borderColor: isCustomSelected()
+                      ? token("m3-primary")
+                      : token("m3-outline-variant"),
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
                 >
                   <View
                     style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: 20,
-                      padding: 2,
-                      borderWidth: 2,
-                      borderColor: isCustomSelected()
-                        ? token("m3-primary")
-                        : token("m3-outline-variant"),
+                      width: "100%",
+                      height: "100%",
+                      borderRadius: 18,
+                      backgroundColor: isCustomSelected()
+                        ? customSeedColorSignal()
+                        : token("m3-surface-container-highest"),
                       alignItems: "center",
                       justifyContent: "center",
                     }}
                   >
-                    <View
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        borderRadius: 18,
-                        backgroundColor: isCustomSelected()
-                          ? customSeedColorSignal()
-                          : token("m3-surface-container-highest"),
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      <Icon
-                        source={COLORIZE}
-                        size={18}
-                        color={
-                          isCustomSelected()
-                            ? isLightHex(customSeedColorSignal())
-                              ? "#1D1B20"
-                              : "#FFFFFF"
-                            : "onSurfaceVariant"
-                        }
-                      />
-                    </View>
+                    <Icon
+                      source={COLORIZE}
+                      size={18}
+                      color={
+                        isCustomSelected()
+                          ? isLightHex(customSeedColorSignal())
+                            ? "#1D1B20"
+                            : "#FFFFFF"
+                          : "onSurfaceVariant"
+                      }
+                    />
                   </View>
-                  <Text
-                    style={{
-                      ...M3.typography("labelSmall"),
-                      color: isCustomSelected()
-                        ? token("m3-primary")
-                        : token("m3-on-surface-variant"),
-                    }}
-                  >
-                    {strings(langSignal()).themeColorCustom}
-                  </Text>
                 </View>
-              </Scroll>
-            </View>
-          </Card>
-        </View>
-
-        {/* Floating Window (Switch, Size, Corner Radius) */}
-        <FloatingSettingsSection />
-
-        {/* Grid & Diagnostics */}
-        <View style={{ gap: 10 }}>
-          <Text
-            style={{
-              ...M3.typography("titleSmall"),
-              color: token("m3-on-surface-variant"),
-            }}
-          >
-            {strings(langSignal()).gridSection}
-          </Text>
-
-          <List variant="segmented">
-            <ListItem
-              testID="settings-sync-columns-item"
-              headline={strings(langSignal()).syncColumns}
-              supportingText={strings(langSignal()).syncColumnsDesc}
-              leading={<Icon source={GRID_VIEW} size={22} color="primary" />}
-              trailing={
-                <Switch
-                  testID="settings-sync-columns-switch"
-                  checked={syncColumnsSignal()}
-                  icons
-                  accessibilityLabel={strings(langSignal()).syncColumns}
-                  onChange={(e) => void saveSyncColumns(e.checked)}
-                />
-              }
-            />
-            <ListItem
-              headline={strings(langSignal()).perfOverlay}
-              supportingText={strings(langSignal()).perfOverlayDesc}
-              leading={<Icon source={SPEED} size={22} color="tertiary" />}
-              trailing={
-                <Switch
-                  checked={debugSignal()}
-                  icons
-                  accessibilityLabel={strings(langSignal()).perfOverlay}
-                  onChange={(e) => void savePerfOverlay(e.checked)}
-                />
-              }
-            />
-          </List>
-        </View>
-
-        {/* About */}
-        <View style={{ gap: 10 }}>
-          <Text
-            style={{
-              ...M3.typography("titleSmall"),
-              color: token("m3-on-surface-variant"),
-            }}
-          >
-            {strings(langSignal()).aboutSection}
-          </Text>
-          <List variant="segmented">
-            <ListItem
-              headline="moemo v1.3.1"
-              supportingText={strings(langSignal()).aboutDesc}
-              leading={<Icon source={INFO} size={22} color="onSurfaceVariant" />}
-            />
-          </List>
-        </View>
-      </Scroll>
+                <Text
+                  style={{
+                    ...M3.typography("labelSmall"),
+                    color: isCustomSelected()
+                      ? token("m3-primary")
+                      : token("m3-on-surface-variant"),
+                  }}
+                >
+                  {strings(langSignal()).themeColorCustom}
+                </Text>
+              </View>
+            </DragScroll>
+          </View>
+        </Card>
+      </DragScroll>
 
       {/* Custom Seed Color Picker Dialog (nsh-m3 Dialog + nsh/base ColorPicker) */}
       <Dialog
@@ -1046,6 +1321,360 @@ export function SettingsPage() {
           </View>
         </View>
       </Dialog>
+    </View>
+  );
+}
+
+function formatSlotFolderDisplay(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("content://")) {
+    const treeMarker = "/tree/";
+    const idx = trimmed.indexOf(treeMarker);
+    if (idx >= 0) {
+      let docId = trimmed.slice(idx + treeMarker.length);
+      const docIdx = docId.indexOf("/document/");
+      if (docIdx >= 0) docId = docId.slice(0, docIdx);
+      try {
+        docId = decodeURIComponent(docId);
+      } catch {
+        // Keep raw docId if malformed percent-encoding.
+      }
+      if (docId.startsWith("primary:")) {
+        const rel = docId.slice("primary:".length).replace(/^\/+/, "");
+        return rel ? `/storage/emulated/0/${rel}` : "/storage/emulated/0";
+      }
+      const colon = docId.indexOf(":");
+      if (colon > 0) {
+        const vol = docId.slice(0, colon);
+        const rel = docId.slice(colon + 1).replace(/^\/+/, "");
+        return rel ? `${vol}/${rel}` : vol;
+      }
+      return docId;
+    }
+  }
+  return trimmed;
+}
+
+const SLOT_FORMAT_OPTIONS: readonly { value: SlotSaveFormat; label: string }[] = [
+  { value: "gif", label: "GIF" },
+  { value: "png", label: "PNG" },
+  { value: "jpeg", label: "JPEG" },
+  { value: "webp", label: "WebP" },
+];
+
+function slotFormatLabel(fmt: SlotSaveFormat): string {
+  switch (fmt) {
+    case "gif":
+      return "GIF";
+    case "png":
+      return "PNG";
+    case "jpeg":
+      return "JPEG";
+    case "webp":
+      return "WebP";
+  }
+}
+
+function slotFormatDescription(fmt: SlotSaveFormat): string {
+  const s = strings(langSignal());
+  switch (fmt) {
+    case "gif":
+      return s.slotFormatDescGif;
+    case "png":
+      return s.slotFormatDescPng;
+    case "jpeg":
+      return s.slotFormatDescJpeg;
+    case "webp":
+      return s.slotFormatDescWebp;
+  }
+}
+
+export function SettingsPage() {
+  const showFloatingSettings = platform.os === "android";
+  const slotPickerBusy = signal(false);
+  const activeSubPage = () => {
+    const sub = settingsSubPageSignal();
+    if (sub === "floating" && !showFloatingSettings) return null;
+    return sub;
+  };
+
+  const handleChooseSlotFolder = async (): Promise<void> => {
+    if (slotPickerBusy()) return;
+    slotPickerBusy.set(true);
+    try {
+      const picked = await pickSlotFolder();
+      if (picked) {
+        await saveSlotFolder(picked);
+      }
+    } finally {
+      slotPickerBusy.set(false);
+    }
+  };
+
+  effect(() => {
+    void libraryRevisionSignal();
+    void refreshStorageStats();
+  });
+
+  const storageEntrySubtitle = () => {
+    const stats = storageStatsSignal();
+    const s = strings(langSignal());
+    if (!stats) {
+      return storageStatsLoadingSignal() ? s.storageLoading : s.storageTotal;
+    }
+    return `${formatBytes(stats.totalBytes)} · ${s.storageSummary(stats.stickerCount, stats.categoryCount)}`;
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
+      <If when={activeSubPage() === "theme"}>
+        <ThemeSettingsSubPage />
+      </If>
+
+      <If when={activeSubPage() === "storage"}>
+        <StorageSettingsSubPage />
+      </If>
+
+      <If when={activeSubPage() === "floating"}>
+        <FloatingSettingsSubPage />
+      </If>
+
+      <If when={activeSubPage() === null}>
+        <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
+          <AppBar
+            testID="settings-appbar"
+            variant="small"
+            containerColor="surfaceContainerLow"
+            title={strings(langSignal()).settingsTitle}
+          >
+            <ThemeToggleButton variant="text" size="small" />
+          </AppBar>
+          <Divider />
+
+          <DragScroll
+            style={{ flex: 1, backgroundColor: token("m3-surface") }}
+            contentStyle={{ padding: 16, gap: 16, paddingBottom: 24 }}
+          >
+            {/* Appearance */}
+            <View style={{ gap: 10 }}>
+              <Text
+                style={{
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {strings(langSignal()).appearanceSection}
+              </Text>
+
+              <List variant="segmented">
+                <ListItem
+                  headline={strings(langSignal()).language}
+                  supportingText={strings(langSignal()).languageDesc}
+                  leading={<Icon source={TRANSLATE} size={22} color="primary" />}
+                  trailing={
+                    <Button
+                      testID="settings-lang-toggle"
+                      variant="tonal"
+                      size="extraSmall"
+                      shape="round"
+                      onPress={() => void saveLang(langSignal() === "zh" ? "en" : "zh")}
+                    >
+                      <Text style={M3.typography("labelMediumEmphasized")}>
+                        {langSignal() === "zh" ? "中文 / EN" : "EN / 中文"}
+                      </Text>
+                    </Button>
+                  }
+                />
+                <ListItem
+                  testID="settings-theme-entry"
+                  headline={strings(langSignal()).themeSettings}
+                  supportingText={`${colorModeLabel(colorModeSignal())} · ${schemeLabel(schemeSignal())} · ${themeColorSummaryLabel()}`}
+                  leading={<Icon source={PALETTE} size={22} color="primary" />}
+                  trailing={<Icon source={CHEVRON_RIGHT} size={20} color="onSurfaceVariant" />}
+                  interactive
+                  onPress={() => openSettingsSubPage("theme")}
+                />
+              </List>
+            </View>
+
+            {/* Storage Overview entry -> opens StorageSettingsSubPage */}
+            <View style={{ gap: 10 }}>
+              <Text
+                style={{
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {strings(langSignal()).storageSection}
+              </Text>
+              <List variant="segmented">
+                <ListItem
+                  testID="settings-storage-entry"
+                  headline={strings(langSignal()).storageSection}
+                  supportingText={storageEntrySubtitle()}
+                  leading={<Icon source={PHOTO_LIBRARY} size={22} color="primary" />}
+                  trailing={<Icon source={CHEVRON_RIGHT} size={20} color="onSurfaceVariant" />}
+                  interactive
+                  onPress={() => openSettingsSubPage("storage")}
+                />
+                <ListItem
+                  testID="settings-slot-folder-item"
+                  headline={strings(langSignal()).slotFolderTitle}
+                  supportingText={
+                    formatSlotFolderDisplay(slotFolderSignal())
+                    || strings(langSignal()).slotFolderUnset
+                  }
+                  leading={<Icon source={DRIVE_FOLDER_UPLOAD} size={22} color="primary" />}
+                  trailing={
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <If when={slotFolderSignal() !== ""}>
+                        <Button
+                          testID="settings-slot-folder-clear"
+                          variant="text"
+                          size="extraSmall"
+                          shape="round"
+                          disabled={slotPickerBusy()}
+                          onPress={() => void saveSlotFolder("")}
+                        >
+                          <Text style={M3.typography("labelMedium")}>
+                            {strings(langSignal()).slotFolderClear}
+                          </Text>
+                        </Button>
+                      </If>
+                      <Button
+                        testID="settings-slot-folder-choose"
+                        variant="tonal"
+                        size="extraSmall"
+                        shape="round"
+                        disabled={slotPickerBusy()}
+                        onPress={() => void handleChooseSlotFolder()}
+                      >
+                        <Text style={M3.typography("labelMediumEmphasized")}>
+                          {strings(langSignal()).slotFolderChoose}
+                        </Text>
+                      </Button>
+                    </View>
+                  }
+                />
+                <ListItem
+                  testID="settings-slot-format-item"
+                  headline={strings(langSignal()).slotFormatTitle}
+                  supportingText={slotFormatDescription(slotSaveFormatSignal())}
+                  leading={<Icon source={TUNE} size={22} color="primary" />}
+                  trailing={
+                    <Menu
+                      testID="settings-slot-format-menu"
+                      presentation="popover"
+                      placement="bottom"
+                      align="end"
+                      trigger={
+                        <Button
+                          testID="settings-slot-format-trigger"
+                          variant="tonal"
+                          size="extraSmall"
+                          shape="round"
+                          trailingIcon={<Icon source={ARROW_DROP_DOWN} size={16} />}
+                        >
+                          <Text style={M3.typography("labelMediumEmphasized")}>
+                            {slotFormatLabel(slotSaveFormatSignal())}
+                          </Text>
+                        </Button>
+                      }
+                    >
+                      {SLOT_FORMAT_OPTIONS.map((opt) => (
+                        <MenuItem
+                          testID={"settings-slot-format-opt-" + opt.value}
+                          label={opt.label}
+                          checked={slotSaveFormatSignal() === opt.value}
+                          leadingIcon={
+                            slotSaveFormatSignal() === opt.value
+                              ? <Icon source={CHECK} size={18} color="primary" />
+                              : undefined
+                          }
+                          onSelect={() => void saveSlotSaveFormat(opt.value)}
+                        />
+                      ))}
+                    </Menu>
+                  }
+                />
+              </List>
+            </View>
+
+            {/* Floating Window entry (Android mobile only) -> opens FloatingSettingsSubPage */}
+            <If when={showFloatingSettings}>
+              <View style={{ gap: 10 }}>
+                <Text
+                  style={{
+                    ...M3.typography("titleSmall"),
+                    color: token("m3-on-surface-variant"),
+                  }}
+                >
+                  {strings(langSignal()).floatingSection}
+                </Text>
+                <List variant="segmented">
+                  <ListItem
+                    testID="settings-floating-entry"
+                    headline={strings(langSignal()).floatingSection}
+                    supportingText={strings(langSignal()).floatingEntryDesc}
+                    leading={<Icon source={PICTURE_IN_PICTURE_MOBILE} size={22} color="primary" />}
+                    trailing={<Icon source={CHEVRON_RIGHT} size={20} color="onSurfaceVariant" />}
+                    interactive
+                    onPress={() => openSettingsSubPage("floating")}
+                  />
+                </List>
+              </View>
+            </If>
+
+            {/* Grid & Diagnostics */}
+            <View style={{ gap: 10 }}>
+              <Text
+                style={{
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {strings(langSignal()).gridSection}
+              </Text>
+
+              <List variant="segmented">
+                <ListItem
+                  headline={strings(langSignal()).perfOverlay}
+                  supportingText={strings(langSignal()).perfOverlayDesc}
+                  leading={<Icon source={SPEED} size={22} color="tertiary" />}
+                  trailing={
+                    <Switch
+                      checked={debugSignal()}
+                      icons
+                      accessibilityLabel={strings(langSignal()).perfOverlay}
+                      onChange={(e) => void savePerfOverlay(e.checked)}
+                    />
+                  }
+                />
+              </List>
+            </View>
+
+            {/* About */}
+            <View style={{ gap: 10 }}>
+              <Text
+                style={{
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {strings(langSignal()).aboutSection}
+              </Text>
+              <List variant="segmented">
+                <ListItem
+                  headline="moemo v1.3.1"
+                  supportingText={strings(langSignal()).aboutDesc}
+                  leading={<Icon source={INFO} size={22} color="onSurfaceVariant" />}
+                />
+              </List>
+            </View>
+          </DragScroll>
+        </View>
+      </If>
     </View>
   );
 }

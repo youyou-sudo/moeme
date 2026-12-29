@@ -9,19 +9,35 @@ import { createGridEngine, langSignal, viewerSignal } from "../grid/engine";
 import { Grid } from "../grid/Grid";
 import { photos, wallCountSignal } from "../grid/photos";
 import { strings } from "../i18n";
-import { activeTabSignal, closeCategoryDetail, type CategoryDetailTarget } from "./state";
+import { libraryRevisionSignal, type ImportTargetCategory } from "../library/store";
+import { ImportFabMenu } from "./ImportDialogs";
+import {
+  activeTabSignal,
+  categoryDetailSignal,
+  closeCategoryDetail,
+  type CategoryDetailTarget,
+} from "./state";
 
 export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
+  const currentTarget = () => categoryDetailSignal() ?? props.target;
+
+  const importTarget = (): ImportTargetCategory | undefined => {
+    const id = currentTarget().id;
+    if (!id.startsWith("album-")) return undefined;
+    return { id: id.slice("album-".length) };
+  };
+
   const computeSlice = () => {
+    const t = currentTarget();
     const wallLimit = Math.max(photos.length, wallCountSignal());
     const s =
-      props.target.count <= 0 || wallLimit <= 0
+      t.count <= 0 || wallLimit <= 0
         ? 0
-        : clamp(props.target.startIndex, 0, wallLimit - 1);
+        : clamp(t.startIndex, 0, wallLimit - 1);
     const c =
-      props.target.count <= 0 || wallLimit <= 0
+      t.count <= 0 || wallLimit <= 0
         ? 0
-        : Math.max(0, Math.min(props.target.count, wallLimit - s));
+        : Math.max(0, Math.min(t.count, wallLimit - s));
     return { start: s, total: c };
   };
   const initial = computeSlice();
@@ -34,16 +50,23 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
     primary: false,
   });
   wall.start();
+  let lastRevision = libraryRevisionSignal();
   effect(() => {
+    const rev = libraryRevisionSignal();
     const next = computeSlice();
-    if (next.start === wall.state.startIndex && next.total !== wall.state.count) {
-      wall.syncWallCount(next.total);
+    if (
+      next.start !== wall.state.startIndex
+      || next.total !== wall.state.count
+      || rev !== lastRevision
+    ) {
+      lastRevision = rev;
+      wall.syncWallCount(next.total, undefined, next.start);
     }
   });
   cleanup(() => wall.dispose());
 
   const title = () =>
-    langSignal() === "zh" ? props.target.titleZh : props.target.titleEn;
+    langSignal() === "zh" ? currentTarget().titleZh : currentTarget().titleEn;
 
   return (
     <View style={{ flex: 1, flexDirection: "column", backgroundColor: token("m3-surface") }}>
@@ -146,8 +169,8 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
         <View
           style={{
             position: "absolute",
-            right: 12,
-            bottom: 12,
+            left: 16,
+            bottom: 16,
             borderRadius: 999,
             backgroundColor: token("m3-surface-container-high"),
             paddingTop: 4,
@@ -167,6 +190,14 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
             {strings(langSignal()).density(wall.hudSignal().columns)}
           </Text>
         </View>
+
+        <If when={importTarget() !== undefined}>
+          <ImportFabMenu
+            targetCategory={importTarget}
+            fabTestID="category-detail-fab"
+            itemTestIDPrefix="category-detail-fab-menu-"
+          />
+        </If>
       </View>
     </View>
   );

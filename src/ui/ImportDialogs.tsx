@@ -2,10 +2,12 @@
 // and non-blocking import progress / completion status pill.
 
 import { signal, Text, token, View } from "nsh";
-import { Button, Card, Dialog, Icon, IconButton, M3, TextField } from "nsh-m3";
+import { Button, Card, Dialog, FabMenu, FabMenuItem, Icon, IconButton, M3, TextField } from "nsh-m3";
 import {
+  ADD_PHOTO_ALTERNATE,
   CHECK,
   CLOSE,
+  DRIVE_FOLDER_UPLOAD,
   FOLDER_ZIP,
   LOCK,
   PHOTO_LIBRARY,
@@ -20,9 +22,98 @@ import {
   dismissImportToast,
   importBusySignal,
   importToastSignal,
+  runImportArchive,
+  runImportFolder,
+  runImportImages,
   setArchivePasswordDraft,
   submitArchivePassword,
+  type ImportTargetCategory,
 } from "../library/store";
+
+export function ImportFabMenu(props: {
+  open?: () => boolean;
+  onOpenChange?: (open: boolean) => void;
+  targetCategory?: () => ImportTargetCategory | undefined;
+  fabTestID?: string;
+  itemTestIDPrefix?: string;
+}) {
+  const localOpen = signal(false);
+  const isOpen = () => (props.open ? props.open() : localOpen());
+  const setOpen = (v: boolean) => {
+    if (props.onOpenChange) {
+      props.onOpenChange(v);
+    } else {
+      localOpen.set(v);
+    }
+  };
+  const fabTestID = props.fabTestID ?? "moemo-fab";
+  const prefix = props.itemTestIDPrefix ?? "fab-menu-";
+
+  return (
+    <>
+      {/* Tap-outside scrim to close expanded FAB menu */}
+      <If when={isOpen()}>
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+          }}
+          onPress={() => setOpen(false)}
+        />
+      </If>
+
+      {/* Bottom-right Material 3 Expressive FAB Menu */}
+      <View
+        style={{
+          position: "absolute",
+          right: 16,
+          bottom: 16,
+          pointerEvents: "box-none",
+        }}
+      >
+        <FabMenu
+          testID={fabTestID}
+          open={isOpen()}
+          variant="primary"
+          accessibilityLabel={strings(langSignal()).addSticker}
+          onToggle={(e) => setOpen(e.open)}
+        >
+          <FabMenuItem
+            testID={prefix + "import-images"}
+            label={strings(langSignal()).importImages}
+            icon={<Icon source={ADD_PHOTO_ALTERNATE} size={20} />}
+            onPress={() => {
+              setOpen(false);
+              void runImportImages(props.targetCategory?.());
+            }}
+          />
+          <FabMenuItem
+            testID={prefix + "import-folder"}
+            label={strings(langSignal()).importFolder}
+            icon={<Icon source={DRIVE_FOLDER_UPLOAD} size={20} />}
+            onPress={() => {
+              setOpen(false);
+              void runImportFolder(props.targetCategory?.());
+            }}
+          />
+          <FabMenuItem
+            testID={prefix + "import-archive"}
+            label={strings(langSignal()).importArchive}
+            icon={<Icon source={FOLDER_ZIP} size={20} />}
+            onPress={() => {
+              setOpen(false);
+              void runImportArchive(props.targetCategory?.());
+            }}
+          />
+        </FabMenu>
+      </View>
+      <ImportStatusBanner />
+    </>
+  );
+}
 
 export function ImportStatusBanner() {
   const busy = () => importBusySignal();
