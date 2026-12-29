@@ -8,6 +8,20 @@
 target/
 *.rs.bk
 
+# Android / Gradle build output and local artifacts
+.gradle/
+android/**/build/
+local.properties
+android/libs/nsh.aar
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+.cxx/
+.externalNativeBuild/
+captures/
+
 # Project tooling directories
 .codegraph/
 .dsh/

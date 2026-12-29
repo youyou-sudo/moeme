@@ -35,9 +35,9 @@ android {
 }
 
 dependencies {
-    // The host already ships com.longbridge.nsh.* and libnsh.so; both are
-    // compile-only here so the AAR never packages a second copy.
-    compileOnly(files("../libs/nsh.aar"))
+    // The host already ships com.longbridge.nsh.* and libnsh.so; keep only the
+    // extracted classes.jar (545 KB vs ~77 MB full nsh.aar) as compile-only.
+    compileOnly(files("../libs/nsh-api.jar"))
     // Supplied by the app at runtime through nsh.json android.libraries.
     compileOnly(files("../libs/kotlin-stdlib-2.4.21.jar"))
 }
