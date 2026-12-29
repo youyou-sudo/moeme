@@ -42,14 +42,14 @@ import {
   slotFolderSignal,
   slotSaveFormatSignal,
 } from "../settings/store";
-import { CategoriesPage } from "./CategoriesPage";
-import { DateHud } from "./DateHud";
-import { GestureHint } from "./GestureHint";
-import { CategoryStrip, Header, HomeSearchOverlay } from "./Header";
-import { ArchivePasswordDialog, ImportFabMenu } from "./ImportDialogs";
-import { Loading } from "./Loading";
-import { PhotoViewer } from "./PhotoViewer";
-import { SettingsPage } from "./SettingsPage";
+import { CategoriesPage } from "./pages/CategoriesPage";
+import { DateHud } from "./components/DateHud";
+import { GestureHint } from "./components/GestureHint";
+import { CategoryStrip, Header, HomeSearchOverlay } from "./components/Header";
+import { ArchivePasswordDialog, ImportFabMenu } from "./components/ImportDialogs";
+import { Loading } from "./components/Loading";
+import { PhotoViewer } from "./components/PhotoViewer";
+import { SettingsPage } from "./pages/SettingsPage";
 import {
   activeTabSignal,
   addSheetOpenSignal,

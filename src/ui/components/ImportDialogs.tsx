@@ -14,8 +14,8 @@ import {
   VISIBILITY,
   VISIBILITY_OFF,
 } from "nsh-m3/icons/outlined";
-import { langSignal } from "../grid/engine";
-import { strings } from "../i18n";
+import { langSignal } from "../../grid/engine";
+import { strings } from "../../i18n";
 import {
   archivePasswordPromptSignal,
   cancelArchivePassword,
@@ -28,7 +28,7 @@ import {
   setArchivePasswordDraft,
   submitArchivePassword,
   type ImportTargetCategory,
-} from "../library/store";
+} from "../../library/store";
 
 export function ImportFabMenu(props: {
   open?: () => boolean;

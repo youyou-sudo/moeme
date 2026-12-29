@@ -14,7 +14,7 @@ import {
   type ScrollRef,
 } from "nsh";
 import { M3 } from "nsh-m3";
-import { effectiveSeedColor, schemeSignal } from "./state";
+import { effectiveSeedColor, schemeSignal } from "../state";
 
 type ViewStyle = Parameters<typeof View>[0]["style"];
 

@@ -3,7 +3,7 @@
 import { accentColor, host, signal } from "nsh";
 import type { SchemeVariant } from "nsh-m3";
 import { DAY_SIZE } from "../grid/constants";
-import { thumbS, type ImageSrc } from "../grid/photos";
+import type { ImageSrc } from "../grid/photos";
 import { strings, type Lang } from "../i18n";
 
 /** Whether this NSH runtime instance is mounted inside the Android floating overlay panel. */
@@ -87,9 +87,9 @@ export function effectiveSeedColor(): string | null {
   return seedColorSignal() ?? accentColor();
 }
 
-/** Resolves the thumbnail image source for a category item (converted WebP or bundled asset). */
-export function categoryThumbSrc(cat: CategoryItem): ImageSrc {
-  return cat.thumbSrc ?? thumbS[cat.thumbIndex] ?? thumbS[0];
+/** Resolves the thumbnail image source for a category item, if any. */
+export function categoryThumbSrc(cat: CategoryItem): ImageSrc | undefined {
+  return cat.thumbSrc;
 }
 
 /** Map a global wall record index (`0 .. photos.length - 1`) to its owning category album. */

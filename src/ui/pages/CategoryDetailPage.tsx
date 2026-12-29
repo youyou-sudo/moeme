@@ -4,19 +4,19 @@
 import { cleanup, effect, Text, token, View } from "nsh";
 import { AppBar, Card, Divider, Icon, IconButton, M3, Shape, ThemeToggleButton } from "nsh-m3";
 import { ARROW_BACK, PHOTO_LIBRARY } from "nsh-m3/icons/outlined";
-import { clamp } from "../grid/constants";
-import { createGridEngine, langSignal, viewerSignal } from "../grid/engine";
-import { Grid } from "../grid/Grid";
-import { photos, wallCountSignal } from "../grid/photos";
-import { strings } from "../i18n";
-import { libraryRevisionSignal, type ImportTargetCategory } from "../library/store";
-import { ImportFabMenu } from "./ImportDialogs";
+import { clamp } from "../../grid/constants";
+import { createGridEngine, langSignal, viewerSignal } from "../../grid/engine";
+import { Grid } from "../../grid/Grid";
+import { photos, wallCountSignal } from "../../grid/photos";
+import { strings } from "../../i18n";
+import { libraryRevisionSignal, type ImportTargetCategory } from "../../library/store";
+import { ImportFabMenu } from "../components/ImportDialogs";
 import {
   activeTabSignal,
   categoryDetailSignal,
   closeCategoryDetail,
   type CategoryDetailTarget,
-} from "./state";
+} from "../state";
 
 export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
   const currentTarget = () => categoryDetailSignal() ?? props.target;

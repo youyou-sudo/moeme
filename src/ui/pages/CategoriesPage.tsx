@@ -17,12 +17,12 @@ import {
   SCHEDULE,
   STAR,
 } from "nsh-m3/icons/outlined";
-import { DAY_SIZE } from "../grid/constants";
-import { langSignal } from "../grid/engine";
-import { wallCountSignal } from "../grid/photos";
-import { strings } from "../i18n";
+import { DAY_SIZE } from "../../grid/constants";
+import { langSignal } from "../../grid/engine";
+import { wallCountSignal } from "../../grid/photos";
+import { strings } from "../../i18n";
 import { CategoryDetailPage } from "./CategoryDetailPage";
-import { DragScroll } from "./DragScroll";
+import { DragScroll } from "../components/DragScroll";
 import {
   categoriesSignal,
   categoryDetailSignal,
@@ -30,7 +30,7 @@ import {
   categoryThumbSrc,
   importedTotalCountSignal,
   openCategoryDetail,
-} from "./state";
+} from "../state";
 
 export function CategoriesPage() {
   const quickItems = () => {
@@ -164,10 +164,12 @@ export function CategoriesPage() {
                           backgroundColor: token("m3-surface-container-highest"),
                         }}
                       >
-                        <Image
-                          src={categoryThumbSrc(cat)}
-                          style={{ width: 44, height: 44, objectFit: "cover" }}
-                        />
+                        {categoryThumbSrc(cat) ? (
+                          <Image
+                            src={categoryThumbSrc(cat)!}
+                            style={{ width: 44, height: 44, objectFit: "cover" }}
+                          />
+                        ) : null}
                       </View>
                     }
                     trailing={<Icon source={CHEVRON_RIGHT} size={20} color="onSurfaceVariant" />}

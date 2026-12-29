@@ -5,9 +5,9 @@
 import { colorScheme, Text, token, View } from "nsh";
 import { Icon, M3 } from "nsh-m3";
 import { SELL } from "nsh-m3/icons/outlined";
-import { hudSignal, langSignal } from "../grid/engine";
-import { chromeMs } from "../motion/transitions";
-import { currentCategoryLabelForRecord, effectiveSeedColor, schemeSignal } from "./state";
+import { hudSignal, langSignal } from "../../grid/engine";
+import { chromeMs } from "../../motion/transitions";
+import { currentCategoryLabelForRecord, effectiveSeedColor, schemeSignal } from "../state";
 
 function pillBackgroundColor(): string {
   const dark = colorScheme() === "dark";

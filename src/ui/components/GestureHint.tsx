@@ -3,8 +3,8 @@
 import { Text, token, View } from "nsh";
 import { Card, Icon, M3 } from "nsh-m3";
 import { PINCH } from "nsh-m3/icons/outlined";
-import { hintSignal, langSignal } from "../grid/engine";
-import { strings } from "../i18n";
+import { hintSignal, langSignal } from "../../grid/engine";
+import { strings } from "../../i18n";
 
 export function GestureHint(props: { bottom: number }) {
   return (

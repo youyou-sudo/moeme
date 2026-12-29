@@ -3,8 +3,8 @@
 
 import { Text, token, View } from "nsh";
 import { ContainedLoadingIndicator, M3 } from "nsh-m3";
-import { langSignal, readySignal } from "../grid/engine";
-import { strings } from "../i18n";
+import { langSignal, readySignal } from "../../grid/engine";
+import { strings } from "../../i18n";
 
 export function Loading() {
   return (

@@ -10,7 +10,6 @@ import {
   importedMetaForRecord,
   loadPhotos,
   photos,
-  thumbS,
   type ImportedStickerInput,
 } from "../grid/photos";
 import { en, strings, zh } from "../i18n";
@@ -276,7 +275,7 @@ async function applySnapshot(
     nextCategories.push({
       id: cat.id,
       thumbIndex: 0,
-      thumbSrc: cat.thumbWebpS ?? list[0]?.webpS ?? thumbS[0],
+      thumbSrc: cat.thumbWebpS ?? list[0]?.webpS,
       dayIndex: Math.floor(startIdx / DAY_SIZE),
       startIndex: startIdx,
       count: list.length,

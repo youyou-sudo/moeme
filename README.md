@@ -63,7 +63,9 @@ src/grid/                   连续捏合缩放网格引擎、布局计算、多�
 src/library/                表情库状态管理、导入与按格式导出槽位逻辑
 src/settings/               应用设置与偏好持久化
 src/overlay/                悬浮窗与原生宿主通信桥接
-src/ui/                     界面组件（表情墙、分类页、设置页、查看器、导入弹窗等）
+src/ui/                     界面层（Surface 主壳与共享 UI 状态）
+  ├── pages/                页面（分类页、分类详情页、设置页）
+  └── components/           通用组件（顶栏、分类浮标、拖拽滚动、导入弹窗、查看器等）
 src/motion/                 动效策略与减少动态效果适配
 src/debug/                  开发期性能采样与调试浮层
 src/i18n.ts                 中英文语言包

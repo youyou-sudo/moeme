@@ -45,16 +45,16 @@ import {
   TUNE,
   WALLPAPER,
 } from "nsh-m3/icons/outlined";
-import { debugSignal } from "../debug/metrics";
-import { langSignal } from "../grid/engine";
-import { strings } from "../i18n";
+import { debugSignal } from "../../debug/metrics";
+import { langSignal } from "../../grid/engine";
+import { strings } from "../../i18n";
 import {
   libraryRevisionSignal,
   pickSlotFolder,
   refreshStorageStats,
   storageStatsLoadingSignal,
   storageStatsSignal,
-} from "../library/store";
+} from "../../library/store";
 import {
   colorModeSignal,
   floatingCloseOnOutsideSignal,
@@ -73,7 +73,7 @@ import {
   syncColumnsSignal,
   type ColorMode,
   type SlotSaveFormat,
-} from "../settings/store";
+} from "../../settings/store";
 import {
   canDrawFloatingOverlay,
   clampFloatingRadius,
@@ -94,8 +94,8 @@ import {
   saveFloatingSize,
   startFloatingOverlay,
   stopFloatingOverlay,
-} from "../overlay/floating";
-import { DragScroll } from "./DragScroll";
+} from "../../overlay/floating";
+import { DragScroll } from "../components/DragScroll";
 import {
   closeSettingsSubPage,
   customSeedColorSignal,
@@ -103,7 +103,7 @@ import {
   schemeSignal,
   seedColorSignal,
   settingsSubPageSignal,
-} from "./state";
+} from "../state";
 
 const COLOR_MODES: readonly ColorMode[] = ["system", "light", "dark"];
 

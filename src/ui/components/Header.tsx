@@ -41,14 +41,14 @@ import {
   SEARCH,
   STAR,
 } from "nsh-m3/icons/outlined";
-import { DAY_SIZE } from "../grid/constants";
-import { engine, hudSignal, langSignal } from "../grid/engine";
-import { strings } from "../i18n";
+import { DAY_SIZE } from "../../grid/constants";
+import { engine, hudSignal, langSignal } from "../../grid/engine";
+import { strings } from "../../i18n";
 import {
   saveSlotSaveFormat,
   slotSaveFormatSignal,
   type SlotSaveFormat,
-} from "../settings/store";
+} from "../../settings/store";
 import {
   categoriesSignal,
   categoryLabel,
@@ -62,7 +62,7 @@ import {
   selectCategory,
   selectQuickView,
   syncQuickViewOnScroll,
-} from "./state";
+} from "../state";
 
 function SearchPill(props?: { fullWidth?: boolean }) {
   const fullWidth = props?.fullWidth === true;
@@ -436,10 +436,12 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
                   backgroundColor: token("m3-surface-container-highest"),
                 }}
               >
-                <Image
-                  src={categoryThumbSrc(cat)}
-                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                />
+                {categoryThumbSrc(cat) ? (
+                  <Image
+                    src={categoryThumbSrc(cat)!}
+                    style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                  />
+                ) : null}
               </View>
             );
           })}
@@ -714,10 +716,12 @@ export function HomeSearchOverlay() {
                       backgroundColor: token("m3-surface-container-highest"),
                     }}
                   >
-                    <Image
-                      src={categoryThumbSrc(cat)}
-                      style={{ width: 40, height: 40, objectFit: "cover" }}
-                    />
+                    {categoryThumbSrc(cat) ? (
+                      <Image
+                        src={categoryThumbSrc(cat)!}
+                        style={{ width: 40, height: 40, objectFit: "cover" }}
+                      />
+                    ) : null}
                   </View>
                 }
                 trailing={<Icon source={CHEVRON_RIGHT} size={20} color="onSurfaceVariant" />}

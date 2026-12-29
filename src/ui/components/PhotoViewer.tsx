@@ -4,8 +4,8 @@
 import { cleanup, Image, Text, token, View } from "nsh";
 import { AppBar, Card, Icon, IconButton, M3, Toolbar } from "nsh-m3";
 import { ARROW_BACK, BROKEN_IMAGE, CHEVRON_LEFT, CHEVRON_RIGHT } from "nsh-m3/icons/outlined";
-import { engine, langSignal, viewerRangeSignal, viewerSignal } from "../grid/engine";
-import { placeholderFor, srcFor } from "../grid/Grid";
+import { engine, langSignal, viewerRangeSignal, viewerSignal } from "../../grid/engine";
+import { placeholderFor, srcFor } from "../../grid/Grid";
 import {
   formatDate,
   hasFailedTier,
@@ -19,9 +19,9 @@ import {
   TIER_XS,
   tierReadySignal,
   wallCountSignal,
-} from "../grid/photos";
-import { strings } from "../i18n";
-import { chromeMs } from "../motion/transitions";
+} from "../../grid/photos";
+import { strings } from "../../i18n";
+import { chromeMs } from "../../motion/transitions";
 
 /** The largest box the photo may use: the wall minus its M3 chrome. */
 function viewerBox(): { w: number; h: number } {
