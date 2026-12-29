@@ -11,7 +11,7 @@ name: Release
 #   Every release carries a SHA256SUMS file beside its archives.
 #
 # Every native target compiles a small release runner with Cargo (that is how nsh embeds the icon and
-# prunes nsh/base to the imports), so each job installs Rust beside nsh itself. Web needs neither.
+# prunes nsh/base to the imports), so each job installs Rust beside nsh itself.
 
 on:
   push:
@@ -39,7 +39,7 @@ defaults:
 
 jobs:
   linux:
-    name: Linux, web and TUI
+    name: Linux
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Debian 13 is small and new enough: the nsh Linux build needs glibc 2.39 and GTK 4.14+.
@@ -67,7 +67,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "NSH_INSTALL_DIR=$HOME/.nsh" >> "$GITHUB_ENV"
 
-      - name: Package the desktop app, the TUI and the web site
+      - name: Package the Linux app
         env:
           TAG: ${{ inputs.tag }}
         run: |
@@ -82,20 +82,12 @@ jobs:
           nsh package --target linux -o out/linux
           nsh package --target linux --format deb -o out/linux
           nsh package --target linux --format rpm -o out/linux
-          nsh package --target tui -o out/tui
-          nsh package --target web -o out/web
 
           mkdir -p dist
           mv "$(find out/linux -maxdepth 1 -name '*.tar.gz' -print -quit)" \
             "dist/moemo-$version-linux-x86_64.tar.gz"
           mv "$(find out/linux -maxdepth 1 -name '*.deb' -print -quit)" dist/
           mv "$(find out/linux -maxdepth 1 -name '*.rpm' -print -quit)" dist/
-          mv "$(find out/tui -maxdepth 1 -name '*.tar.gz' -print -quit)" \
-            "dist/moemo-$version-tui-linux-x86_64.tar.gz"
-
-          # nsh writes the site as <out>/<Name>/index.html, so archive the directory that holds it.
-          site=$(dirname "$(find out/web -name index.html -print -quit)")
-          tar czf "dist/moemo-$version-web.tar.gz" -C "$site" .
 
           ls -la dist
 

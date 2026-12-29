@@ -1,7 +1,6 @@
 name: CI
 
-# Checks a pull request before it can merge: the test suite on Linux, and the web
-# build (the one target that needs no native toolchain).
+# Checks a pull request before it can merge: type check and test suite on Linux.
 
 on:
   pull_request:
@@ -50,26 +49,3 @@ jobs:
 
       - name: Run the tests
         run: nsh test
-
-  web:
-    name: Web build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    container: debian:trixie-slim
-    steps:
-      - name: Install the toolchain
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git tar gzip xz-utils
-
-      - uses: actions/checkout@v4
-
-      - name: Install nsh
-        run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
-          "$HOME/.local/bin/nsh" --version
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Package the web app
-        run: nsh package --target web -o out
