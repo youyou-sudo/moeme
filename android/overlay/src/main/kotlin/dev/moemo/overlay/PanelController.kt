@@ -31,8 +31,8 @@ internal class PanelController(
         { openMain() },
         { close() },
     ).apply {
-        appBarDragHeightPx = dp(64f).toInt()
-        appBarSideButtonPx = dp(56f).toInt()
+        appBarDragHeightPx = dp(32f).toInt()
+        appBarSideButtonPx = dp(38f).toInt()
         edgeHandler = { event -> geometry.handleResizeTouch(event) }
         moveHandler = { event -> geometry.handleMoveTouch(event) }
         onOutside = { event -> handleOutsideTouch(event) }

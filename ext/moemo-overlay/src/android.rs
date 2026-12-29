@@ -207,3 +207,119 @@ pub fn settings_version() -> Result<i64, String> {
             .map_err(|e| format!("overlay: settingsVersion returned no long: {e}"))
     })
 }
+
+/// Notifies Android's MediaStore about created, deleted, or timestamp-updated slot files.
+pub fn scan_media_paths(paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let _ = with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let string_class = env
+            .find_class("java/lang/String")
+            .map_err(|e| format!("scan_media: String class: {e}"))?;
+        let arr = env
+            .new_object_array(paths.len() as i32, string_class, JObject::null())
+            .map_err(|e| format!("scan_media: array: {e}"))?;
+        for (i, p) in paths.iter().enumerate() {
+            let jp = env
+                .new_string(p)
+                .map_err(|e| format!("scan_media: path string: {e}"))?;
+            env.set_object_array_element(&arr, i as i32, jp)
+                .map_err(|e| format!("scan_media: set element: {e}"))?;
+        }
+        let scanner_class = env
+            .find_class("android/media/MediaScannerConnection")
+            .map_err(|e| format!("scan_media: MediaScannerConnection: {e}"))?;
+        let null_obj = JObject::null();
+        env.call_static_method(
+            scanner_class,
+            "scanFile",
+            "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V",
+            &[
+                JValue::Object(&object),
+                JValue::Object(&arr),
+                JValue::Object(&null_obj),
+                JValue::Object(&null_obj),
+            ],
+        )
+        .map_err(|e| format!("scan_media: scanFile: {e}"))?;
+        Ok(())
+    });
+}
+
+/// Launches Android's SAF folder picker (`ACTION_OPEN_DOCUMENT_TREE`) with persisted read/write
+/// permissions and returns the tree `content://` URI (or `""` if cancelled).
+pub fn pick_slot_folder() -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let raw = env
+            .call_static_method(
+                class,
+                "pickSlotFolder",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&object)],
+            )
+            .map_err(|e| format!("overlay: pickSlotFolder: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: pickSlotFolder returned no object: {e}"))?;
+        if raw.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: pickSlotFolder decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}
+
+/// Writes, replaces, or refreshes a single-slot sticker inside `<folder_uri>/slot/` via Android SAF.
+pub fn save_to_slot(
+    folder_uri: &str,
+    source_path: &str,
+    sticker_key: &str,
+) -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let juri = env
+            .new_string(folder_uri)
+            .map_err(|e| format!("overlay: saveToSlot uri: {e}"))?;
+        let jsrc = env
+            .new_string(source_path)
+            .map_err(|e| format!("overlay: saveToSlot src: {e}"))?;
+        let jkey = env
+            .new_string(sticker_key)
+            .map_err(|e| format!("overlay: saveToSlot key: {e}"))?;
+        let raw = env
+            .call_static_method(
+                class,
+                "saveToSlot",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[
+                    JValue::Object(&object),
+                    JValue::Object(&juri),
+                    JValue::Object(&jsrc),
+                    JValue::Object(&jkey),
+                ],
+            )
+            .map_err(|e| format!("overlay: saveToSlot: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: saveToSlot returned no object: {e}"))?;
+        if raw.is_null() {
+            return Err("overlay: saveToSlot returned null".into());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: saveToSlot decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}

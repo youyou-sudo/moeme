@@ -83,14 +83,16 @@ internal class PanelGeometry(
         )
         val savedX = prefs.getInt("panel_x_$key", defaultX)
         val savedY = prefs.getInt("panel_y_$key", defaultY)
-        params.x = savedX.coerceIn(safe[0], max(safe[0], screen.first - safe[2] - panelW))
-        params.y = savedY.coerceIn(safe[1], max(safe[1], screen.second - safe[3] - panelH))
-        params.width = panelW
-        params.height = panelH
+        val visX = savedX.coerceIn(safe[0], max(safe[0], screen.first - safe[2] - panelW))
+        val visY = savedY.coerceIn(safe[1], max(safe[1], screen.second - safe[3] - panelH))
+        val inset = frame.resizeInsetPx
+        params.x = visX - inset
+        params.y = visY - inset
+        params.width = panelW + inset * 2
+        params.height = panelH + inset * 2
     }
 
-    /** Edge/corner resize. The window becomes a full-screen canvas; the
-     *  panel body and NshView are laid out and scaled inside it. */
+    /** Edge/corner resize exclusively on the outer stroke ring outside the visible panel border. */
     fun handleResizeTouch(event: MotionEvent): Boolean {
         if (isResizing) {
             if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || event.pointerCount > 1) {
@@ -110,27 +112,27 @@ internal class PanelGeometry(
             return true
         }
         if (event.actionMasked != MotionEvent.ACTION_DOWN) return false
-        // The AppBar owns its touches (drag to move, buttons); the
-        // resize edges start below it so × and fullscreen always work.
-        if (event.y <= dp(64f)) return false
-        // 28dp edges, with a 48dp diamond around each corner that grabs both
-        // edges at once (the bottom corners are the ones reachable).
-        val edge = dp(28f)
-        val corner = dp(48f)
-        val nearLeft = event.x <= edge
-        val nearRight = event.x >= params.width - edge
-        val nearTop = event.y <= edge
-        val nearBottom = event.y >= params.height - edge
-        val cornerLeft = event.x <= corner
-        val cornerRight = event.x >= params.width - corner
-        val cornerTop = event.y <= corner
-        val cornerBottom = event.y >= params.height - corner
-        val left = nearLeft || (cornerLeft && (cornerTop || cornerBottom))
-        val right = nearRight || (cornerRight && (cornerTop || cornerBottom))
-        val top = nearTop || (cornerTop && (cornerLeft || cornerRight))
-        val bottom = nearBottom || (cornerBottom && (cornerLeft || cornerRight))
-        if (!(left || right || top || bottom)) return false
-        startResize(left, right, top, bottom, event.rawX, event.rawY)
+        val inset = frame.resizeInsetPx.toFloat()
+        if (inset <= 0f) return false
+        val w = params.width.toFloat()
+        val h = params.height.toFloat()
+        // Only touches in the outer left/right/bottom border halo trigger resize; the top outer
+        // edge moves the floating window, and touches inside the visible border pass through.
+        if (event.y < inset) return false
+        val outerLeft = event.x < inset
+        val outerRight = event.x > w - inset
+        val outerBottom = event.y > h - inset
+        if (!(outerLeft || outerRight || outerBottom)) return false
+        // Extend bottom corner grab zones along the outer ring so diagonal corner drags feel effortless.
+        val cornerSpan = inset + dp(24f)
+        val nearLeft = event.x <= cornerSpan
+        val nearRight = event.x >= w - cornerSpan
+        val nearBottom = event.y >= h - cornerSpan
+        val left = outerLeft || (nearLeft && outerBottom)
+        val right = outerRight || (nearRight && outerBottom)
+        val bottom = outerBottom || (nearBottom && (outerLeft || outerRight))
+        if (!(left || right || bottom)) return false
+        startResize(left, right, false, bottom, event.rawX, event.rawY)
         return true
     }
 
@@ -143,11 +145,13 @@ internal class PanelGeometry(
         downRawY = rawY
         startRect.set(params.x, params.y, params.x + params.width, params.y + params.height)
         isResizing = true
+        frame.setDraggingBorder(true)
         Log.i(TAG, "resize start rect=$startRect")
     }
 
     private fun updateResize(rawX: Float, rawY: Float) {
-        val minPx = dp(240f).roundToInt()
+        val inset = frame.resizeInsetPx
+        val minWinPx = dp(OverlayMotion.PANEL_MIN_W_DP).roundToInt() + inset * 2
         val screen = screenSize()
         val dx = rawX - downRawX
         val dy = rawY - downRawY
@@ -155,10 +159,10 @@ internal class PanelGeometry(
         var right = startRect.right
         var top = startRect.top
         var bottom = startRect.bottom
-        if (dragLeft) left = (startRect.left + dx).roundToInt().coerceIn(0, right - minPx)
-        if (dragRight) right = (startRect.right + dx).roundToInt().coerceIn(left + minPx, screen.first)
-        if (dragTop) top = (startRect.top + dy).roundToInt().coerceIn(0, bottom - minPx)
-        if (dragBottom) bottom = (startRect.bottom + dy).roundToInt().coerceIn(top + minPx, screen.second)
+        if (dragLeft) left = (startRect.left + dx).roundToInt().coerceIn(-inset, right - minWinPx)
+        if (dragRight) right = (startRect.right + dx).roundToInt().coerceIn(left + minWinPx, screen.first + inset)
+        if (dragTop) top = (startRect.top + dy).roundToInt().coerceIn(-inset, bottom - minWinPx)
+        if (dragBottom) bottom = (startRect.bottom + dy).roundToInt().coerceIn(top + minWinPx, screen.second + inset)
         val width = max(1, right - left)
         val height = max(1, bottom - top)
         if (params.x == left && params.y == top && params.width == width && params.height == height) {
@@ -176,6 +180,7 @@ internal class PanelGeometry(
 
     private fun finishResize() {
         isResizing = false
+        frame.setDraggingBorder(false)
         savePanelRect()
         Log.i(TAG, "resize end rect=[${params.x},${params.y},${params.x + params.width},${params.y + params.height}]")
     }
@@ -191,6 +196,7 @@ internal class PanelGeometry(
                 .onFailure { Log.w(TAG, "updateViewLayout (cancel): ${it.message}") }
         }
         isResizing = false
+        frame.setDraggingBorder(false)
         Log.i(TAG, "resize cancel pointers=$pointers rect=$startRect")
     }
 
@@ -201,18 +207,21 @@ internal class PanelGeometry(
                 moveDownY = event.rawY
                 moveStartX = params.x
                 moveStartY = params.y
+                frame.setMoveDragging(true)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val screen = screenSize()
+                val inset = frame.resizeInsetPx
                 params.x = (moveStartX + event.rawX - moveDownX).toInt()
-                    .coerceIn(0, max(0, screen.first - params.width))
+                    .coerceIn(-inset, max(-inset, screen.first - params.width + inset))
                 params.y = (moveStartY + event.rawY - moveDownY).toInt()
-                    .coerceIn(0, max(0, screen.second - params.height))
+                    .coerceIn(-inset, max(-inset, screen.second - params.height + inset))
                 windowManager.updateViewLayout(frame, params)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                frame.setMoveDragging(false)
                 savePanelRect()
                 return true
             }
@@ -222,11 +231,12 @@ internal class PanelGeometry(
 
     private fun savePanelRect() {
         val key = orientationKey()
+        val inset = frame.resizeInsetPx
         prefs.edit()
-            .putInt("panel_w_$key", params.width)
-            .putInt("panel_h_$key", params.height)
-            .putInt("panel_x_$key", params.x)
-            .putInt("panel_y_$key", params.y)
+            .putInt("panel_w_$key", max(1, params.width - inset * 2))
+            .putInt("panel_h_$key", max(1, params.height - inset * 2))
+            .putInt("panel_x_$key", params.x + inset)
+            .putInt("panel_y_$key", params.y + inset)
             .apply()
     }
 

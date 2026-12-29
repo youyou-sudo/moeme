@@ -50,31 +50,36 @@ internal class PanelContent(
             val bg: Int?
             val fg: Int?
             val divider: Int?
+            val accent: Int?
             when (data) {
                 is Map<*, *> -> {
                     bg = parseColor(data["bg"])
                     fg = parseColor(data["fg"])
                     divider = parseColor(data["divider"])
+                    accent = parseColor(data["accent"])
                 }
                 is JSONObject -> {
                     bg = parseColor(data.opt("bg"))
                     fg = parseColor(data.opt("fg"))
                     divider = parseColor(data.opt("divider"))
+                    accent = parseColor(data.opt("accent"))
                 }
                 is String -> {
                     val obj = runCatching { JSONObject(data) }.getOrNull()
                     bg = parseColor(obj?.opt("bg"))
                     fg = parseColor(obj?.opt("fg"))
                     divider = parseColor(obj?.opt("divider"))
+                    accent = parseColor(obj?.opt("accent"))
                 }
                 else -> {
                     bg = null
                     fg = null
                     divider = null
+                    accent = null
                 }
             }
             if (bg != null) {
-                frame.post { frame.applyTheme(bg, fg, divider) }
+                frame.post { frame.applyTheme(bg, fg, divider, accent) }
             }
         }
         if (!view.setParams(mapOf("surface" to "overlay"))) {

@@ -20,4 +20,6 @@ object OverlayMotion {
     const val PANEL_MIN_W_DP = 240f
     const val GAP_DP = 8f
     const val CORNER_DP = 18f
+    /** Outer transparent touch band around the panel border used for edge/corner resizing. */
+    const val RESIZE_OUTER_BAND_DP = 16f
 }

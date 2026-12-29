@@ -142,6 +142,23 @@ object MoemoFloating {
         return ok
     }
 
+    /** Launches Android's SAF `ACTION_OPEN_DOCUMENT_TREE` picker and returns a persisted tree URI (or `""`). */
+    @JvmStatic
+    fun pickSlotFolder(context: Context): String {
+        return SlotFolderPickerActivity.pick(context)
+    }
+
+    /** Writes/replaces/refreshes a sticker image inside `<treeUriStr>/slot/` via SAF. */
+    @JvmStatic
+    fun saveToSlot(
+        context: Context,
+        treeUriStr: String,
+        sourcePath: String,
+        stickerKey: String,
+    ): String {
+        return SlotStorage.saveToSlot(context, treeUriStr, sourcePath, stickerKey)
+    }
+
     internal fun markRunning(value: Boolean) {
         running = value
     }

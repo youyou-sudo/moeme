@@ -8,17 +8,24 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.longbridge.nsh.NshView
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * The panel's native chrome: a header bar above the NshView content host.
@@ -32,6 +39,8 @@ internal class PanelFrame(
     private val onMain: () -> Unit,
     private val onClose: () -> Unit,
 ) : FrameLayout(context) {
+    /** Transparent outer ring around the visible panel border dedicated to resize drags. */
+    val resizeInsetPx: Int = if (headerPx <= 0) dp(OverlayMotion.RESIZE_OUTER_BAND_DP).toInt() else 0
     val contentHost = FrameLayout(context).apply { clipChildren = true }
     val dragHandle: View
 
@@ -41,6 +50,8 @@ internal class PanelFrame(
     private var headerBgColor = if (isNightDefault) 0xFF1D1B20.toInt() else 0xFFF7F2FA.toInt()
     private var headerFgColor = if (isNightDefault) 0xFFE6E0E9.toInt() else 0xFF1D1B20.toInt()
     private var headerDividerColor = if (isNightDefault) 0xFF49454F.toInt() else 0xFFCAC4D0.toInt()
+    private var accentColor = if (isNightDefault) 0xFFD0BCFF.toInt() else 0xFF6750A4.toInt()
+    private var draggingBorder = false
 
     private val headerBackground = GradientDrawable().apply {
         setColor(headerBgColor)
@@ -56,10 +67,31 @@ internal class PanelFrame(
     private val headerDivider = View(context).apply {
         setBackgroundColor(headerDividerColor)
     }
+    private val borderStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+        color = (headerDividerColor and 0x00FFFFFF) or (0x88 shl 24)
+    }
+    private val activeBorderStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2.5f)
+        color = accentColor
+    }
     private val fullscreenIcon: HeaderIconView
     private val closeIcon: HeaderIconView
     private var nsh: NshView? = null
     private var activeGesture = ActiveGesture.NONE
+    private val touchSlop: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var pendingMove = false
+    private var pendingMoveDownRawX = 0f
+    private var pendingMoveDownRawY = 0f
+    private var moveDragging = false
+    private var dragScale = 1f
+    private var dragScaleTarget = 1f
+    private var dragScaleVelocity = 0f
+    private var dragScaleLastNanos = 0L
+    private var dragScaleRunning = false
+    private val dragScaleCallback = Choreographer.FrameCallback { now -> stepDragScale(now) }
 
     private enum class ActiveGesture {
         NONE,
@@ -80,14 +112,16 @@ internal class PanelFrame(
 
     init {
         if (headerPx <= 0) {
-            clipChildren = true
-            clipToPadding = true
-            outlineProvider = object : ViewOutlineProvider() {
+            setWillNotDraw(false)
+            clipChildren = false
+            clipToPadding = false
+            contentHost.clipToPadding = true
+            contentHost.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, dp(18f))
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(OverlayMotion.CORNER_DP))
                 }
             }
-            clipToOutline = true
+            contentHost.clipToOutline = true
         } else {
             clipChildren = false
             clipToPadding = false
@@ -126,9 +160,9 @@ internal class PanelFrame(
         addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    /** Updates the native top bar colors to match the active Material 3 theme.
+    /** Updates the native top bar and border colors to match the active Material 3 theme.
      *  Forces opaque alpha and ensures the title and icons always have strong contrast against [bg]. */
-    fun applyTheme(bg: Int, fg: Int? = null, divider: Int? = null) {
+    fun applyTheme(bg: Int, fg: Int? = null, divider: Int? = null, accent: Int? = null) {
         val opaqueBg = bg or (0xFF shl 24)
         headerBgColor = opaqueBg
         val isDarkBg = luminance(opaqueBg) < 0.5
@@ -142,12 +176,100 @@ internal class PanelFrame(
         headerFgColor = resolvedFg
         headerDividerColor = (divider?.let { it or (0xFF shl 24) })
             ?: if (isDarkBg) 0xFF49454F.toInt() else 0xFFCAC4D0.toInt()
+        if (accent != null) {
+            accentColor = accent or (0xFF shl 24)
+        }
         headerBackground.setColor(headerBgColor)
         header.invalidate()
         (dragHandle as? TextView)?.setTextColor(headerFgColor)
         fullscreenIcon.setTint(headerFgColor)
         closeIcon.setTint(headerFgColor)
         headerDivider.setBackgroundColor(headerDividerColor)
+        borderStrokePaint.color = (headerDividerColor and 0x00FFFFFF) or (0x88 shl 24)
+        activeBorderStrokePaint.color = accentColor
+        invalidate()
+    }
+
+    /** Highlights the outer panel border with the active theme primary color while dragging or resizing. */
+    fun setDraggingBorder(active: Boolean) {
+        if (draggingBorder != active) {
+            draggingBorder = active
+            invalidate()
+        }
+    }
+
+    /** Activates the same spring lift + breathing scale animation as the floating ball while moving the panel. */
+    fun setMoveDragging(active: Boolean) {
+        moveDragging = active
+        if (active) {
+            val contentMax = max(1, max(width - resizeInsetPx * 2, height - resizeInsetPx * 2)).toFloat()
+            val safeHeadroom = max(0f, resizeInsetPx - dp(3f)) * 2f / contentMax
+            dragScaleTarget = 1f + min(0.032f, safeHeadroom * 0.72f)
+        } else {
+            dragScaleTarget = 1f
+        }
+        ensureDragScaleLoop()
+    }
+
+    private fun ensureDragScaleLoop() {
+        if (dragScaleRunning) return
+        dragScaleRunning = true
+        dragScaleLastNanos = 0L
+        Choreographer.getInstance().postFrameCallback(dragScaleCallback)
+    }
+
+    private fun stopDragScale() {
+        moveDragging = false
+        dragScaleTarget = 1f
+        dragScale = 1f
+        dragScaleVelocity = 0f
+        dragScaleLastNanos = 0L
+        if (dragScaleRunning) {
+            Choreographer.getInstance().removeFrameCallback(dragScaleCallback)
+            dragScaleRunning = false
+        }
+        scaleX = 1f
+        scaleY = 1f
+    }
+
+    private fun stepDragScale(now: Long) {
+        if (!dragScaleRunning) return
+        val dt = if (dragScaleLastNanos == 0L) 1f / 120f
+        else min((now - dragScaleLastNanos) / 1_000_000_000f, 0.05f)
+        dragScaleLastNanos = now
+
+        val stiffness = 380.0
+        val damping = 2.0 * 0.8 * sqrt(stiffness)
+        val accel = -stiffness * (dragScale - dragScaleTarget) - damping * dragScaleVelocity
+        dragScaleVelocity += (accel * dt).toFloat()
+        dragScale += dragScaleVelocity * dt
+
+        val breathe = if (moveDragging) {
+            1f + 0.008f * sin((SystemClock.uptimeMillis() % 1800L) / 1800f * 6.2831855f)
+        } else {
+            1f
+        }
+        val drawnScale = max(1f, dragScale * breathe)
+        if (width > 0 && height > 0) {
+            pivotX = width / 2f
+            pivotY = height / 2f
+        }
+        scaleX = drawnScale
+        scaleY = drawnScale
+
+        val settled = !moveDragging &&
+            abs(dragScale - dragScaleTarget) < 0.0005f &&
+            abs(dragScaleVelocity) < 0.005f
+        if (settled) {
+            dragScale = 1f
+            dragScaleVelocity = 0f
+            dragScaleLastNanos = 0L
+            dragScaleRunning = false
+            scaleX = 1f
+            scaleY = 1f
+        } else {
+            Choreographer.getInstance().postFrameCallback(dragScaleCallback)
+        }
     }
 
     private fun luminance(color: Int): Double {
@@ -171,8 +293,14 @@ internal class PanelFrame(
     /** Ensures the NshView has identity transform and fills [contentHost]. */
     @Suppress("UNUSED_PARAMETER")
     fun normal(width: Int, height: Int) {
+        stopDragScale()
         resetTransform()
         requestLayout()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopDragScale()
+        super.onDetachedFromWindow()
     }
 
     private fun resetTransform() {
@@ -212,9 +340,11 @@ internal class PanelFrame(
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.EXACTLY),
             )
+            val contentW = max(1, w - resizeInsetPx * 2)
+            val contentH = max(1, h - resizeInsetPx * 2)
             contentHost.measure(
-                MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(contentW, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(contentH, MeasureSpec.EXACTLY),
             )
             return
         }
@@ -239,7 +369,8 @@ internal class PanelFrame(
         if (headerPx <= 0) {
             header.layout(0, 0, 0, 0)
             headerDivider.layout(0, 0, 0, 0)
-            contentHost.layout(0, 0, w, h)
+            val inset = resizeInsetPx
+            contentHost.layout(inset, inset, max(inset + 1, w - inset), max(inset + 1, h - inset))
             return
         }
         val dividerPx = max(1, dp(0.75f).toInt())
@@ -248,25 +379,86 @@ internal class PanelFrame(
         contentHost.layout(0, headerPx, w, h)
     }
 
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (headerPx <= 0 && resizeInsetPx > 0 && width > resizeInsetPx * 2 && height > resizeInsetPx * 2) {
+            val paint = if (draggingBorder) activeBorderStrokePaint else borderStrokePaint
+            val halfStroke = paint.strokeWidth * 0.5f
+            val inset = resizeInsetPx.toFloat() - halfStroke
+            val radius = dp(OverlayMotion.CORNER_DP) + halfStroke
+            canvas.drawRoundRect(
+                inset,
+                inset,
+                width.toFloat() - inset,
+                height.toFloat() - inset,
+                radius,
+                radius,
+                paint,
+            )
+        }
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-            if (edgeHandler?.invoke(ev) == true) {
-                activeGesture = ActiveGesture.RESIZE
-                return true
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pendingMove = false
+                if (edgeHandler?.invoke(ev) == true) {
+                    activeGesture = ActiveGesture.RESIZE
+                    return true
+                }
+                val inset = resizeInsetPx
+                if (headerPx <= 0 && inset > 0 && ev.y < inset) {
+                    if (moveHandler?.invoke(ev) == true) {
+                        activeGesture = ActiveGesture.MOVE
+                        return true
+                    }
+                }
+                if (
+                    headerPx <= 0 &&
+                    appBarDragHeightPx > 0 &&
+                    ev.y >= inset &&
+                    ev.y <= inset + appBarDragHeightPx &&
+                    ev.x > inset + appBarSideButtonPx &&
+                    ev.x < width - inset - appBarSideButtonPx
+                ) {
+                    // Defer intercepting until drag distance exceeds touchSlop so taps on the
+                    // center top-bar format dropdown menu pass cleanly to NshView.
+                    pendingMove = true
+                    pendingMoveDownRawX = ev.rawX
+                    pendingMoveDownRawY = ev.rawY
+                    activeGesture = ActiveGesture.NONE
+                    return false
+                }
+                activeGesture = ActiveGesture.NONE
+                return false
             }
-            if (
-                headerPx <= 0 &&
-                appBarDragHeightPx > 0 &&
-                ev.y <= appBarDragHeightPx &&
-                ev.x > appBarSideButtonPx &&
-                ev.x < width - appBarSideButtonPx &&
-                moveHandler?.invoke(ev) == true
-            ) {
-                activeGesture = ActiveGesture.MOVE
-                return true
+            MotionEvent.ACTION_MOVE -> {
+                if (pendingMove) {
+                    val dist = hypot(
+                        (ev.rawX - pendingMoveDownRawX).toDouble(),
+                        (ev.rawY - pendingMoveDownRawY).toDouble(),
+                    )
+                    if (dist > touchSlop) {
+                        pendingMove = false
+                        val downEv = MotionEvent.obtain(ev)
+                        downEv.action = MotionEvent.ACTION_DOWN
+                        val started = try {
+                            moveHandler?.invoke(downEv) == true
+                        } finally {
+                            downEv.recycle()
+                        }
+                        if (started) {
+                            activeGesture = ActiveGesture.MOVE
+                            return true
+                        }
+                    }
+                }
+                return activeGesture != ActiveGesture.NONE
             }
-            activeGesture = ActiveGesture.NONE
-            return false
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                pendingMove = false
+                return activeGesture != ActiveGesture.NONE
+            }
         }
         return activeGesture != ActiveGesture.NONE
     }
@@ -275,6 +467,15 @@ internal class PanelFrame(
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
             onOutside?.invoke(event)
             return true
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && pendingMove) {
+            // No child (e.g. the center format switcher) consumed ACTION_DOWN on the AppBar,
+            // so claim the gesture immediately to move the window from anywhere on the AppBar.
+            pendingMove = false
+            if (moveHandler?.invoke(event) == true) {
+                activeGesture = ActiveGesture.MOVE
+                return true
+            }
         }
         val gesture = activeGesture
         if (gesture != ActiveGesture.NONE) {
