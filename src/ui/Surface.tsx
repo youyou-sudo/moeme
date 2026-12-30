@@ -18,6 +18,7 @@ import {
 } from "nsh-m3";
 import {
   APPS,
+  EXTENSION,
   MENU,
   MENU_OPEN,
   PHOTO_LIBRARY,
@@ -60,14 +61,18 @@ import { CategoryStrip, Header, HomeSearchOverlay } from "./components/Header";
 import { ArchivePasswordDialog, ImportCategoryDialog, ImportFabMenu } from "./components/ImportDialogs";
 import { Loading } from "./components/Loading";
 import { PhotoViewer } from "./components/PhotoViewer";
+import { PluginsPage } from "./pages/PluginsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { checkPendingSharedText, loadPluginsState } from "../plugins/store";
 import {
   activeTabSignal,
   addSheetOpenSignal,
   categoryDetailSignal,
   closeCategoryDetail,
+  closePluginSubPage,
   closeSettingsSubPage,
   effectiveSeedColor,
+  pluginSubPageSignal,
   schemeSignal,
   searchOpenSignal,
   settingsSubPageSignal,
@@ -345,7 +350,7 @@ export function OverlaySurface() {
 /** Material 3 adaptive breakpoints: <600 compact (bottom tabs), 600..839 collapsed rail, >=840 expanded rail. */
 const RAIL_BREAKPOINT = 600;
 const RAIL_EXPANDED_BREAKPOINT = 840;
-const TAB_ORDER: Record<TabId, number> = { home: 0, categories: 1, settings: 2 };
+const TAB_ORDER: Record<TabId, number> = { home: 0, categories: 1, plugins: 2, settings: 3 };
 const TAB_TRANSITION_MS = 240;
 
 /** The whole app inside its Material 3 surface with adaptive bottom Tabs / left NavigationRail. */
@@ -360,6 +365,7 @@ export function Surface() {
   const railExpanded = () => railManualExpanded() ?? autoExpanded();
   const inSubPage = () =>
     (activeTabSignal() === "categories" && categoryDetailSignal() !== null)
+    || (activeTabSignal() === "plugins" && pluginSubPageSignal() !== null)
     || (activeTabSignal() === "settings" && settingsSubPageSignal() !== null);
 
   // Workaround for nsh-m3 0.3.0 Tabs: `.indicator_style` captures a static
@@ -388,11 +394,16 @@ export function Surface() {
       setTimeout(() => engine.measureNow(), 0);
     }
   });
-  // Check for images shared into moemo from external Android apps on startup and whenever resumed.
+  // Hydrate installed plugin states and check for shared images or non-media links
+  // (e.g. Twitter/X post links routed to installed plugins) on startup and resume.
+  void loadPluginsState().then(() => {
+    void checkPendingSharedText();
+  });
   void checkPendingSharedImages();
   effect(() => {
     if (lifecycle() === "active") {
       void checkPendingSharedImages();
+      void checkPendingSharedText();
     }
   });
   // Tab transition animation state ("slide" or "fade", configured in Theme settings).
@@ -521,6 +532,10 @@ export function Surface() {
       closeCategoryDetail();
       return true;
     }
+    if (activeTabSignal() === "plugins" && pluginSubPageSignal() !== null) {
+      closePluginSubPage();
+      return true;
+    }
     if (activeTabSignal() === "settings" && settingsSubPageSignal() !== null) {
       closeSettingsSubPage();
       return true;
@@ -542,6 +557,13 @@ export function Surface() {
       closeCategoryDetail();
     } else {
       activeTabSignal.set("categories");
+    }
+  };
+  const handleSelectPlugins = () => {
+    if (activeTabSignal() === "plugins") {
+      closePluginSubPage();
+    } else {
+      activeTabSignal.set("plugins");
     }
   };
   const handleSelectSettings = () => {
@@ -566,6 +588,13 @@ export function Surface() {
       icon: SELL,
       selected: activeTabSignal() === "categories",
       onPress: handleSelectCategories,
+    },
+    {
+      testID: "nav-plugins",
+      label: strings(langSignal()).tabPlugins,
+      icon: EXTENSION,
+      selected: activeTabSignal() === "plugins",
+      onPress: handleSelectPlugins,
     },
     {
       testID: "nav-settings",
@@ -595,6 +624,13 @@ export function Surface() {
         icon={<Icon source={SELL} size={22} />}
         selected={activeTabSignal() === "categories"}
         onPress={handleSelectCategories}
+      />
+      <Tab
+        testID="nav-plugins"
+        label={strings(langSignal()).tabPlugins}
+        icon={<Icon source={EXTENSION} size={22} />}
+        selected={activeTabSignal() === "plugins"}
+        onPress={handleSelectPlugins}
       />
       <Tab
         testID="nav-settings"
@@ -713,6 +749,22 @@ export function Surface() {
               }}
             >
               <CategoriesPage />
+            </View>
+          </If>
+
+          <If when={activeTabSignal() === "plugins" || leavingTab() === "plugins"}>
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+                flexDirection: "column",
+                ...tabLayerStyle("plugins"),
+              }}
+            >
+              <PluginsPage />
             </View>
           </If>
 

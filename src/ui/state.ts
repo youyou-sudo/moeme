@@ -11,8 +11,12 @@ export function isOverlaySurface(): boolean {
   return host.params.surface === "overlay";
 }
 
-export type TabId = "home" | "categories" | "settings";
+export type TabId = "home" | "categories" | "plugins" | "settings";
 export type SettingsSubPage = "theme" | "storage" | "floating";
+export interface PluginSubPageTarget {
+  pluginId: string;
+  payload: import("../plugins/types").PluginLaunchPayload | null;
+}
 export type CategoryId = number | string;
 export type CategoryFilter = "favorites" | "recent" | "all" | CategoryId;
 
@@ -69,6 +73,8 @@ export const activeTabSignal = signal<TabId>("home");
 export const activeCategorySignal = signal<CategoryFilter>("all");
 /** Standalone category detail sub-page opened from the Categories tab (independent of Home). */
 export const categoryDetailSignal = signal<CategoryDetailTarget | null>(null);
+/** Standalone plugin sub-page opened from the Plugins tab or routed from a shared link. */
+export const pluginSubPageSignal = signal<PluginSubPageTarget | null>(null);
 /** Standalone settings sub-page opened from the Settings tab (e.g. floating window settings). */
 export const settingsSubPageSignal = signal<SettingsSubPage | null>(null);
 /** Transient pin set when the user taps Favorites or Recent; automatically clears as soon as the wall scrolls away. */
@@ -197,6 +203,19 @@ export function openSettingsSubPage(page: SettingsSubPage): void {
 /** Close the active settings sub-page and return to the main Settings page. */
 export function closeSettingsSubPage(): void {
   settingsSubPageSignal.set(null);
+}
+
+/** Open a standalone plugin sub-page inside the Plugins tab (optionally carrying a share payload). */
+export function openPluginSubPage(
+  pluginId: string,
+  payload: import("../plugins/types").PluginLaunchPayload | null = null,
+): void {
+  pluginSubPageSignal.set({ pluginId, payload });
+}
+
+/** Close the active plugin sub-page and return to the installed plugins list. */
+export function closePluginSubPage(): void {
+  pluginSubPageSignal.set(null);
 }
 
 /** Display name for the floating HUD pill on the Home grid from exact record index. */

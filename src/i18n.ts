@@ -192,6 +192,84 @@ export interface Strings {
   slotPickFailedPrefix: (msg: string) => string;
   aboutSection: string;
   aboutDesc: string;
+  // Plugins tab & plugin management
+  tabPlugins: string;
+  pluginsTitle: string;
+  backToPlugins: string;
+  pluginsInstalledSection: string;
+  pluginsAvailableSection: string;
+  pluginsCount: (installed: number, enabled: number) => string;
+  pluginsEmpty: string;
+  pluginEnabled: string;
+  pluginDisabled: string;
+  pluginOpen: string;
+  pluginUninstall: string;
+  pluginReinstall: string;
+  pluginVersionLabel: (v: string) => string;
+  pluginShareHint: string;
+  // X / Twitter Media Downloader plugin
+  xDlName: string;
+  xDlSummary: string;
+  xDlDesc: string;
+  xDlInputLabel: string;
+  xDlInputPlaceholder: string;
+  xDlPaste: string;
+  xDlScan: string;
+  xDlScanning: string;
+  xDlRetry: string;
+  xDlClear: string;
+  xDlShareAutoBanner: string;
+  xDlInvalidUrl: string;
+  xDlNoMedia: string;
+  xDlScanFailed: (msg: string) => string;
+  xDlMediaFound: (count: number) => string;
+  xDlSwitchParent: string;
+  xDlSwitchQuoted: string;
+  xDlQualityLabel: string;
+  xDlQualitySmall: string;
+  xDlQualityBalanced: string;
+  xDlQualityHigh: string;
+  xDlQualityMax: string;
+  xDlCategoryLabel: string;
+  xDlImportSticker: string;
+  xDlImportAsGif: string;
+  xDlImportAll: string;
+  xDlImporting: string;
+  xDlSaveOriginal: string;
+  xDlSaveGif: string;
+  xDlSaveMp4: string;
+  xDlSavePhoto: string;
+  xDlSaving: string;
+  xDlCopyLink: string;
+  xDlCopied: string;
+  xDlClipboardEmpty: string;
+  xDlSavedTo: (name: string) => string;
+  xDlImportedOk: (count: number) => string;
+  xDlActionFailed: (msg: string) => string;
+  xDlKindPhoto: string;
+  xDlKindGif: string;
+  xDlKindVideo: string;
+  xDlOriginalMp4: string;
+  xDlOriginalPhoto: string;
+  xDlGifFrames: (frames: number) => string;
+  xDlComputingSizes: string;
+  xDlScanningProgress: string;
+  xDlGifPreviewTitle: string;
+  xDlDownloadingVideo: string;
+  xDlConvertingGif: (qualityLabel: string) => string;
+  xDlConvertFailed: (msg: string) => string;
+  xDlRetryConvert: string;
+  xDlResolutionLabel: string;
+  xDlFromPost: string;
+  xDlPasteXLink: string;
+  xDlPlay: string;
+  xDlPause: string;
+  xDlMute: string;
+  xDlUnmute: string;
+  xDlHowToTitle: string;
+  xDlHowToStep1: string;
+  xDlHowToStep2: string;
+  xDlHowToStep3: string;
 }
 
 export const zh: Strings = {
@@ -382,6 +460,83 @@ export const zh: Strings = {
   slotPickFailedPrefix: (msg: string) => "选择文件夹失败：" + msg,
   aboutSection: "关于",
   aboutDesc: "Material 3 Expressive · 864 张照片网格",
+  tabPlugins: "插件",
+  pluginsTitle: "插件",
+  backToPlugins: "返回插件列表",
+  pluginsInstalledSection: "已安装插件",
+  pluginsAvailableSection: "可重新安装",
+  pluginsCount: (installed: number, enabled: number) =>
+    "已安装 " + installed + " 个 · 已启用 " + enabled + " 个",
+  pluginsEmpty: "当前没有已安装的插件",
+  pluginEnabled: "已启用",
+  pluginDisabled: "已停用",
+  pluginOpen: "进入插件",
+  pluginUninstall: "卸载",
+  pluginReinstall: "安装",
+  pluginVersionLabel: (v: string) => "v" + v,
+  pluginShareHint: "在 X / 推特中点击帖子分享并选择 moemo，已启用的插件会自动识别链接并进入扫描页。",
+  xDlName: "X / 推特媒体下载",
+  xDlSummary: "解析 X / Twitter 帖子中的图片、GIF 与视频，一键导入表情库或保存原文件",
+  xDlDesc: "支持粘贴帖子链接或从 X / 推特直接分享到 moemo，自动识别并扫描媒体文件。",
+  xDlInputLabel: "帖子链接",
+  xDlInputPlaceholder: "粘贴 x.com 或 twitter.com 帖子链接…",
+  xDlPaste: "粘贴",
+  xDlScan: "扫描媒体",
+  xDlScanning: "正在扫描…",
+  xDlRetry: "重试",
+  xDlClear: "清空",
+  xDlShareAutoBanner: "已通过系统分享自动识别 X / 推特链接",
+  xDlInvalidUrl: "未识别到有效的 X / 推特帖子链接，请检查后重试",
+  xDlNoMedia: "该帖子中没有检测到图片、GIF 或视频",
+  xDlScanFailed: (msg: string) => "扫描失败：" + msg,
+  xDlMediaFound: (count: number) => "检测到 " + count + " 个媒体文件",
+  xDlSwitchParent: "↑ 切换到原帖",
+  xDlSwitchQuoted: "↗ 切换到引用帖",
+  xDlQualityLabel: "GIF 画质",
+  xDlQualitySmall: "小体积",
+  xDlQualityBalanced: "均衡",
+  xDlQualityHigh: "高清",
+  xDlQualityMax: "原帧",
+  xDlCategoryLabel: "导入目标分类",
+  xDlImportSticker: "导入表情库",
+  xDlImportAsGif: "导入 GIF",
+  xDlImportAll: "全部导入表情库",
+  xDlImporting: "导入中…",
+  xDlSaveOriginal: "保存原文件",
+  xDlSaveGif: "保存 GIF",
+  xDlSaveMp4: "保存 MP4",
+  xDlSavePhoto: "保存原图",
+  xDlSaving: "保存中…",
+  xDlCopyLink: "复制链接",
+  xDlCopied: "已复制媒体链接",
+  xDlClipboardEmpty: "剪贴板为空",
+  xDlSavedTo: (name: string) => "已保存到下载目录：" + name,
+  xDlImportedOk: (count: number) => "已导入 " + count + " 个媒体到表情库",
+  xDlActionFailed: (msg: string) => "操作失败：" + msg,
+  xDlKindPhoto: "图片",
+  xDlKindGif: "GIF",
+  xDlKindVideo: "视频",
+  xDlOriginalMp4: "原始 MP4",
+  xDlOriginalPhoto: "原图",
+  xDlGifFrames: (frames: number) => "GIF · " + frames + " 帧",
+  xDlComputingSizes: "计算各画质大小…",
+  xDlScanningProgress: "正在解析帖子链接，获取媒体信息…",
+  xDlGifPreviewTitle: "GIF 转换预览",
+  xDlDownloadingVideo: "正在下载原视频…",
+  xDlConvertingGif: (qualityLabel: string) => "正在转换「" + qualityLabel + "」GIF…",
+  xDlConvertFailed: (msg: string) => "GIF 转换失败：" + msg,
+  xDlRetryConvert: "重试转换",
+  xDlResolutionLabel: "视频分辨率",
+  xDlFromPost: "来自本帖",
+  xDlPasteXLink: "粘贴 X 链接",
+  xDlPlay: "播放",
+  xDlPause: "暂停",
+  xDlMute: "静音",
+  xDlUnmute: "取消静音",
+  xDlHowToTitle: "使用方式",
+  xDlHowToStep1: "1. 复制任意 X / 推特帖子链接粘贴到上方输入框，点击「扫描媒体」。",
+  xDlHowToStep2: "2. 或在 X / 推特中点击帖子「分享」→ 选择 moemo，将自动跳转本页并开始扫描。",
+  xDlHowToStep3: "3. 扫描完成后可一键转 GIF / 导入表情库，或直接保存原图与 MP4 到下载目录。",
 };
 
 export const en: Strings = {
@@ -572,6 +727,83 @@ export const en: Strings = {
   slotPickFailedPrefix: (msg: string) => "Folder selection failed: " + msg,
   aboutSection: "About",
   aboutDesc: "Material 3 Expressive · 864-photo grid",
+  tabPlugins: "Plugins",
+  pluginsTitle: "Plugins",
+  backToPlugins: "Back to plugins",
+  pluginsInstalledSection: "Installed plugins",
+  pluginsAvailableSection: "Available to reinstall",
+  pluginsCount: (installed: number, enabled: number) =>
+    installed + " installed · " + enabled + " enabled",
+  pluginsEmpty: "No plugins installed yet",
+  pluginEnabled: "Enabled",
+  pluginDisabled: "Disabled",
+  pluginOpen: "Open",
+  pluginUninstall: "Uninstall",
+  pluginReinstall: "Install",
+  pluginVersionLabel: (v: string) => "v" + v,
+  pluginShareHint: "Share a post from X / Twitter to moemo and enabled plugins will automatically recognize the link and scan its media.",
+  xDlName: "X / Twitter Media Downloader",
+  xDlSummary: "Scan photos, GIFs & videos from X / Twitter posts, import to library or save originals",
+  xDlDesc: "Paste a post link or share directly from X / Twitter to moemo for automatic media scanning.",
+  xDlInputLabel: "Post URL",
+  xDlInputPlaceholder: "Paste x.com or twitter.com post URL…",
+  xDlPaste: "Paste",
+  xDlScan: "Scan media",
+  xDlScanning: "Scanning…",
+  xDlRetry: "Retry",
+  xDlClear: "Clear",
+  xDlShareAutoBanner: "Recognized X / Twitter link from system Share",
+  xDlInvalidUrl: "No valid X / Twitter post URL found",
+  xDlNoMedia: "No photos, GIFs, or videos found in this post",
+  xDlScanFailed: (msg: string) => "Scan failed: " + msg,
+  xDlMediaFound: (count: number) => count + (count === 1 ? " media item found" : " media items found"),
+  xDlSwitchParent: "↑ Parent post",
+  xDlSwitchQuoted: "↗ Quoted post",
+  xDlQualityLabel: "GIF quality",
+  xDlQualitySmall: "Small",
+  xDlQualityBalanced: "Balanced",
+  xDlQualityHigh: "High",
+  xDlQualityMax: "Max",
+  xDlCategoryLabel: "Import to category",
+  xDlImportSticker: "Import sticker",
+  xDlImportAsGif: "Import GIF",
+  xDlImportAll: "Import all",
+  xDlImporting: "Importing…",
+  xDlSaveOriginal: "Save file",
+  xDlSaveGif: "Save GIF",
+  xDlSaveMp4: "Save MP4",
+  xDlSavePhoto: "Save photo",
+  xDlSaving: "Saving…",
+  xDlCopyLink: "Copy link",
+  xDlCopied: "Media link copied",
+  xDlClipboardEmpty: "Clipboard is empty",
+  xDlSavedTo: (name: string) => "Saved to Downloads: " + name,
+  xDlImportedOk: (count: number) => "Imported " + count + " item(s) to library",
+  xDlActionFailed: (msg: string) => "Action failed: " + msg,
+  xDlKindPhoto: "Photo",
+  xDlKindGif: "GIF",
+  xDlKindVideo: "Video",
+  xDlOriginalMp4: "Original MP4",
+  xDlOriginalPhoto: "Original photo",
+  xDlGifFrames: (frames: number) => "GIF · " + frames + " frames",
+  xDlComputingSizes: "Calculating sizes…",
+  xDlScanningProgress: "Scanning post link and fetching media…",
+  xDlGifPreviewTitle: "Converted GIF preview",
+  xDlDownloadingVideo: "Downloading source video…",
+  xDlConvertingGif: (qualityLabel: string) => "Converting " + qualityLabel + " GIF…",
+  xDlConvertFailed: (msg: string) => "GIF conversion failed: " + msg,
+  xDlRetryConvert: "Retry conversion",
+  xDlResolutionLabel: "Video resolution",
+  xDlFromPost: "From this post",
+  xDlPasteXLink: "Paste X link",
+  xDlPlay: "Play",
+  xDlPause: "Pause",
+  xDlMute: "Mute",
+  xDlUnmute: "Unmute",
+  xDlHowToTitle: "How to use",
+  xDlHowToStep1: "1. Paste any X / Twitter post link above and tap Scan media.",
+  xDlHowToStep2: "2. Or tap Share on a post in X / Twitter → pick moemo to open this page and scan automatically.",
+  xDlHowToStep3: "3. Import directly to your sticker library (GIFs auto-convert) or save the original file to Downloads.",
 };
 
 export function strings(lang: Lang): Strings {
