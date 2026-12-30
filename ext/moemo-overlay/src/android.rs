@@ -351,3 +351,77 @@ pub fn take_pending_shared_images() -> Result<String, String> {
         Ok(text)
     })
 }
+
+/// Returns and clears shared non-media text/link payloads queued by `ShareReceiveActivity`.
+pub fn take_pending_shared_text() -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let raw = env
+            .call_static_method(
+                class,
+                "takePendingSharedText",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&object)],
+            )
+            .map_err(|e| format!("overlay: takePendingSharedText: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: takePendingSharedText returned no object: {e}"))?;
+        if raw.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: takePendingSharedText decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}
+
+/// Extracts sampled PNG frames from a local MP4 file using Android's `MediaMetadataRetriever`.
+pub fn extract_video_frames(
+    video_path: &str,
+    out_dir: &str,
+    max_side: i32,
+    max_frames: i32,
+    target_fps: i32,
+) -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let jvideo = env
+            .new_string(video_path)
+            .map_err(|e| format!("overlay: extractVideoFrames videoPath: {e}"))?;
+        let jout = env
+            .new_string(out_dir)
+            .map_err(|e| format!("overlay: extractVideoFrames outDir: {e}"))?;
+        let raw = env
+            .call_static_method(
+                class,
+                "extractVideoFrames",
+                "(Ljava/lang/String;Ljava/lang/String;III)Ljava/lang/String;",
+                &[
+                    JValue::Object(&jvideo),
+                    JValue::Object(&jout),
+                    JValue::Int(max_side),
+                    JValue::Int(max_frames),
+                    JValue::Int(target_fps),
+                ],
+            )
+            .map_err(|e| format!("overlay: extractVideoFrames: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: extractVideoFrames returned no object: {e}"))?;
+        if raw.is_null() {
+            return Err("overlay: extractVideoFrames returned null".into());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: extractVideoFrames decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}

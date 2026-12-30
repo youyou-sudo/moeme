@@ -1252,4 +1252,942 @@ impl MediaLibrary {
         })
         .await
     }
+
+    /// Consumes any non-media text/link payload(s) shared to `moemo` from external apps
+    /// (e.g. Twitter/X Share Sheet) so installed plugins can recognize and handle them.
+    pub async fn take_shared_text_pending() -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            let raw = crate::android::take_pending_shared_text()?;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return serde_json::to_string(&serde_json::json!({
+                    "status": "none",
+                    "items": [],
+                }))
+                .map_err(|e| e.to_string());
+            }
+            let items: Vec<String> = serde_json::from_str::<Vec<String>>(trimmed)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if items.is_empty() {
+                return serde_json::to_string(&serde_json::json!({
+                    "status": "none",
+                    "items": [],
+                }))
+                .map_err(|e| e.to_string());
+            }
+            serde_json::to_string(&serde_json::json!({
+                "status": "received",
+                "items": items,
+            }))
+            .map_err(|e| e.to_string())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            serde_json::to_string(&serde_json::json!({
+                "status": "none",
+                "items": [],
+            }))
+            .map_err(|e| e.to_string())
+        }
+    }
+
+    /// Imports raw image/sticker bytes (base64-encoded, e.g. downloaded by a plugin) directly into
+    /// the media library with full 4-tier WebP conversion and SHA-256 deduplication.
+    pub async fn import_media_bytes(
+        filename: String,
+        base64_data: String,
+        target_category_id: String,
+        target_category_name: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let bytes = decode_base64_str(&base64_data)?;
+            if bytes.is_empty() {
+                return Err("下载的媒体数据为空".into());
+            }
+            let target_cat =
+                resolve_commit_target(&store, &target_category_id, &target_category_name)?;
+            let mut outcome = ImportOutcome::ok();
+            if let Some((ref cid, ref cname)) = target_cat {
+                outcome.category_id = Some(cid.clone());
+                outcome.category_name = Some(cname.clone());
+            }
+            let safe_name = sanitize_download_filename(&filename, "media.png");
+            ingest_batch_parallel(
+                &store,
+                vec![BatchMediaInput {
+                    filename: safe_name,
+                    bytes,
+                }],
+                target_cat.as_ref().map(|(id, _)| id.as_str()),
+                target_cat.is_some(),
+                &mut outcome,
+            )?;
+            if outcome.imported > 0 || outcome.updated > 0 || target_cat.is_some() {
+                notify_library_changed(&store);
+            }
+            Ok(outcome.to_json())
+        })
+        .await
+    }
+
+    /// Converts an MP4 video/GIF (base64-encoded, e.g. X/Twitter `animated_gif` MP4) into a
+    /// looping GIF according to `quality` (`"small"`, `"balanced"`, `"high"`) and imports it into
+    /// the media library as an animated sticker.
+    pub async fn import_mp4_as_gif_bytes(
+        filename: String,
+        base64_data: String,
+        quality: String,
+        target_category_id: String,
+        target_category_name: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let mp4_bytes = decode_base64_str(&base64_data)?;
+            if mp4_bytes.is_empty() {
+                return Err("下载的视频数据为空".into());
+            }
+            let gif_bytes = convert_mp4_bytes_to_gif(&mp4_bytes, &quality)?;
+            let target_cat =
+                resolve_commit_target(&store, &target_category_id, &target_category_name)?;
+            let mut outcome = ImportOutcome::ok();
+            if let Some((ref cid, ref cname)) = target_cat {
+                outcome.category_id = Some(cid.clone());
+                outcome.category_name = Some(cname.clone());
+            }
+            let base = sanitize_download_filename(&filename, "x_gif.gif");
+            let gif_name = if let Some((stem, _)) = base.rsplit_once('.') {
+                format!("{stem}.gif")
+            } else {
+                format!("{base}.gif")
+            };
+            ingest_batch_parallel(
+                &store,
+                vec![BatchMediaInput {
+                    filename: gif_name,
+                    bytes: gif_bytes,
+                }],
+                target_cat.as_ref().map(|(id, _)| id.as_str()),
+                target_cat.is_some(),
+                &mut outcome,
+            )?;
+            if outcome.imported > 0 || outcome.updated > 0 || target_cat.is_some() {
+                notify_library_changed(&store);
+            }
+            Ok(outcome.to_json())
+        })
+        .await
+    }
+
+    /// Extracts frames once from an MP4 video/GIF (base64-encoded) and encodes all three GIF
+    /// quality presets (`small`, `balanced`, `high`) in parallel, caching the resulting `.gif`
+    /// files under `<dataDir>/xdl_cache/` and returning exact byte sizes, dimensions, FPS, and
+    /// frame counts for each preset.
+    pub async fn prepare_mp4_gif_presets(
+        cache_key: String,
+        base64_data: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let mp4_bytes = decode_base64_str(&base64_data)?;
+            if mp4_bytes.is_empty() {
+                return Err("下载的视频数据为空".into());
+            }
+            let safe_key = sanitize_slot_key(&cache_key);
+            let cache_dir = store.root.join("xdl_cache");
+            let _ = std::fs::create_dir_all(&cache_dir);
+
+            let (base_w, base_h, frames) = extract_mp4_frames_once(&mp4_bytes)?;
+            let presets_spec: [(&str, u32, usize, u32); 3] = [
+                ("small", 260, 24, 10),
+                ("balanced", 360, 36, 12),
+                ("high", 480, 48, 15),
+            ];
+
+            let results: std::sync::Mutex<Vec<(&str, Result<convert::EncodedGifDetail, String>)>> =
+                std::sync::Mutex::new(Vec::new());
+            std::thread::scope(|s| {
+                for &(name, max_side, max_frames, target_fps) in &presets_spec {
+                    let frames_ref = &frames;
+                    let results_ref = &results;
+                    s.spawn(move || {
+                        let res = convert::encode_animated_gif_detailed(
+                            frames_ref, base_w, base_h, max_side, max_frames, target_fps,
+                        );
+                        if let Ok(mut guard) = results_ref.lock() {
+                            guard.push((name, res));
+                        }
+                    });
+                }
+            });
+
+            let mut presets_map = serde_json::Map::new();
+            for (name, res) in results.into_inner().unwrap_or_default() {
+                let detail = res?;
+                let out_path = cache_dir.join(format!("{safe_key}_{name}.gif"));
+                std::fs::write(&out_path, &detail.bytes)
+                    .map_err(|e| format!("写入 GIF 缓存失败: {e}"))?;
+                presets_map.insert(
+                    name.to_owned(),
+                    serde_json::json!({
+                        "width": detail.width,
+                        "height": detail.height,
+                        "fps": detail.fps,
+                        "frameCount": detail.frame_count,
+                        "bytes": detail.bytes.len(),
+                        "path": out_path.to_string_lossy().into_owned(),
+                    }),
+                );
+            }
+            prune_slot_cache(&cache_dir, 30);
+
+            serde_json::to_string(&serde_json::json!({
+                "status": "ok",
+                "mp4Bytes": mp4_bytes.len(),
+                "presets": presets_map,
+            }))
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Sanitizes and caches an MP4 video (base64-encoded) once under `<dataDir>/xdl_cache/`
+    /// so `<Video>` preview, GIF preset conversion, and "Save MP4" all reuse the exact same local file.
+    pub async fn cache_mp4_bytes(
+        cache_key: String,
+        base64_data: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let mut mp4_bytes = decode_base64_str(&base64_data)?;
+            if mp4_bytes.is_empty() {
+                return Err("下载的视频数据为空".into());
+            }
+            let patched_ctts = sanitize_mp4_for_android(&mut mp4_bytes);
+            let safe_key = sanitize_slot_key(&cache_key);
+            let cache_dir = store.root.join("xdl_cache");
+            std::fs::create_dir_all(&cache_dir)
+                .map_err(|e| format!("无法创建视频缓存目录: {e}"))?;
+            let mp4_cache_path = cache_dir.join(format!("{safe_key}.mp4"));
+            let need_write = std::fs::metadata(&mp4_cache_path)
+                .map(|m| m.len() != mp4_bytes.len() as u64)
+                .unwrap_or(true);
+            if need_write {
+                let tmp_path = cache_dir.join(format!(".tmp_{safe_key}_{}.mp4", db::now_ms()));
+                std::fs::write(&tmp_path, &mp4_bytes)
+                    .map_err(|e| format!("写入视频缓存失败: {e}"))?;
+                if std::fs::rename(&tmp_path, &mp4_cache_path).is_err() {
+                    let _ = std::fs::remove_file(&mp4_cache_path);
+                    std::fs::rename(&tmp_path, &mp4_cache_path)
+                        .map_err(|e| format!("保存视频缓存失败: {e}"))?;
+                }
+            }
+            prune_slot_cache(&cache_dir, 40);
+            serde_json::to_string(&serde_json::json!({
+                "status": "ok",
+                "mp4Bytes": mp4_bytes.len(),
+                "mp4Path": mp4_cache_path.to_string_lossy().into_owned(),
+                "mp4Sanitized": patched_ctts > 0,
+            }))
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Converts an already-cached local MP4 file into a looping GIF for the requested quality
+    /// preset (`"small"`, `"balanced"`, `"high"`, `"max"`) with zero Base64 transfer and zero MP4 copy.
+    pub async fn convert_cached_mp4_gif_preset(
+        cache_key: String,
+        mp4_path: String,
+        quality: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let src_path = PathBuf::from(mp4_path.trim());
+            let mp4_len = std::fs::metadata(&src_path)
+                .map(|m| m.len())
+                .map_err(|_| "本地缓存视频文件不存在".to_owned())?;
+            if mp4_len == 0 {
+                return Err("本地缓存视频文件为空".into());
+            }
+            let norm_quality = match quality.trim().to_ascii_lowercase().as_str() {
+                "small" => "small",
+                "high" => "high",
+                "max" => "max",
+                _ => "balanced",
+            };
+            let preset_cfg = mp4_quality_preset(norm_quality);
+            let safe_key = sanitize_slot_key(&cache_key);
+            let cache_dir = store.root.join("xdl_cache");
+            let _ = std::fs::create_dir_all(&cache_dir);
+
+            let (base_w, base_h, frames) = extract_mp4_frames_from_path(
+                &src_path,
+                preset_cfg.max_side,
+                preset_cfg.max_frames,
+                preset_cfg.target_fps,
+            )?;
+            let detail = convert::encode_animated_gif_with_options(
+                &frames,
+                base_w,
+                base_h,
+                preset_cfg.max_side,
+                preset_cfg.max_frames,
+                preset_cfg.target_fps,
+                preset_cfg.colors,
+                true,
+            )?;
+            let out_path = cache_dir.join(format!("{safe_key}_{norm_quality}.gif"));
+            std::fs::write(&out_path, &detail.bytes)
+                .map_err(|e| format!("写入 GIF 缓存失败: {e}"))?;
+            prune_slot_cache(&cache_dir, 40);
+
+            serde_json::to_string(&serde_json::json!({
+                "status": "ok",
+                "quality": norm_quality,
+                "mp4Bytes": mp4_len,
+                "mp4Path": src_path.to_string_lossy().into_owned(),
+                "preset": {
+                    "width": detail.width,
+                    "height": detail.height,
+                    "fps": detail.fps,
+                    "frameCount": detail.frame_count,
+                    "bytes": detail.bytes.len(),
+                    "path": out_path.to_string_lossy().into_owned(),
+                },
+            }))
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Converts an MP4 video/GIF (base64-encoded) into a single looping GIF for the requested
+    /// quality preset (`"small"`, `"balanced"`, `"high"`, `"max"`), caches it under `<dataDir>/xdl_cache/`,
+    /// and returns its exact dimensions, FPS, frame count, byte size, and local file path.
+    pub async fn convert_mp4_gif_preset(
+        cache_key: String,
+        base64_data: String,
+        quality: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let mut mp4_bytes = decode_base64_str(&base64_data)?;
+            if mp4_bytes.is_empty() {
+                return Err("下载的视频数据为空".into());
+            }
+            let patched_ctts = sanitize_mp4_for_android(&mut mp4_bytes);
+            let norm_quality = match quality.trim().to_ascii_lowercase().as_str() {
+                "small" => "small",
+                "high" => "high",
+                "max" => "max",
+                _ => "balanced",
+            };
+            let preset_cfg = mp4_quality_preset(norm_quality);
+            let safe_key = sanitize_slot_key(&cache_key);
+            let cache_dir = store.root.join("xdl_cache");
+            let _ = std::fs::create_dir_all(&cache_dir);
+
+            let mp4_cache_path = cache_dir.join(format!("{safe_key}.mp4"));
+            let need_write_mp4 = std::fs::metadata(&mp4_cache_path)
+                .map(|m| m.len() != mp4_bytes.len() as u64)
+                .unwrap_or(true);
+            if need_write_mp4 {
+                std::fs::write(&mp4_cache_path, &mp4_bytes)
+                    .map_err(|e| format!("写入视频缓存失败: {e}"))?;
+            }
+
+            let (base_w, base_h, frames) = extract_mp4_frames_from_path(
+                &mp4_cache_path,
+                preset_cfg.max_side,
+                preset_cfg.max_frames,
+                preset_cfg.target_fps,
+            )?;
+            let detail = convert::encode_animated_gif_with_options(
+                &frames,
+                base_w,
+                base_h,
+                preset_cfg.max_side,
+                preset_cfg.max_frames,
+                preset_cfg.target_fps,
+                preset_cfg.colors,
+                true,
+            )?;
+            let out_path = cache_dir.join(format!("{safe_key}_{norm_quality}.gif"));
+            std::fs::write(&out_path, &detail.bytes)
+                .map_err(|e| format!("写入 GIF 缓存失败: {e}"))?;
+            prune_slot_cache(&cache_dir, 40);
+
+            serde_json::to_string(&serde_json::json!({
+                "status": "ok",
+                "quality": norm_quality,
+                "mp4Bytes": mp4_bytes.len(),
+                "mp4Path": mp4_cache_path.to_string_lossy().into_owned(),
+                "mp4Sanitized": patched_ctts > 0,
+                "preset": {
+                    "width": detail.width,
+                    "height": detail.height,
+                    "fps": detail.fps,
+                    "frameCount": detail.frame_count,
+                    "bytes": detail.bytes.len(),
+                    "path": out_path.to_string_lossy().into_owned(),
+                },
+            }))
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Instantly imports an already-generated cached GIF file into the media library.
+    pub async fn import_cached_gif(
+        filename: String,
+        cached_path: String,
+        target_category_id: String,
+        target_category_name: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let gif_bytes = std::fs::read(cached_path.trim())
+                .map_err(|e| format!("读取已转换的 GIF 缓存失败: {e}"))?;
+            if gif_bytes.is_empty() {
+                return Err("GIF 缓存文件为空".into());
+            }
+            let target_cat =
+                resolve_commit_target(&store, &target_category_id, &target_category_name)?;
+            let mut outcome = ImportOutcome::ok();
+            if let Some((ref cid, ref cname)) = target_cat {
+                outcome.category_id = Some(cid.clone());
+                outcome.category_name = Some(cname.clone());
+            }
+            let base = sanitize_download_filename(&filename, "x_gif.gif");
+            let gif_name = if let Some((stem, _)) = base.rsplit_once('.') {
+                format!("{stem}.gif")
+            } else {
+                format!("{base}.gif")
+            };
+            ingest_batch_parallel(
+                &store,
+                vec![BatchMediaInput {
+                    filename: gif_name,
+                    bytes: gif_bytes,
+                }],
+                target_cat.as_ref().map(|(id, _)| id.as_str()),
+                target_cat.is_some(),
+                &mut outcome,
+            )?;
+            if outcome.imported > 0 || outcome.updated > 0 || target_cat.is_some() {
+                notify_library_changed(&store);
+            }
+            Ok(outcome.to_json())
+        })
+        .await
+    }
+
+    /// Copies an already-generated cached file (e.g. converted GIF) into the Downloads/moemo
+    /// directory and triggers Android MediaScanner.
+    pub async fn save_cached_file(
+        filename: String,
+        cached_path: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let bytes = std::fs::read(cached_path.trim())
+                .map_err(|e| format!("读取缓存文件失败: {e}"))?;
+            if bytes.is_empty() {
+                return Err("缓存文件为空".into());
+            }
+            save_bytes_to_downloads(&store, &filename, &bytes, "moemo_gif.gif")
+        })
+        .await
+    }
+
+    /// Converts an MP4 video/GIF (base64-encoded) into a looping GIF according to `quality`
+    /// (`"small"`, `"balanced"`, `"high"`) and saves it to the Downloads/moemo directory.
+    pub async fn save_mp4_as_gif_bytes(
+        filename: String,
+        base64_data: String,
+        quality: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let mp4_bytes = decode_base64_str(&base64_data)?;
+            if mp4_bytes.is_empty() {
+                return Err("下载的视频数据为空".into());
+            }
+            let gif_bytes = convert_mp4_bytes_to_gif(&mp4_bytes, &quality)?;
+            let base = sanitize_download_filename(&filename, "x_gif.gif");
+            let gif_name = if let Some((stem, _)) = base.rsplit_once('.') {
+                format!("{stem}.gif")
+            } else {
+                format!("{base}.gif")
+            };
+            save_bytes_to_downloads(&store, &gif_name, &gif_bytes, "x_gif.gif")
+        })
+        .await
+    }
+
+    /// Saves raw media bytes (base64-encoded, e.g. original photo, GIF, or MP4) to the device's
+    /// Downloads/moemo directory and triggers MediaStore indexing on Android.
+    pub async fn save_media_bytes(
+        filename: String,
+        base64_data: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let mut bytes = decode_base64_str(&base64_data)?;
+            if bytes.is_empty() {
+                return Err("下载的媒体数据为空".into());
+            }
+            if is_mp4_bytes(&bytes) {
+                sanitize_mp4_for_android(&mut bytes);
+            }
+            save_bytes_to_downloads(&store, &filename, &bytes, "moemo_media.bin")
+        })
+        .await
+    }
+}
+
+fn save_bytes_to_downloads(
+    store: &LibraryStore,
+    filename: &str,
+    bytes: &[u8],
+    fallback: &str,
+) -> Result<String, String> {
+    let safe_name = sanitize_download_filename(filename, fallback);
+    let dir = resolve_downloads_dir(store)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建下载目录: {e}"))?;
+    let target = unique_file_path(&dir, &safe_name);
+    std::fs::write(&target, bytes).map_err(|e| format!("保存文件失败: {e}"))?;
+    let path_str = target.to_string_lossy().into_owned();
+    #[cfg(target_os = "android")]
+    {
+        crate::android::scan_media_paths(std::slice::from_ref(&path_str));
+    }
+    serde_json::to_string(&serde_json::json!({
+        "status": "saved",
+        "path": path_str,
+        "filename": target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(safe_name),
+    }))
+    .map_err(|e| e.to_string())
+}
+
+fn decode_base64_str(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return Err("Base64 媒体数据格式无效".into()),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn sanitize_download_filename(raw: &str, fallback: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .take(96)
+        .collect();
+    let trimmed = cleaned.trim_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn resolve_downloads_dir(store: &LibraryStore) -> Result<PathBuf, String> {
+    #[cfg(target_os = "android")]
+    {
+        let public_dl = PathBuf::from("/storage/emulated/0/Download/moemo");
+        if std::fs::create_dir_all(&public_dl).is_ok() {
+            return Ok(public_dl);
+        }
+        Ok(store.media_root().join("downloads"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from);
+        if let Some(h) = home {
+            let dl = h.join("Downloads").join("moemo");
+            if std::fs::create_dir_all(&dl).is_ok() {
+                return Ok(dl);
+            }
+        }
+        Ok(store.media_root().join("downloads"))
+    }
+}
+
+fn unique_file_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let (stem, ext) = match filename.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (filename, String::new()),
+    };
+    for i in 1..1000 {
+        let next = dir.join(format!("{stem}_{i}{ext}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}_{}{ext}", db::now_ms()))
+}
+
+fn is_mp4_bytes(data: &[u8]) -> bool {
+    data.len() >= 12 && &data[4..8] == b"ftyp"
+}
+
+/// Patches non-standard ISO BMFF `ctts` FullBox headers in-place for Android `MPEG4Extractor`.
+///
+/// X/Twitter's `Twitter-vork muxer` (used for `tweet_video` animated GIFs and some videos) writes
+/// `version = 0, flags = 0x000001` into the `ctts` (Composition Time to Sample) FullBox header
+/// instead of `flags = 0x000000` required by ISO/IEC 14496-12. Android's Stagefright
+/// `MPEG4Extractor` strictly rejects non-zero `ctts` flags (`ERROR_MALFORMED`), aborting track
+/// parsing (`ntrk = 0`) and breaking both `MediaPlayer` playback and `MediaMetadataRetriever`
+/// frame extraction. Zeroing those 3 flag bytes restores full compatibility without re-encoding.
+fn sanitize_mp4_for_android(data: &mut [u8]) -> usize {
+    fn walk_boxes(data: &mut [u8], start: usize, end: usize, depth: u8) -> usize {
+        if depth > 16 {
+            return 0;
+        }
+        let mut patched = 0usize;
+        let mut pos = start;
+        while pos + 8 <= end {
+            let raw_size = u32::from_be_bytes([
+                data[pos],
+                data[pos + 1],
+                data[pos + 2],
+                data[pos + 3],
+            ]) as usize;
+            let btype = [data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]];
+            let (box_size, header_len) = if raw_size == 1 {
+                if pos + 16 > end {
+                    break;
+                }
+                let large = u64::from_be_bytes([
+                    data[pos + 8],
+                    data[pos + 9],
+                    data[pos + 10],
+                    data[pos + 11],
+                    data[pos + 12],
+                    data[pos + 13],
+                    data[pos + 14],
+                    data[pos + 15],
+                ]);
+                let Ok(sz) = usize::try_from(large) else {
+                    break;
+                };
+                (sz, 16usize)
+            } else if raw_size == 0 {
+                (end - pos, 8usize)
+            } else {
+                (raw_size, 8usize)
+            };
+
+            if box_size < header_len || pos + box_size > end {
+                break;
+            }
+            let payload_start = pos + header_len;
+            let box_end = pos + box_size;
+
+            if &btype == b"ctts" && payload_start + 4 <= box_end {
+                let flags_slice = &mut data[payload_start + 1..payload_start + 4];
+                if flags_slice != [0, 0, 0] {
+                    flags_slice.copy_from_slice(&[0, 0, 0]);
+                    patched += 1;
+                }
+            } else if matches!(
+                &btype,
+                b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"edts" | b"dinf" | b"mvex" | b"moof" | b"traf"
+            ) {
+                patched += walk_boxes(data, payload_start, box_end, depth + 1);
+            }
+
+            pos = box_end;
+        }
+        patched
+    }
+
+    if !is_mp4_bytes(data) {
+        return 0;
+    }
+    let len = data.len();
+    walk_boxes(data, 0, len, 0)
+}
+
+#[derive(Clone, Copy)]
+struct GifNomPreset {
+    max_side: u32,
+    max_frames: usize,
+    target_fps: u32,
+    colors: usize,
+}
+
+/// GifNom-compatible GIF quality presets (`small`, `balanced`, `high`, `max`).
+fn mp4_quality_preset(quality: &str) -> GifNomPreset {
+    match quality.trim().to_ascii_lowercase().as_str() {
+        "small" => GifNomPreset {
+            max_side: 240,
+            max_frames: 300,
+            target_fps: 7,
+            colors: 48,
+        },
+        "high" => GifNomPreset {
+            max_side: 640,
+            max_frames: 300,
+            target_fps: 15,
+            colors: 256,
+        },
+        "max" => GifNomPreset {
+            max_side: 0,
+            max_frames: 600,
+            target_fps: 0,
+            colors: 256,
+        },
+        _ => GifNomPreset {
+            max_side: 320,
+            max_frames: 300,
+            target_fps: 10,
+            colors: 128,
+        },
+    }
+}
+
+fn extract_mp4_frames_once(mp4_bytes: &[u8]) -> Result<(u32, u32, Vec<convert::AnimFrame>), String> {
+    extract_mp4_frames_with_limits(mp4_bytes, 640, 300, 15)
+}
+
+fn extract_mp4_frames_from_path(
+    mp4_path: &Path,
+    max_side: u32,
+    max_frames: usize,
+    target_fps: u32,
+) -> Result<(u32, u32, Vec<convert::AnimFrame>), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let frames_dir = std::env::temp_dir().join(format!("moemo_frames_{}_{}", db::now_ms(), seq));
+    std::fs::create_dir_all(&frames_dir).map_err(|e| format!("无法创建临时帧目录: {e}"))?;
+
+    let result = (|| -> Result<(u32, u32, Vec<convert::AnimFrame>), String> {
+        #[cfg(target_os = "android")]
+        {
+            let meta_json = crate::android::extract_video_frames(
+                &mp4_path.to_string_lossy(),
+                &frames_dir.to_string_lossy(),
+                max_side as i32,
+                max_frames as i32,
+                target_fps as i32,
+            )?;
+            let parsed: serde_json::Value =
+                serde_json::from_str(&meta_json).unwrap_or_default();
+            let avg_delay = parsed
+                .get("frameDelayMs")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .unwrap_or_else(|| {
+                    if target_fps > 0 {
+                        (1000 / target_fps).max(20)
+                    } else {
+                        40
+                    }
+                });
+            let per_frame: Vec<u32> = parsed
+                .get("delaysMs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_u64().map(|n| n as u32))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if parsed.get("format").and_then(|v| v.as_str()) == Some("rgba") {
+                let width = parsed.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let height = parsed.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let chunk_paths: Vec<PathBuf> = parsed
+                    .get("rgbaChunks")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(|name| frames_dir.join(name)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return convert::decode_rgba_chunk_files(
+                    &chunk_paths,
+                    width,
+                    height,
+                    &per_frame,
+                    avg_delay,
+                );
+            }
+
+            let mut frame_paths: Vec<PathBuf> = std::fs::read_dir(&frames_dir)
+                .map_err(|e| format!("读取提取帧目录失败: {e}"))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("png"))
+                .collect();
+            frame_paths.sort();
+            return convert::decode_png_frame_files_with_delays(&frame_paths, &per_frame, avg_delay);
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            let out_pattern = frames_dir.join("frame_%04d.png");
+            let eff_fps = if target_fps == 0 { 24 } else { target_fps };
+            let vf = if max_side == 0 {
+                format!("fps={eff_fps}")
+            } else {
+                format!(
+                    "fps={eff_fps},scale='min({max_side},iw)':'min({max_side},ih)':force_original_aspect_ratio=decrease"
+                )
+            };
+            let output = std::process::Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-i",
+                    &mp4_path.to_string_lossy(),
+                    "-vf",
+                    &vf,
+                    "-frames:v",
+                    &max_frames.to_string(),
+                    &out_pattern.to_string_lossy(),
+                ])
+                .output()
+                .map_err(|_| {
+                    "桌面端转换 MP4 为 GIF 需要安装 ffmpeg（可直接保存原 MP4 文件）".to_owned()
+                })?;
+            if !output.status.success() {
+                return Err("ffmpeg 提取视频帧失败，请尝试保存原 MP4 文件".into());
+            }
+            let delay_ms = (1000 / eff_fps.max(1)).max(20);
+            let mut frame_paths: Vec<PathBuf> = std::fs::read_dir(&frames_dir)
+                .map_err(|e| format!("读取提取帧目录失败: {e}"))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("png"))
+                .collect();
+            frame_paths.sort();
+            convert::decode_png_frame_files_with_delays(&frame_paths, &[], delay_ms)
+        }
+    })();
+
+    let _ = std::fs::remove_dir_all(&frames_dir);
+    result
+}
+
+fn extract_mp4_frames_with_limits(
+    mp4_bytes: &[u8],
+    max_side: u32,
+    max_frames: usize,
+    target_fps: u32,
+) -> Result<(u32, u32, Vec<convert::AnimFrame>), String> {
+    static TMP_MP4_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = TMP_MP4_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mp4_path = std::env::temp_dir().join(format!("moemo_in_{}_{}.mp4", db::now_ms(), seq));
+    let mut sanitized = mp4_bytes.to_vec();
+    sanitize_mp4_for_android(&mut sanitized);
+    std::fs::write(&mp4_path, &sanitized).map_err(|e| format!("无法写入临时视频文件: {e}"))?;
+    let res = extract_mp4_frames_from_path(&mp4_path, max_side, max_frames, target_fps);
+    let _ = std::fs::remove_file(&mp4_path);
+    res
+}
+
+fn convert_mp4_bytes_to_gif(mp4_bytes: &[u8], quality: &str) -> Result<Vec<u8>, String> {
+    let preset_cfg = mp4_quality_preset(quality);
+    let (base_w, base_h, frames) = extract_mp4_frames_with_limits(
+        mp4_bytes,
+        preset_cfg.max_side,
+        preset_cfg.max_frames,
+        preset_cfg.target_fps,
+    )?;
+    Ok(convert::encode_animated_gif_with_options(
+        &frames,
+        base_w,
+        base_h,
+        preset_cfg.max_side,
+        preset_cfg.max_frames,
+        preset_cfg.target_fps,
+        preset_cfg.colors,
+        true,
+    )?
+    .bytes)
+}
+
+#[cfg(test)]
+mod mp4_sanitize_tests {
+    use super::*;
+
+    fn box_bytes(fourcc: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let len = (8 + payload.len()) as u32;
+        let mut out = Vec::with_capacity(len as usize);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn zeroes_twitter_vork_nonzero_ctts_flags_without_touching_other_boxes() {
+        let ftyp = box_bytes(b"ftyp", b"iso5\x00\x00\x02\x00iso6mp41");
+        let tkhd = box_bytes(b"tkhd", &[0, 0, 0, 3, 1, 2, 3, 4]);
+        let ctts = box_bytes(b"ctts", &[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 8]);
+        let stbl = box_bytes(b"stbl", &ctts);
+        let minf = box_bytes(b"minf", &stbl);
+        let mdia = box_bytes(b"mdia", &minf);
+        let mut trak_payload = Vec::new();
+        trak_payload.extend_from_slice(&tkhd);
+        trak_payload.extend_from_slice(&mdia);
+        let trak = box_bytes(b"trak", &trak_payload);
+        let moov = box_bytes(b"moov", &trak);
+        // mdat contains literal "ctts\x00\x00\x00\x01" which must NOT be touched
+        let mdat = box_bytes(b"mdat", b"\x00\x00\x00\x10ctts\x00\x00\x00\x01\x00\x00\x00\x00");
+
+        let mut mp4 = Vec::new();
+        mp4.extend_from_slice(&ftyp);
+        mp4.extend_from_slice(&moov);
+        let mdat_offset = mp4.len();
+        mp4.extend_from_slice(&mdat);
+
+        assert_eq!(sanitize_mp4_for_android(&mut mp4), 1);
+        // Second pass is idempotent
+        assert_eq!(sanitize_mp4_for_android(&mut mp4), 0);
+        // mdat payload remained byte-identical
+        assert_eq!(&mp4[mdat_offset..], mdat.as_slice());
+        // tkhd flags=3 remained untouched
+        let tkhd_pos = mp4.windows(4).position(|w| w == b"tkhd").unwrap();
+        assert_eq!(&mp4[tkhd_pos + 4..tkhd_pos + 8], &[0, 0, 0, 3]);
+        // ctts flags zeroed to 0
+        let ctts_pos = mp4.windows(4).position(|w| w == b"ctts").unwrap();
+        assert_eq!(&mp4[ctts_pos + 4..ctts_pos + 8], &[0, 0, 0, 0]);
+    }
 }

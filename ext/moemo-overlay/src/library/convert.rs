@@ -558,97 +558,849 @@ pub fn generate_animated_grid_tiers(
 /// (255 opaque colors + index 255 reserved for transparency), making GIF conversion ~25x faster
 /// and producing smaller files than per-frame quantization.
 pub fn encode_animated_gif(frames: &[AnimFrame], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    encode_animated_gif_with_limits(frames, w, h, GIF_MAX_SIDE, GIF_MAX_FRAMES)
+}
+
+/// Metadata + encoded bytes returned when encoding a GIF with explicit quality limits.
+pub struct EncodedGifDetail {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub frame_count: usize,
+    pub fps: u32,
+}
+
+/// Same as `encode_animated_gif` with configurable `max_side` and `max_frames` limits
+/// (used by the X/Twitter media downloader plugin for quality presets).
+pub fn encode_animated_gif_with_limits(
+    frames: &[AnimFrame],
+    w: u32,
+    h: u32,
+    max_side: u32,
+    max_frames: usize,
+) -> Result<Vec<u8>, String> {
+    Ok(encode_animated_gif_detailed(frames, w, h, max_side, max_frames, 30)?.bytes)
+}
+
+/// Encodes animation frames into a looping GIF under `(max_side, max_frames, target_fps)`
+/// using GifNom's adaptive per-frame variance-split quantization, dirty-rect delta cropping,
+/// and identical-frame delay merging.
+pub fn encode_animated_gif_detailed(
+    frames: &[AnimFrame],
+    w: u32,
+    h: u32,
+    max_side: u32,
+    max_frames: usize,
+    target_fps: u32,
+) -> Result<EncodedGifDetail, String> {
+    encode_animated_gif_with_colors(frames, w, h, max_side, max_frames, target_fps, 256)
+}
+
+/// GifNom 4x4 Bayer ordered dithering matrix (values 0..15).
+const BAYER_4X4: [f32; 16] = [
+    0.0, 8.0, 2.0, 10.0,
+    12.0, 4.0, 14.0, 6.0,
+    3.0, 11.0, 1.0, 9.0,
+    15.0, 7.0, 13.0, 5.0,
+];
+
+/// Reusable per-thread scratch buffers for `quantize_adaptive_gifnom_with_scratch` so
+/// quantizing 100–600 frames incurs zero per-frame heap allocations for histogram/LUT tables.
+struct QuantScratch {
+    counts: Vec<u32>,
+    sums: Vec<[u32; 3]>,
+    means: Vec<[f32; 3]>,
+    lut: Vec<u16>,
+    exact_keys: Vec<u32>,
+    exact_vals: Vec<u8>,
+    exact_gen: Vec<u32>,
+    cur_gen: u32,
+}
+
+impl QuantScratch {
+    fn new() -> Self {
+        Self {
+            counts: vec![0u32; 32768],
+            sums: vec![[0u32; 3]; 32768],
+            means: vec![[0.0f32; 3]; 32768],
+            lut: vec![0u16; 65536],
+            exact_keys: vec![0u32; 1024],
+            exact_vals: vec![0u8; 1024],
+            exact_gen: vec![0u32; 1024],
+            cur_gen: 0,
+        }
+    }
+
+    #[inline]
+    fn next_exact_gen(&mut self) -> u32 {
+        self.cur_gen = self.cur_gen.wrapping_add(1);
+        if self.cur_gen == 0 {
+            self.exact_gen.fill(0);
+            self.cur_gen = 1;
+        }
+        self.cur_gen
+    }
+}
+
+/// GifNom-compatible adaptive color quantizer (exact shortcut for flat art + 5-5-5 RGB
+/// histogram with perceptual `[1.0, 1.35, 0.85]` variance splits + 5-6-5 LUT lookup).
+fn quantize_adaptive_gifnom_with_scratch(
+    rgba: &[u8],
+    width: usize,
+    limit: usize,
+    dither_strength: f32,
+    scratch: &mut QuantScratch,
+) -> (Vec<u8>, Vec<u8>) {
+    let limit = limit.clamp(2, 256);
+    let n = rgba.len() / 4;
+    let mut indices = vec![0u8; n];
+
+    // Fast zero-allocation exact-color path for flat art / anime frames with <= `limit` unique colors.
+    if dither_strength == 0.0 {
+        let epoch = scratch.next_exact_gen();
+        let mut exact_count = 0usize;
+        let mut exact_palette: Vec<u8> = Vec::with_capacity(limit * 3);
+        let mut exceeded = false;
+        const MASK: usize = 1023;
+        for (i, px) in rgba.chunks_exact(4).enumerate() {
+            let key = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | (px[2] as u32);
+            let mut slot = ((key.wrapping_mul(2654435761)) >> 22) as usize & MASK;
+            loop {
+                if scratch.exact_gen[slot] != epoch {
+                    if exact_count < limit {
+                        let idx = exact_count as u8;
+                        scratch.exact_gen[slot] = epoch;
+                        scratch.exact_keys[slot] = key;
+                        scratch.exact_vals[slot] = idx;
+                        exact_palette.extend_from_slice(&[px[0], px[1], px[2]]);
+                        indices[i] = idx;
+                        exact_count += 1;
+                    } else {
+                        exceeded = true;
+                    }
+                    break;
+                }
+                if scratch.exact_keys[slot] == key {
+                    indices[i] = scratch.exact_vals[slot];
+                    break;
+                }
+                slot = (slot + 1) & MASK;
+            }
+            if exceeded {
+                break;
+            }
+        }
+        if !exceeded && !exact_palette.is_empty() {
+            return (indices, exact_palette);
+        }
+    }
+
+    // 5-5-5 RGB histogram (32,768 bins), tracking only touched keys for fast reset.
+    let mut keys: Vec<usize> = Vec::with_capacity(2048);
+    for px in rgba.chunks_exact(4) {
+        let r = px[0] as u32;
+        let g = px[1] as u32;
+        let b = px[2] as u32;
+        let k = (((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)) as usize;
+        if scratch.counts[k] == 0 {
+            keys.push(k);
+        }
+        scratch.counts[k] += 1;
+        scratch.sums[k][0] += r;
+        scratch.sums[k][1] += g;
+        scratch.sums[k][2] += b;
+    }
+
+    if keys.is_empty() {
+        return (indices, vec![0, 0, 0]);
+    }
+
+    for &k in &keys {
+        let inv_c = 1.0f32 / (scratch.counts[k] as f32);
+        let s = scratch.sums[k];
+        scratch.means[k] = [s[0] as f32 * inv_c, s[1] as f32 * inv_c, s[2] as f32 * inv_c];
+    }
+
+    struct VBox {
+        keys: Vec<usize>,
+        avg: [f32; 3],
+        axis: usize,
+        score: f32,
+    }
+
+    const PERCEPTUAL_W: [f32; 3] = [1.0, 1.35, 0.85];
+    let counts_ref = &scratch.counts;
+    let sums_ref = &scratch.sums;
+    let means_ref = &scratch.means;
+
+    let make_box = |box_keys: Vec<usize>| -> VBox {
+        let mut weight = 0.0f32;
+        let mut avg = [0.0f32; 3];
+        let mut sq = [0.0f32; 3];
+        for &k in &box_keys {
+            weight += counts_ref[k] as f32;
+            let s = sums_ref[k];
+            let m = means_ref[k];
+            let s0 = s[0] as f32;
+            let s1 = s[1] as f32;
+            let s2 = s[2] as f32;
+            avg[0] += s0;
+            avg[1] += s1;
+            avg[2] += s2;
+            sq[0] += s0 * m[0];
+            sq[1] += s1 * m[1];
+            sq[2] += s2 * m[2];
+        }
+        let mut axis = 0usize;
+        let mut score = -1.0f32;
+        if weight > 0.0 {
+            let inv_w = 1.0f32 / weight;
+            for c in 0..3 {
+                avg[c] *= inv_w;
+                let loss = (sq[c] - weight * avg[c] * avg[c]).max(0.0) * PERCEPTUAL_W[c];
+                if loss > score {
+                    axis = c;
+                    score = loss;
+                }
+            }
+        }
+        if box_keys.len() <= 1 {
+            score = -1.0;
+        }
+        VBox {
+            keys: box_keys,
+            avg,
+            axis,
+            score,
+        }
+    };
+
+    let mut boxes = Vec::with_capacity(limit);
+    boxes.push(make_box(keys.clone()));
+    while boxes.len() < limit {
+        let mut best_idx = 0usize;
+        for i in 1..boxes.len() {
+            if boxes[i].score > boxes[best_idx].score {
+                best_idx = i;
+            }
+        }
+        if boxes[best_idx].score <= 0.0 {
+            break;
+        }
+        let axis = boxes[best_idx].axis;
+        let split_val = boxes[best_idx].avg[axis];
+        let cap = boxes[best_idx].keys.len() / 2 + 1;
+        let mut left = Vec::with_capacity(cap);
+        let mut right = Vec::with_capacity(cap);
+        for &k in &boxes[best_idx].keys {
+            if means_ref[k][axis] < split_val {
+                left.push(k);
+            } else {
+                right.push(k);
+            }
+        }
+        if left.is_empty() || right.is_empty() {
+            boxes[best_idx].score = -1.0;
+            continue;
+        }
+        boxes[best_idx] = make_box(left);
+        boxes.push(make_box(right));
+    }
+
+    let palette_rgb: Vec<[i32; 3]> = boxes
+        .iter()
+        .map(|b| {
+            [
+                b.avg[0].round().clamp(0.0, 255.0) as i32,
+                b.avg[1].round().clamp(0.0, 255.0) as i32,
+                b.avg[2].round().clamp(0.0, 255.0) as i32,
+            ]
+        })
+        .collect();
+
+    // Clear only touched histogram bins for next frame reuse.
+    for &k in &keys {
+        scratch.counts[k] = 0;
+        scratch.sums[k] = [0, 0, 0];
+    }
+
+    // 5-6-5 LUT (65,536 entries; 0 = uncached, idx+1 = cached) with exact integer perceptual distance
+    // (`(dr^2 + db^2) * 4 + dg^2 * 5` == 4 * (dr^2 + 1.25 * dg^2 + db^2)).
+    scratch.lut.fill(0);
+    let lut = &mut scratch.lut;
+    if dither_strength > 0.0 {
+        let w_safe = width.max(1);
+        for (i, px) in rgba.chunks_exact(4).enumerate() {
+            let d = (BAYER_4X4[((i % w_safe) & 3) + (((i / w_safe) & 3) << 2)] - 7.5) * dither_strength;
+            let r = (px[0] as f32 + d).round().clamp(0.0, 255.0) as i32;
+            let g = (px[1] as f32 + d).round().clamp(0.0, 255.0) as i32;
+            let b = (px[2] as f32 + d).round().clamp(0.0, 255.0) as i32;
+            let k = (((r >> 3) as usize) << 11) | (((g >> 2) as usize) << 5) | ((b >> 3) as usize);
+            let mut entry = lut[k];
+            if entry == 0 {
+                let mut best_err = i32::MAX;
+                let mut best_p = 0usize;
+                for (p, col) in palette_rgb.iter().enumerate() {
+                    let dr = r - col[0];
+                    let dg = g - col[1];
+                    let db = b - col[2];
+                    let err = ((dr * dr + db * db) << 2) + dg * dg * 5;
+                    if err < best_err {
+                        best_err = err;
+                        best_p = p;
+                    }
+                }
+                entry = (best_p + 1) as u16;
+                lut[k] = entry;
+            }
+            indices[i] = (entry - 1) as u8;
+        }
+    } else {
+        for (i, px) in rgba.chunks_exact(4).enumerate() {
+            let r = px[0] as i32;
+            let g = px[1] as i32;
+            let b = px[2] as i32;
+            let k = (((r >> 3) as usize) << 11) | (((g >> 2) as usize) << 5) | ((b >> 3) as usize);
+            let mut entry = lut[k];
+            if entry == 0 {
+                let mut best_err = i32::MAX;
+                let mut best_p = 0usize;
+                for (p, col) in palette_rgb.iter().enumerate() {
+                    let dr = r - col[0];
+                    let dg = g - col[1];
+                    let db = b - col[2];
+                    let err = ((dr * dr + db * db) << 2) + dg * dg * 5;
+                    if err < best_err {
+                        best_err = err;
+                        best_p = p;
+                    }
+                }
+                entry = (best_p + 1) as u16;
+                lut[k] = entry;
+            }
+            indices[i] = (entry - 1) as u8;
+        }
+    }
+
+    let mut flat_palette = Vec::with_capacity(palette_rgb.len() * 3);
+    for col in &palette_rgb {
+        flat_palette.push(col[0] as u8);
+        flat_palette.push(col[1] as u8);
+        flat_palette.push(col[2] as u8);
+    }
+    (indices, flat_palette)
+}
+
+/// Computes the minimal changed bounding rectangle `(x, y, cw, ch)` between two opaque RGBA frames
+/// using SIMD-friendly row-slice equality to find `min_y` / `max_y` first, then narrowing `min_x` / `max_x`.
+/// Returns `None` if the two frames are pixel-identical.
+fn dirty_rect_opaque(curr: &[u8], prev: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+    let row_bytes = w * 4;
+    let mut min_y = 0usize;
+    while min_y < h {
+        let off = min_y * row_bytes;
+        if curr[off..off + row_bytes] != prev[off..off + row_bytes] {
+            break;
+        }
+        min_y += 1;
+    }
+    if min_y == h {
+        return None;
+    }
+    let mut max_y = h - 1;
+    while max_y > min_y {
+        let off = max_y * row_bytes;
+        if curr[off..off + row_bytes] != prev[off..off + row_bytes] {
+            break;
+        }
+        max_y -= 1;
+    }
+
+    let mut min_x = w;
+    let mut max_x = 0usize;
+    for y in min_y..=max_y {
+        let row_off = y * row_bytes;
+        let c_row = &curr[row_off..row_off + row_bytes];
+        let p_row = &prev[row_off..row_off + row_bytes];
+        if c_row == p_row {
+            continue;
+        }
+        // Scan from left up to current `min_x`
+        let left_limit = min_x;
+        for x in 0..left_limit {
+            let o = x * 4;
+            if c_row[o..o + 4] != p_row[o..o + 4] {
+                min_x = x;
+                break;
+            }
+        }
+        // Scan from right down to current `max_x`
+        for x in (max_x..w).rev() {
+            let o = x * 4;
+            if c_row[o..o + 4] != p_row[o..o + 4] {
+                max_x = x;
+                break;
+            }
+        }
+        if min_x == 0 && max_x == w - 1 {
+            break;
+        }
+    }
+
+    Some((min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
+}
+
+/// Encodes animation frames into a looping GIF using GifNom's parameters:
+/// - `max_side == 0` preserves input dimensions (already scaled by pixel budget)
+/// - `target_fps == 0` preserves all extracted frames up to `max_frames`
+/// - `max_colors` controls per-frame palette size (Small=48, Balanced=128, High/Max=256)
+/// - Identical consecutive frames are merged by accumulating centisecond delays
+/// - Opaque deltas are cropped to the dirty bounding box and quantized in parallel across CPU cores
+pub fn encode_animated_gif_with_colors(
+    frames: &[AnimFrame],
+    w: u32,
+    h: u32,
+    max_side: u32,
+    max_frames: usize,
+    target_fps: u32,
+    max_colors: usize,
+) -> Result<EncodedGifDetail, String> {
+    encode_animated_gif_with_options(
+        frames,
+        w,
+        h,
+        max_side,
+        max_frames,
+        target_fps,
+        max_colors,
+        false,
+    )
+}
+
+/// Same as `encode_animated_gif_with_colors`, with an `assume_opaque` hint (e.g. for MP4 video frames)
+/// to skip full-frame alpha scanning.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_gif_with_options(
+    frames: &[AnimFrame],
+    w: u32,
+    h: u32,
+    max_side: u32,
+    max_frames: usize,
+    target_fps: u32,
+    max_colors: usize,
+    assume_opaque: bool,
+) -> Result<EncodedGifDetail, String> {
     if frames.is_empty() {
         return Err("GIF 转换失败：空帧序列".into());
     }
-    let sampled = sample_frames(frames, GIF_MAX_FRAMES);
-    let (nw, nh) = scaled_dims(w, h, GIF_MAX_SIDE);
+    let total_ms: u32 = frames.iter().map(|f| f.duration_ms.max(16)).sum();
+    let cap_frames = max_frames.max(2);
+    let effective_max_frames = if target_fps > 0 && total_ms > 0 {
+        let fps_cap = (((total_ms as f64) / 1000.0) * (target_fps as f64))
+            .ceil()
+            .clamp(2.0, cap_frames as f64) as usize;
+        cap_frames.min(fps_cap).max(2)
+    } else {
+        cap_frames
+    };
+    let sampled_owned: Option<Vec<AnimFrame>> = if frames.len() > effective_max_frames && effective_max_frames >= 2 {
+        Some(sample_frames(frames, effective_max_frames))
+    } else {
+        None
+    };
+    let sampled: &[AnimFrame] = sampled_owned.as_deref().unwrap_or(frames);
+
+    let (nw, nh) = if max_side == 0 {
+        (w, h)
+    } else {
+        scaled_dims(w, h, max_side.clamp(120, 2048))
+    };
     if nw > u32::from(u16::MAX) || nh > u32::from(u16::MAX) {
         return Err("GIF 转换尺寸超出上限".into());
     }
 
-    // Resize all sampled frames once.
-    let mut resized_frames: Vec<(Vec<u8>, u32, bool)> = Vec::with_capacity(sampled.len());
-    for f in &sampled {
-        let (_, _, rgba) = resize_rgba(&f.rgba, w, h, GIF_MAX_SIDE)?;
-        let has_alpha = rgba.chunks_exact(4).any(|px| px[3] < 128);
-        resized_frames.push((rgba, f.duration_ms, has_alpha));
+    // Resize only when needed; borrow `sampled[i].rgba` directly when dimensions already match.
+    let resized_storage: Option<Vec<Vec<u8>>> = if nw == w && nh == h {
+        None
+    } else {
+        let mut v = Vec::with_capacity(sampled.len());
+        let clamped_side = max_side.clamp(120, 2048);
+        for f in sampled {
+            let (_, _, rgba) = resize_rgba(&f.rgba, w, h, clamped_side)?;
+            v.push(rgba);
+        }
+        Some(v)
+    };
+    let frame_rgba = |idx: usize| -> &[u8] {
+        match &resized_storage {
+            Some(v) => v[idx].as_slice(),
+            None => sampled[idx].rgba.as_slice(),
+        }
+    };
+
+    enum CropSource {
+        FullFrame(usize),
+        Cropped(Vec<u8>),
     }
 
-    // Sample up to 6 evenly spaced frames (max ~40k opaque pixels total) to train ONE global palette.
-    let n = resized_frames.len();
-    let sample_count = n.min(6);
-    let mut train_rgba = Vec::with_capacity(40_000 * 4);
-    for k in 0..sample_count {
-        let idx = if sample_count == 1 {
-            0
+    struct QuantJob {
+        left: u16,
+        top: u16,
+        width: usize,
+        height: usize,
+        source: CropSource,
+        is_transparent: bool,
+        delay_cs: u32,
+    }
+
+    struct PendingGifFrame {
+        left: u16,
+        top: u16,
+        width: u16,
+        height: u16,
+        palette: Vec<u8>,
+        indexed: Vec<u8>,
+        transparent: Option<u8>,
+        dispose: gif::DisposalMethod,
+        delay_cs: u32,
+    }
+
+    // Step 1: Fast sequential dirty-rect + identical-frame delay merging.
+    let mut jobs: Vec<QuantJob> = Vec::with_capacity(sampled.len());
+    let mut prev_opaque: Option<usize> = None;
+    let nw_usize = nw as usize;
+    let nh_usize = nh as usize;
+
+    for idx in 0..sampled.len() {
+        let rgba = frame_rgba(idx);
+        let delay_cs = ((sampled[idx].duration_ms + 5) / 10).clamp(2, 500);
+        let has_alpha = if assume_opaque {
+            false
         } else {
-            k * (n - 1) / (sample_count - 1)
+            rgba.chunks_exact(4).any(|px| px[3] < 128)
         };
-        let (rgba, _, _) = &resized_frames[idx];
-        let total_px = rgba.len() / 4;
-        let stride = (total_px / 6_500).max(1);
-        for px in rgba.chunks_exact(4).step_by(stride) {
-            if px[3] >= 128 {
-                train_rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+
+        if !has_alpha {
+            if let Some(prev_idx) = prev_opaque {
+                match dirty_rect_opaque(rgba, frame_rgba(prev_idx), nw_usize, nh_usize) {
+                    None => {
+                        if let Some(last) = jobs.last_mut() {
+                            last.delay_cs = last.delay_cs.saturating_add(delay_cs);
+                        }
+                        continue;
+                    }
+                    Some((cx, cy, cw, ch)) => {
+                        let source = if cx == 0 && cy == 0 && cw == nw_usize && ch == nh_usize {
+                            CropSource::FullFrame(idx)
+                        } else {
+                            let mut cropped = Vec::with_capacity(cw * ch * 4);
+                            for row in cy..cy + ch {
+                                let start = (row * nw_usize + cx) * 4;
+                                cropped.extend_from_slice(&rgba[start..start + cw * 4]);
+                            }
+                            CropSource::Cropped(cropped)
+                        };
+                        prev_opaque = Some(idx);
+                        jobs.push(QuantJob {
+                            left: cx as u16,
+                            top: cy as u16,
+                            width: cw,
+                            height: ch,
+                            source,
+                            is_transparent: false,
+                            delay_cs,
+                        });
+                    }
+                }
+            } else {
+                prev_opaque = Some(idx);
+                jobs.push(QuantJob {
+                    left: 0,
+                    top: 0,
+                    width: nw_usize,
+                    height: nh_usize,
+                    source: CropSource::FullFrame(idx),
+                    is_transparent: false,
+                    delay_cs,
+                });
             }
+        } else {
+            prev_opaque = None;
+            jobs.push(QuantJob {
+                left: 0,
+                top: 0,
+                width: nw_usize,
+                height: nh_usize,
+                source: CropSource::FullFrame(idx),
+                is_transparent: true,
+                delay_cs,
+            });
         }
     }
-    if train_rgba.len() < 4 * 256 {
-        // Fallback when frame is nearly all transparent
-        train_rgba.resize(4 * 256, 128);
+
+    if jobs.is_empty() {
+        return Err("GIF 转换失败：无有效输出帧".into());
     }
 
-    // Train 255 colors so index 255 is always free for transparency without linear search.
-    let nq = color_quant::NeuQuant::new(20, 255, &train_rgba);
-    let mut global_palette = nq.color_map_rgb();
-    global_palette.resize(768, 0);
+    // Step 2: Parallel per-frame quantization across available CPU cores with reusable scratch buffers.
+    let palette_limit = max_colors.clamp(16, 256);
+    let num_jobs = jobs.len();
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .min(num_jobs);
+    let chunk_len = num_jobs.div_ceil(workers);
 
-    let mut out = Vec::new();
+    let quantize_job = |job: &QuantJob, scratch: &mut QuantScratch| -> PendingGifFrame {
+        let crop_rgba: &[u8] = match &job.source {
+            CropSource::FullFrame(idx) => frame_rgba(*idx),
+            CropSource::Cropped(buf) => buf.as_slice(),
+        };
+
+        // GifNom dark-scene Bayer ordered dithering heuristic (only on 256-color frames)
+        let mut dither_strength = 0.0f32;
+        if palette_limit >= 256 && !job.is_transparent {
+            let mut luma: u64 = 0;
+            let mut sample_n: u64 = 0;
+            for px in crop_rgba.chunks_exact(4).step_by(97) {
+                luma += px[0] as u64 + 2 * (px[1] as u64) + px[2] as u64;
+                sample_n += 1;
+            }
+            if sample_n > 0 && luma < 4 * 85 * sample_n {
+                dither_strength = 0.25;
+            }
+        }
+
+        let color_cap = if job.is_transparent {
+            palette_limit.min(255)
+        } else {
+            palette_limit
+        };
+        let (mut indexed, mut palette) = quantize_adaptive_gifnom_with_scratch(
+            crop_rgba,
+            job.width,
+            color_cap,
+            dither_strength,
+            scratch,
+        );
+
+        let transparent_idx = if job.is_transparent {
+            let mut shifted_pal = Vec::with_capacity(palette.len() + 3);
+            shifted_pal.extend_from_slice(&[0, 0, 0]);
+            shifted_pal.extend_from_slice(&palette);
+            palette = shifted_pal;
+            for (p_i, px) in crop_rgba.chunks_exact(4).enumerate() {
+                if px[3] < 128 {
+                    indexed[p_i] = 0;
+                } else {
+                    indexed[p_i] = indexed[p_i].saturating_add(1);
+                }
+            }
+            Some(0u8)
+        } else {
+            None
+        };
+
+        PendingGifFrame {
+            left: job.left,
+            top: job.top,
+            width: job.width as u16,
+            height: job.height as u16,
+            palette,
+            indexed,
+            transparent: transparent_idx,
+            dispose: if job.is_transparent {
+                gif::DisposalMethod::Background
+            } else {
+                gif::DisposalMethod::Keep
+            },
+            delay_cs: job.delay_cs,
+        }
+    };
+
+    let pending_frames: Vec<PendingGifFrame> = if workers <= 1 {
+        let mut scratch = QuantScratch::new();
+        jobs.iter().map(|j| quantize_job(j, &mut scratch)).collect()
+    } else {
+        let mut chunk_outputs: Vec<Vec<PendingGifFrame>> = (0..workers).map(|_| Vec::new()).collect();
+        std::thread::scope(|s| {
+            let jobs_ref = &jobs;
+            let quantize_ref = &quantize_job;
+            for (w_idx, out_slot) in chunk_outputs.iter_mut().enumerate() {
+                let start = w_idx * chunk_len;
+                let end = (start + chunk_len).min(num_jobs);
+                if start >= end {
+                    continue;
+                }
+                s.spawn(move || {
+                    let mut scratch = QuantScratch::new();
+                    let mut local = Vec::with_capacity(end - start);
+                    for job in &jobs_ref[start..end] {
+                        local.push(quantize_ref(job, &mut scratch));
+                    }
+                    *out_slot = local;
+                });
+            }
+        });
+        let mut flat = Vec::with_capacity(num_jobs);
+        for mut part in chunk_outputs {
+            flat.append(&mut part);
+        }
+        flat
+    };
+
+    // Step 3: Zero-copy LZW GIF assembly.
+    let frame_count = pending_frames.len();
+    let total_out_ms: u32 = pending_frames
+        .iter()
+        .map(|f| f.delay_cs.saturating_mul(10))
+        .sum::<u32>()
+        .max(100);
+
+    let mut out = Vec::with_capacity(frame_count * 4096);
     {
-        let mut encoder = gif::Encoder::new(&mut out, nw as u16, nh as u16, &global_palette)
+        let mut encoder = gif::Encoder::new(&mut out, nw as u16, nh as u16, &[])
             .map_err(|e| format!("GIF 编码器初始化失败: {e}"))?;
         encoder
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| format!("GIF 循环属性写入失败: {e}"))?;
 
-        let pixel_count = (nw as usize) * (nh as usize);
-        for (rgba, duration_ms, has_alpha) in &resized_frames {
-            let mut indexed = Vec::with_capacity(pixel_count);
-            if *has_alpha {
-                for px in rgba.chunks_exact(4) {
-                    if px[3] < 128 {
-                        indexed.push(255u8);
-                    } else {
-                        let idx = (nq.index_of(&[px[0], px[1], px[2], 255]) as u8).min(254);
-                        indexed.push(idx);
-                    }
-                }
-            } else {
-                for px in rgba.chunks_exact(4) {
-                    let idx = (nq.index_of(&[px[0], px[1], px[2], 255]) as u8).min(254);
-                    indexed.push(idx);
-                }
-            }
-
+        for pf in pending_frames {
             let mut gif_frame = gif::Frame::from_indexed_pixels(
-                nw as u16,
-                nh as u16,
-                indexed,
-                if *has_alpha { Some(255) } else { None },
+                pf.width,
+                pf.height,
+                pf.indexed,
+                pf.transparent,
             );
-            gif_frame.delay = ((*duration_ms + 5) / 10).clamp(2, 500) as u16;
-            gif_frame.dispose = if *has_alpha {
-                gif::DisposalMethod::Background
-            } else {
-                gif::DisposalMethod::Keep
-            };
+            gif_frame.left = pf.left;
+            gif_frame.top = pf.top;
+            gif_frame.palette = Some(pf.palette);
+            gif_frame.delay = pf.delay_cs.clamp(2, u16::MAX as u32) as u16;
+            gif_frame.dispose = pf.dispose;
             encoder
                 .write_frame(&gif_frame)
                 .map_err(|e| format!("GIF 帧写入失败: {e}"))?;
         }
     }
-    Ok(out)
+
+    let actual_fps = (((frame_count as f64) * 1000.0) / (total_out_ms as f64))
+        .round()
+        .clamp(1.0, 50.0) as u32;
+    Ok(EncodedGifDetail {
+        bytes: out,
+        width: nw,
+        height: nh,
+        frame_count,
+        fps: actual_fps,
+    })
+}
+
+/// Reads contiguous raw RGBA8888 chunk files written by Android `VideoFrameExtractor`
+/// directly into `AnimFrame`s (zero PNG decompression overhead).
+pub fn decode_rgba_chunk_files(
+    chunk_paths: &[std::path::PathBuf],
+    width: u32,
+    height: u32,
+    delays_ms: &[u32],
+    fallback_delay_ms: u32,
+) -> Result<(u32, u32, Vec<AnimFrame>), String> {
+    if width == 0 || height == 0 {
+        return Err("视频帧尺寸无效".into());
+    }
+    let frame_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "视频帧尺寸溢出".to_owned())?;
+    if frame_bytes == 0 {
+        return Err("视频帧尺寸无效".into());
+    }
+    let fallback_delay = fallback_delay_ms.clamp(20, 1000);
+    let mut frames: Vec<AnimFrame> = Vec::with_capacity(delays_ms.len());
+    let mut frame_idx = 0usize;
+
+    for path in chunk_paths {
+        let raw = std::fs::read(path).map_err(|e| format!("读取原始视频帧失败: {e}"))?;
+        for chunk in raw.chunks_exact(frame_bytes) {
+            let delay = delays_ms
+                .get(frame_idx)
+                .copied()
+                .unwrap_or(fallback_delay)
+                .clamp(20, 1000);
+            frames.push(AnimFrame {
+                rgba: chunk.to_vec(),
+                duration_ms: delay,
+            });
+            frame_idx += 1;
+        }
+    }
+
+    if frames.is_empty() {
+        return Err("未能从视频中提取到有效帧".into());
+    }
+    Ok((width, height, frames))
+}
+
+/// Decodes a sequence of extracted PNG frame files into reusable RGBA `AnimFrame`s.
+pub fn decode_png_frame_files(
+    frame_paths: &[std::path::PathBuf],
+    frame_delay_ms: u32,
+) -> Result<(u32, u32, Vec<AnimFrame>), String> {
+    decode_png_frame_files_with_delays(frame_paths, &[], frame_delay_ms)
+}
+
+/// Decodes a sequence of extracted PNG frame files using per-frame centisecond delays when available.
+pub fn decode_png_frame_files_with_delays(
+    frame_paths: &[std::path::PathBuf],
+    delays_ms: &[u32],
+    fallback_delay_ms: u32,
+) -> Result<(u32, u32, Vec<AnimFrame>), String> {
+    if frame_paths.is_empty() {
+        return Err("未能从视频中提取到有效帧".into());
+    }
+    let fallback_delay = fallback_delay_ms.clamp(20, 1000);
+    let mut frames: Vec<AnimFrame> = Vec::with_capacity(frame_paths.len());
+    let mut base_w = 0u32;
+    let mut base_h = 0u32;
+    for (idx, path) in frame_paths.iter().enumerate() {
+        let bytes = std::fs::read(path).map_err(|e| format!("读取视频帧失败: {e}"))?;
+        let img = image::load_from_memory(&bytes)
+            .map_err(|e| format!("解码视频帧失败: {e}"))?
+            .to_rgba8();
+        if base_w == 0 || base_h == 0 {
+            base_w = img.width();
+            base_h = img.height();
+        }
+        let rgba = if img.width() == base_w && img.height() == base_h {
+            img.into_raw()
+        } else {
+            image::imageops::resize(&img, base_w, base_h, FilterType::Triangle).into_raw()
+        };
+        let delay = delays_ms
+            .get(idx)
+            .copied()
+            .unwrap_or(fallback_delay)
+            .clamp(20, 1000);
+        frames.push(AnimFrame {
+            rgba,
+            duration_ms: delay,
+        });
+    }
+    if base_w == 0 || base_h == 0 {
+        return Err("视频帧尺寸无效".into());
+    }
+    Ok((base_w, base_h, frames))
+}
+
+/// Decodes a sequence of extracted PNG frame files into RGBA frames and encodes them into a looping GIF.
+pub fn encode_png_frames_to_gif(
+    frame_paths: &[std::path::PathBuf],
+    frame_delay_ms: u32,
+    max_side: u32,
+    max_frames: usize,
+) -> Result<Vec<u8>, String> {
+    let (base_w, base_h, frames) = decode_png_frame_files(frame_paths, frame_delay_ms)?;
+    encode_animated_gif_with_limits(&frames, base_w, base_h, max_side, max_frames)
 }
 
 /// Verifies that `bytes` is a canonical animated WebP recognized by Android's `Images.animated()`
