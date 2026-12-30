@@ -165,6 +165,24 @@ object MoemoFloating {
         return ShareReceiveActivity.takePendingJson(context)
     }
 
+    /** Returns and clears shared non-media text/link payloads (`JSON array` or `""`). */
+    @JvmStatic
+    fun takePendingSharedText(context: Context): String {
+        return ShareReceiveActivity.takePendingTextJson(context)
+    }
+
+    /** Extracts sampled PNG frames from a local MP4 file (e.g. X/Twitter GIF) for GIF/WebP import. */
+    @JvmStatic
+    fun extractVideoFrames(
+        videoPath: String,
+        outDir: String,
+        maxSide: Int,
+        maxFrames: Int,
+        targetFps: Int,
+    ): String {
+        return VideoFrameExtractor.extractFrames(videoPath, outDir, maxSide, maxFrames, targetFps)
+    }
+
     internal fun markRunning(value: Boolean) {
         running = value
     }

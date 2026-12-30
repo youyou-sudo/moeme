@@ -36,7 +36,13 @@ class ShareReceiveActivity : Activity() {
                 enqueuePaths(this, staged)
                 launchMainApp()
             } else {
-                Toast.makeText(applicationContext, "仅支持导入图片", Toast.LENGTH_SHORT).show()
+                val sharedText = extractSharedText(intent)
+                if (!sharedText.isNullOrBlank()) {
+                    enqueueSharedText(this, sharedText)
+                    launchMainApp()
+                } else {
+                    Toast.makeText(applicationContext, "仅支持导入图片或链接", Toast.LENGTH_SHORT).show()
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "onCreate failed: ${t.message}", t)
@@ -53,6 +59,40 @@ class ShareReceiveActivity : Activity() {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP,
         )
         startActivity(launch)
+    }
+
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent == null) return null
+        val candidates = ArrayList<String>(4)
+        intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            candidates.add(it)
+        }
+        intent.getStringExtra(Intent.EXTRA_HTML_TEXT)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            candidates.add(it)
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                val item = clip.getItemAt(i) ?: continue
+                val text = item.text?.toString()?.trim()
+                if (!text.isNullOrEmpty()) {
+                    candidates.add(text)
+                }
+            }
+        }
+        val dataStr = intent.dataString?.trim()
+        if (!dataStr.isNullOrEmpty() &&
+            (dataStr.startsWith("http://", ignoreCase = true) ||
+                dataStr.startsWith("https://", ignoreCase = true))
+        ) {
+            candidates.add(dataStr)
+        }
+        if (candidates.isEmpty()) return null
+        // Prefer any candidate containing an HTTP(S) URL.
+        val withUrl = candidates.firstOrNull {
+            it.contains("http://", ignoreCase = true) || it.contains("https://", ignoreCase = true)
+        }
+        return withUrl ?: candidates.first()
     }
 
     private fun extractUris(intent: Intent?): List<Uri> {
@@ -310,10 +350,14 @@ class ShareReceiveActivity : Activity() {
     companion object {
         private const val TAG = "ShareReceiveActivity"
         private const val QUEUE_FILE = "shared_import_queue.json"
+        private const val TEXT_QUEUE_FILE = "shared_text_queue.json"
         private val lock = Any()
 
         private fun queueFile(context: Context): File =
             File(context.applicationContext.cacheDir, QUEUE_FILE)
+
+        private fun textQueueFile(context: Context): File =
+            File(context.applicationContext.cacheDir, TEXT_QUEUE_FILE)
 
         private fun enqueuePaths(context: Context, paths: List<String>) {
             synchronized(lock) {
@@ -334,6 +378,23 @@ class ShareReceiveActivity : Activity() {
             }
         }
 
+        private fun enqueueSharedText(context: Context, text: String) {
+            synchronized(lock) {
+                val file = textQueueFile(context)
+                val arr = if (file.isFile) {
+                    try {
+                        JSONArray(file.readText())
+                    } catch (_: Throwable) {
+                        JSONArray()
+                    }
+                } else {
+                    JSONArray()
+                }
+                arr.put(text)
+                file.writeText(arr.toString())
+            }
+        }
+
         /**
          * Returns a JSON array string of staged shared image paths and clears the pending queue,
          * or `""` when no shared images are waiting.
@@ -342,6 +403,25 @@ class ShareReceiveActivity : Activity() {
         fun takePendingJson(context: Context): String {
             synchronized(lock) {
                 val file = queueFile(context)
+                if (!file.isFile) return ""
+                val text = try {
+                    file.readText().trim()
+                } catch (_: Throwable) {
+                    ""
+                }
+                file.delete()
+                return if (text.startsWith("[") && text != "[]") text else ""
+            }
+        }
+
+        /**
+         * Returns a JSON array string of shared text/link payloads and clears the pending queue,
+         * or `""` when no shared text is waiting.
+         */
+        @JvmStatic
+        fun takePendingTextJson(context: Context): String {
+            synchronized(lock) {
+                val file = textQueueFile(context)
                 if (!file.isFile) return ""
                 val text = try {
                     file.readText().trim()
