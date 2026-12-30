@@ -87,17 +87,24 @@ export interface ImportToast {
 
 export const IMPORT_CATEGORY_DEFAULT_CHOICE = "uncategorized";
 export const IMPORT_CATEGORY_FOLDER_NEW_CHOICE = "__folder_new__";
+export const IMPORT_CATEGORY_CUSTOM_NEW_CHOICE = "__custom_new__";
 
 export interface ImportCategoryPrompt {
   pendingId: string;
   kind: "images" | "folder";
   count: number;
   folderName: string;
-  /** Selected target: `"uncategorized"` (默认分类), `"__folder_new__"` (new category from folder name), or an existing DB category ID. */
+  /** Selected target: `"uncategorized"` (默认分类), `"__folder_new__"` (new category from folder name), `"__custom_new__"` (user-created new category), or an existing DB category ID. */
   selectedChoice: string;
   /** Whether an existing category already matches `folderName` (so we don't show a duplicate "new" row). */
   folderMatchesExisting: boolean;
+  /** User-entered name when `selectedChoice === IMPORT_CATEGORY_CUSTOM_NEW_CHOICE`. */
+  customCategoryName?: string;
   submitting: boolean;
+  /** Optional custom commit handler (e.g. plugin imports) instead of MediaLibrary.commitPendingImport. */
+  onConfirm?: (targetCategoryId: string, targetCategoryName: string) => Promise<void>;
+  /** Optional callback invoked when the user cancels/dismisses a custom picker prompt. */
+  onCancel?: () => void;
 }
 
 export interface ArchivePasswordPrompt {
@@ -556,6 +563,29 @@ export async function runImportFolder(target?: ImportTargetCategory): Promise<vo
   }
 }
 
+/** Opens the shared Home category-selection modal (`ImportCategoryDialog`) for custom callers
+ *  such as plugins (e.g. X Media Downloader single or batch import). */
+export function openImportCategoryPicker(options: {
+  count: number;
+  defaultChoice?: string;
+  onConfirm: (targetCategoryId: string, targetCategoryName: string) => Promise<void>;
+  onCancel?: () => void;
+}): boolean {
+  if (importBusySignal() || importCategoryPromptSignal() !== null) return false;
+  importCategoryPromptSignal.set({
+    pendingId: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    kind: "images",
+    count: Math.max(1, options.count),
+    folderName: "",
+    selectedChoice: options.defaultChoice ?? IMPORT_CATEGORY_DEFAULT_CHOICE,
+    folderMatchesExisting: false,
+    submitting: false,
+    onConfirm: options.onConfirm,
+    onCancel: options.onCancel,
+  });
+  return true;
+}
+
 export function selectImportCategoryChoice(choice: string): void {
   const current = importCategoryPromptSignal();
   if (!current || current.submitting) return;
@@ -565,10 +595,24 @@ export function selectImportCategoryChoice(choice: string): void {
   });
 }
 
+export function setImportCustomCategoryName(name: string): void {
+  const current = importCategoryPromptSignal();
+  if (!current || current.submitting) return;
+  importCategoryPromptSignal.set({
+    ...current,
+    customCategoryName: name,
+  });
+}
+
 export function cancelImportCategoryPrompt(): void {
   const current = importCategoryPromptSignal();
   importCategoryPromptSignal.set(null);
-  if (current?.pendingId) {
+  if (!current) return;
+  if (current.onConfirm) {
+    current.onCancel?.();
+    return;
+  }
+  if (current.pendingId) {
     void MediaLibrary.cancelPendingImport(current.pendingId).catch(() => {});
   }
 }
@@ -576,19 +620,34 @@ export function cancelImportCategoryPrompt(): void {
 export async function confirmImportCategoryPrompt(): Promise<void> {
   const current = importCategoryPromptSignal();
   if (!current || current.submitting) return;
+
+  let targetCategoryId = "";
+  let targetCategoryName = "";
+  if (current.selectedChoice === IMPORT_CATEGORY_DEFAULT_CHOICE) {
+    targetCategoryId = IMPORT_CATEGORY_DEFAULT_CHOICE;
+  } else if (current.selectedChoice === IMPORT_CATEGORY_FOLDER_NEW_CHOICE) {
+    targetCategoryName = current.folderName;
+  } else if (current.selectedChoice === IMPORT_CATEGORY_CUSTOM_NEW_CHOICE) {
+    targetCategoryName = (current.customCategoryName ?? "").trim();
+    if (!targetCategoryName) return;
+  } else {
+    targetCategoryId = current.selectedChoice;
+  }
+
   importCategoryPromptSignal.set({ ...current, submitting: true });
+
+  if (current.onConfirm) {
+    importCategoryPromptSignal.set(null);
+    try {
+      await current.onConfirm(targetCategoryId, targetCategoryName);
+    } catch (e) {
+      showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
+    }
+    return;
+  }
+
   importBusySignal.set(true);
   try {
-    let targetCategoryId = "";
-    let targetCategoryName = "";
-    if (current.selectedChoice === IMPORT_CATEGORY_DEFAULT_CHOICE) {
-      targetCategoryId = IMPORT_CATEGORY_DEFAULT_CHOICE;
-    } else if (current.selectedChoice === IMPORT_CATEGORY_FOLDER_NEW_CHOICE) {
-      targetCategoryName = current.folderName;
-    } else {
-      targetCategoryId = current.selectedChoice;
-    }
-
     const raw = await MediaLibrary.commitPendingImport(
       current.pendingId,
       targetCategoryId,

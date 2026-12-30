@@ -73,6 +73,11 @@ export interface Strings {
   importCategoryImagesDesc: (count: number) => string;
   importCategoryFolderDesc: (folderName: string) => string;
   importCategoryNewFromFolder: string;
+  importCategoryCreateNew: string;
+  importCategoryCreateNewDesc: string;
+  importCategoryCreateNewSelectedDesc: string;
+  importCategoryNewNameLabel: string;
+  importCategoryNewNamePlaceholder: string;
   importCategoryDefaultDesc: string;
   importCategorySearchPlaceholder: string;
   importCategoryNoMatch: string;
@@ -342,6 +347,11 @@ export const zh: Strings = {
   importCategoryFolderDesc: (folderName: string) =>
     "将文件夹「" + folderName + "」中的图片保存到：",
   importCategoryNewFromFolder: "按文件夹名称新建分类",
+  importCategoryCreateNew: "创建新分类",
+  importCategoryCreateNewDesc: "新建一个分类并选中",
+  importCategoryCreateNewSelectedDesc: "将创建并保存到此新分类",
+  importCategoryNewNameLabel: "新分类名称",
+  importCategoryNewNamePlaceholder: "输入要创建的分类名称",
   importCategoryDefaultDesc: "保存到默认分类",
   importCategorySearchPlaceholder: "搜索分类名称",
   importCategoryNoMatch: "未找到匹配的分类",
@@ -500,7 +510,7 @@ export const zh: Strings = {
   xDlCategoryLabel: "导入目标分类",
   xDlImportSticker: "导入表情库",
   xDlImportAsGif: "导入 GIF",
-  xDlImportAll: "全部导入表情库",
+  xDlImportAll: "批量导入表情库",
   xDlImporting: "导入中…",
   xDlSaveOriginal: "保存原文件",
   xDlSaveGif: "保存 GIF",
@@ -609,6 +619,11 @@ export const en: Strings = {
   importCategoryFolderDesc: (folderName: string) =>
     "Save images from \"" + folderName + "\" to:",
   importCategoryNewFromFolder: "Create category from folder name",
+  importCategoryCreateNew: "Create new category",
+  importCategoryCreateNewDesc: "Create a new category and select it",
+  importCategoryCreateNewSelectedDesc: "Will create and save to this new category",
+  importCategoryNewNameLabel: "New category name",
+  importCategoryNewNamePlaceholder: "Enter new category name",
   importCategoryDefaultDesc: "Save to the default category",
   importCategorySearchPlaceholder: "Search categories",
   importCategoryNoMatch: "No matching categories",
@@ -767,7 +782,7 @@ export const en: Strings = {
   xDlCategoryLabel: "Import to category",
   xDlImportSticker: "Import sticker",
   xDlImportAsGif: "Import GIF",
-  xDlImportAll: "Import all",
+  xDlImportAll: "Batch import",
   xDlImporting: "Importing…",
   xDlSaveOriginal: "Save file",
   xDlSaveGif: "Save GIF",

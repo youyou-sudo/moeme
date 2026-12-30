@@ -120,3 +120,60 @@ test("sizes GIF preview ImageBox to decoded pixel bounds and scales via transfor
   expect(fallback.width).toBe("100%");
   expect(fallback.height).toBe("100%");
 });
+
+test("openImportCategoryPicker opens shared category modal and forwards chosen category", async () => {
+  const {
+    cancelImportCategoryPrompt,
+    confirmImportCategoryPrompt,
+    IMPORT_CATEGORY_CUSTOM_NEW_CHOICE,
+    IMPORT_CATEGORY_DEFAULT_CHOICE,
+    importCategoryPromptSignal,
+    openImportCategoryPicker,
+    selectImportCategoryChoice,
+    setImportCustomCategoryName,
+  } = await import("./src/library/store");
+
+  importCategoryPromptSignal.set(null);
+
+  let confirmed: { id: string; name: string } | null = null;
+  const opened = openImportCategoryPicker({
+    count: 3,
+    onConfirm: async (targetCategoryId, targetCategoryName) => {
+      confirmed = { id: targetCategoryId, name: targetCategoryName };
+    },
+  });
+  expect(opened).toBe(true);
+  expect(importCategoryPromptSignal()?.count).toBe(3);
+  expect(importCategoryPromptSignal()?.selectedChoice).toBe(IMPORT_CATEGORY_DEFAULT_CHOICE);
+
+  selectImportCategoryChoice("cat_memes");
+  await confirmImportCategoryPrompt();
+  expect(importCategoryPromptSignal()).toBeNull();
+  expect(confirmed).toEqual({ id: "cat_memes", name: "" });
+
+  // Creating and selecting a brand-new category forwards empty id + trimmed name
+  confirmed = null;
+  openImportCategoryPicker({
+    count: 2,
+    onConfirm: async (targetCategoryId, targetCategoryName) => {
+      confirmed = { id: targetCategoryId, name: targetCategoryName };
+    },
+  });
+  selectImportCategoryChoice(IMPORT_CATEGORY_CUSTOM_NEW_CHOICE);
+  setImportCustomCategoryName("  小猫表情  ");
+  await confirmImportCategoryPrompt();
+  expect(importCategoryPromptSignal()).toBeNull();
+  expect(confirmed).toEqual({ id: "", name: "小猫表情" });
+
+  let cancelled = false;
+  openImportCategoryPicker({
+    count: 1,
+    onConfirm: async () => {},
+    onCancel: () => {
+      cancelled = true;
+    },
+  });
+  cancelImportCategoryPrompt();
+  expect(importCategoryPromptSignal()).toBeNull();
+  expect(cancelled).toBe(true);
+});

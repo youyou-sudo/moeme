@@ -39,6 +39,7 @@ import {
   cancelImportCategoryPrompt,
   confirmImportCategoryPrompt,
   dismissImportToast,
+  IMPORT_CATEGORY_CUSTOM_NEW_CHOICE,
   IMPORT_CATEGORY_DEFAULT_CHOICE,
   IMPORT_CATEGORY_FOLDER_NEW_CHOICE,
   importBusySignal,
@@ -49,6 +50,7 @@ import {
   runImportImages,
   selectImportCategoryChoice,
   setArchivePasswordDraft,
+  setImportCustomCategoryName,
   submitArchivePassword,
   type ImportTargetCategory,
 } from "../../library/store";
@@ -434,51 +436,111 @@ export function ImportCategoryDialog() {
     return items.filter((item) => item.searchText.includes(q));
   };
 
-  const renderCategoryList = () => (
-    <List variant="segmented" style={{ width: "100%" }}>
-      {optionItems().map((item) => {
-        const selected = () => prompt()?.selectedChoice === item.key;
-        return (
-          <ListItem
-            testID={item.testID}
-            headline={item.headline}
-            supportingText={item.supportingText}
-            leading={
-              <View
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 12,
-                  overflow: "hidden",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: token("m3-surface-container-highest"),
-                }}
-              >
-                {item.thumbSrc ? (
-                  <Image
-                    src={item.thumbSrc}
-                    style={{ width: 44, height: 44, objectFit: "cover" }}
-                  />
-                ) : (
-                  <Icon source={item.fallbackIcon} size={20} color={item.fallbackColor} />
-                )}
-              </View>
-            }
-            trailing={
-              <If when={selected()}>
-                <Icon source={CHECK} size={20} color="primary" />
-              </If>
-            }
-            selected={selected()}
-            disabled={Boolean(prompt()?.submitting)}
-            interactive
-            onPress={() => selectImportCategoryChoice(item.key)}
-          />
-        );
-      })}
-    </List>
-  );
+  const isCustomNewSelected = () =>
+    prompt()?.selectedChoice === IMPORT_CATEGORY_CUSTOM_NEW_CHOICE;
+
+  const customNameTrimmed = () => (prompt()?.customCategoryName ?? "").trim();
+
+  const totalListCount = () => optionItems().length + 1;
+
+  const handleSelectCreateNew = () => {
+    selectImportCategoryChoice(IMPORT_CATEGORY_CUSTOM_NEW_CHOICE);
+    const curName = (prompt()?.customCategoryName ?? "").trim();
+    const q = searchQuery().trim();
+    if (!curName && q) {
+      setImportCustomCategoryName(q);
+    }
+  };
+
+  const renderCategoryList = () => {
+    const s = strings(langSignal());
+    const customSelected = isCustomNewSelected();
+    const typedName = customNameTrimmed();
+    return (
+      <List variant="segmented" style={{ width: "100%" }}>
+        {optionItems().map((item) => {
+          const selected = () => prompt()?.selectedChoice === item.key;
+          return (
+            <ListItem
+              testID={item.testID}
+              headline={item.headline}
+              supportingText={item.supportingText}
+              leading={
+                <View
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 12,
+                    overflow: "hidden",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: token("m3-surface-container-highest"),
+                  }}
+                >
+                  {item.thumbSrc ? (
+                    <Image
+                      src={item.thumbSrc}
+                      style={{ width: 44, height: 44, objectFit: "cover" }}
+                    />
+                  ) : (
+                    <Icon source={item.fallbackIcon} size={20} color={item.fallbackColor} />
+                  )}
+                </View>
+              }
+              trailing={
+                <If when={selected()}>
+                  <Icon source={CHECK} size={20} color="primary" />
+                </If>
+              }
+              selected={selected()}
+              disabled={Boolean(prompt()?.submitting)}
+              interactive
+              onPress={() => selectImportCategoryChoice(item.key)}
+            />
+          );
+        })}
+        <ListItem
+          testID="import-category-option-create-new"
+          headline={customSelected && typedName ? typedName : s.importCategoryCreateNew}
+          supportingText={
+            customSelected && typedName
+              ? s.importCategoryCreateNewSelectedDesc
+              : s.importCategoryCreateNewDesc
+          }
+          leading={
+            <View
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 12,
+                overflow: "hidden",
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: customSelected
+                  ? token("m3-primary-container")
+                  : token("m3-surface-container-highest"),
+              }}
+            >
+              <Icon
+                source={CREATE_NEW_FOLDER}
+                size={20}
+                color={customSelected ? "onPrimaryContainer" : "primary"}
+              />
+            </View>
+          }
+          trailing={
+            <If when={customSelected}>
+              <Icon source={CHECK} size={20} color="primary" />
+            </If>
+          }
+          selected={customSelected}
+          disabled={Boolean(prompt()?.submitting)}
+          interactive
+          onPress={handleSelectCreateNew}
+        />
+      </List>
+    );
+  };
 
   return (
     <Dialog
@@ -508,7 +570,10 @@ export function ImportCategoryDialog() {
             testID="import-category-confirm"
             variant="filled"
             size="small"
-            disabled={Boolean(prompt()?.submitting)}
+            disabled={
+              Boolean(prompt()?.submitting) ||
+              (isCustomNewSelected() && customNameTrimmed().length === 0)
+            }
             onPress={() => void confirmImportCategoryPrompt()}
           >
             <Text style={M3.typography("labelLarge")}>
@@ -569,10 +634,10 @@ export function ImportCategoryDialog() {
           }}
         >
           <If when={optionItems().length === 0}>
-            <View style={{ padding: 20, alignItems: "center", justifyContent: "center" }}>
+            <View style={{ paddingTop: 14, paddingBottom: 6, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" }}>
               <Text
                 style={{
-                  ...M3.typography("bodyMedium"),
+                  ...M3.typography("bodySmall"),
                   color: token("m3-on-surface-variant"),
                 }}
               >
@@ -580,10 +645,10 @@ export function ImportCategoryDialog() {
               </Text>
             </View>
           </If>
-          <If when={optionItems().length > 4}>
+          <If when={totalListCount() > 4}>
             <DragScroll
               testID="import-category-scroll"
-              style={{ height: 280, width: "100%" }}
+              style={{ height: isCustomNewSelected() ? 220 : 280, width: "100%" }}
               contentStyle={{ padding: 6 }}
               fadeColorToken="m3-surface-container-low"
               fadeSize={32}
@@ -591,12 +656,46 @@ export function ImportCategoryDialog() {
               {renderCategoryList()}
             </DragScroll>
           </If>
-          <If when={optionItems().length > 0 && optionItems().length <= 4}>
+          <If when={totalListCount() <= 4}>
             <View style={{ width: "100%", padding: 6 }}>
               {renderCategoryList()}
             </View>
           </If>
         </View>
+
+        <If when={isCustomNewSelected()}>
+          <TextField
+            testID="import-category-new-name-input"
+            variant="outlined"
+            label={strings(langSignal()).importCategoryNewNameLabel}
+            placeholder={strings(langSignal()).importCategoryNewNamePlaceholder}
+            value={prompt()?.customCategoryName ?? ""}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="done"
+            disabled={Boolean(prompt()?.submitting)}
+            leadingIcon={<Icon source={CREATE_NEW_FOLDER} size={18} color="primary" />}
+            trailingIcon={
+              (prompt()?.customCategoryName ?? "").length > 0 ? (
+                <IconButton
+                  testID="import-category-new-name-clear"
+                  variant="text"
+                  size="extraSmall"
+                  accessibilityLabel={strings(langSignal()).importCategoryCancel}
+                  onPress={() => setImportCustomCategoryName("")}
+                >
+                  <Icon source={CLOSE} size={16} color="onSurfaceVariant" />
+                </IconButton>
+              ) : undefined
+            }
+            onChange={(e) => setImportCustomCategoryName(e.value)}
+            onSubmit={() => {
+              if (customNameTrimmed().length > 0) {
+                void confirmImportCategoryPrompt();
+              }
+            }}
+          />
+        </If>
       </View>
     </Dialog>
   );

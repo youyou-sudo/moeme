@@ -42,8 +42,14 @@ import {
 import { MediaLibrary } from "moemo-overlay";
 import { langSignal } from "../../grid/engine";
 import { strings } from "../../i18n";
-import { refreshMediaLibrary, type ImportOutcome } from "../../library/store";
+import {
+  IMPORT_CATEGORY_DEFAULT_CHOICE,
+  openImportCategoryPicker,
+  refreshMediaLibrary,
+  type ImportOutcome,
+} from "../../library/store";
 import { DragScroll } from "../../ui/components/DragScroll";
+import { categoriesSignal, categoryLabel } from "../../ui/state";
 import type { PluginSubPageProps } from "../types";
 import {
   extractXStatusUrl,
@@ -580,10 +586,33 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     }
   };
 
-  const handleImportItem = async (item: XMediaItem): Promise<boolean> => {
+  const formatImportDoneToast = (
+    count: number,
+    targetCategoryId: string,
+    targetCategoryName: string,
+  ): string => {
     const s = strings(langSignal());
-    if (busyAction()) return false;
-    busyAction.set("import");
+    const trimmedName = targetCategoryName.trim();
+    if (
+      targetCategoryId === IMPORT_CATEGORY_DEFAULT_CHOICE ||
+      (!targetCategoryId && !trimmedName)
+    ) {
+      return s.importDoneUncategorized(count);
+    }
+    const existing = targetCategoryId
+      ? categoriesSignal().find((c) => c.id === targetCategoryId)
+      : undefined;
+    const label = existing
+      ? categoryLabel(existing, langSignal())
+      : trimmedName;
+    return label ? s.importDoneCategory(count, label) : s.xDlImportedOk(count);
+  };
+
+  const importSingleItemToCategory = async (
+    item: XMediaItem,
+    targetCategoryId: string,
+    targetCategoryName: string,
+  ): Promise<{ ok: boolean; count: number; error?: string }> => {
     try {
       let rawOutcome: string;
       const vIdx = selectedVariantMap()[item.id] ?? 0;
@@ -592,8 +621,8 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
         rawOutcome = await MediaLibrary.importMediaBytes(
           item.suggestedFilename,
           base64,
-          "uncategorized",
-          "",
+          targetCategoryId,
+          targetCategoryName,
         );
       } else {
         const vKey = variantKeyFor(item, vIdx);
@@ -609,26 +638,51 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
         rawOutcome = await MediaLibrary.importCachedGif(
           item.suggestedFilename,
           cachedPath,
-          "uncategorized",
-          "",
+          targetCategoryId,
+          targetCategoryName,
         );
       }
       const outcome = JSON.parse(rawOutcome) as ImportOutcome;
       if (outcome.errors && outcome.errors.length > 0 && outcome.imported === 0 && outcome.skipped === 0) {
-        showToast(s.xDlActionFailed(outcome.errors[0]), "error");
+        return { ok: false, count: 0, error: outcome.errors[0] };
+      }
+      importedIds.set({ ...importedIds(), [item.id]: true });
+      return { ok: true, count: Math.max(1, outcome.imported + outcome.updated) };
+    } catch (err) {
+      return { ok: false, count: 0, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
+  const executeImportItem = async (
+    item: XMediaItem,
+    targetCategoryId: string,
+    targetCategoryName: string,
+  ): Promise<boolean> => {
+    const s = strings(langSignal());
+    if (busyAction() || batchImporting()) return false;
+    busyAction.set("import");
+    try {
+      const result = await importSingleItemToCategory(item, targetCategoryId, targetCategoryName);
+      if (!result.ok) {
+        showToast(s.xDlActionFailed(result.error ?? "Unknown error"), "error");
         return false;
       }
       await refreshMediaLibrary();
-      importedIds.set({ ...importedIds(), [item.id]: true });
-      const count = Math.max(1, outcome.imported + outcome.updated);
-      showToast(s.xDlImportedOk(count));
+      showToast(formatImportDoneToast(result.count, targetCategoryId, targetCategoryName));
       return true;
-    } catch (err) {
-      showToast(s.xDlActionFailed(err instanceof Error ? err.message : String(err)), "error");
-      return false;
     } finally {
       busyAction.set(null);
     }
+  };
+
+  const handleImportItem = (item: XMediaItem) => {
+    if (busyAction() || batchImporting()) return;
+    openImportCategoryPicker({
+      count: 1,
+      onConfirm: async (targetCategoryId, targetCategoryName) => {
+        await executeImportItem(item, targetCategoryId, targetCategoryName);
+      },
+    });
   };
 
   const handleSaveGif = async (item: XMediaItem) => {
@@ -682,22 +736,45 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     }
   };
 
-  const handleImportAll = async () => {
-    const post = scannedPost();
-    if (!post || post.media.length === 0 || batchImporting() || busyAction()) return;
+  const executeImportAll = async (
+    items: XMediaItem[],
+    targetCategoryId: string,
+    targetCategoryName: string,
+  ) => {
+    if (items.length === 0 || batchImporting() || busyAction()) return;
     batchImporting.set(true);
     let okCount = 0;
+    let firstError: string | undefined;
     try {
-      for (const item of post.media) {
-        const ok = await handleImportItem(item);
-        if (ok) okCount += 1;
+      for (const item of items) {
+        const res = await importSingleItemToCategory(item, targetCategoryId, targetCategoryName);
+        if (res.ok) {
+          okCount += 1;
+        } else if (!firstError && res.error) {
+          firstError = res.error;
+        }
       }
       if (okCount > 0) {
-        showToast(strings(langSignal()).xDlImportedOk(okCount));
+        await refreshMediaLibrary();
+        showToast(formatImportDoneToast(okCount, targetCategoryId, targetCategoryName));
+      } else if (firstError) {
+        showToast(strings(langSignal()).xDlActionFailed(firstError), "error");
       }
     } finally {
       batchImporting.set(false);
     }
+  };
+
+  const handleImportAll = () => {
+    const post = scannedPost();
+    if (!post || post.media.length === 0 || batchImporting() || busyAction()) return;
+    const items = [...post.media];
+    openImportCategoryPicker({
+      count: items.length,
+      onConfirm: async (targetCategoryId, targetCategoryName) => {
+        await executeImportAll(items, targetCategoryId, targetCategoryName);
+      },
+    });
   };
 
   const handleCopyLink = async (item: XMediaItem) => {
@@ -1536,11 +1613,10 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
               <Button
                 testID="xdl-import-all-btn"
                 variant="tonal"
-                size="small"
                 disabled={batchImporting() || Boolean(busyAction())}
                 style={{ width: "100%" }}
                 onPress={() => {
-                  void handleImportAll();
+                  handleImportAll();
                 }}
               >
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
