@@ -18,6 +18,11 @@
     "windows": true,
     "clipboard": true,
     "picker": true,
+    "network": {
+      "hosts": [
+        "*"
+      ]
+    },
     "host": [
       "panel_focus",
       "panel_close",
@@ -42,6 +47,7 @@
   "android": {
     "targetSdk": 36,
     "permissions": [
+      "android.permission.INTERNET",
       "android.permission.SYSTEM_ALERT_WINDOW",
       "android.permission.FOREGROUND_SERVICE",
       "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
