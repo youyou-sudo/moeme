@@ -40,7 +40,10 @@ function surfaceRgbTriple(tokenName: string): string {
   return dark ? "29,27,32" : "247,242,250";
 }
 
-function edgeFadeGradient(tokenName: string, direction: "to right" | "to left"): string {
+function edgeFadeGradient(
+  tokenName: string,
+  direction: "to right" | "to left" | "to bottom" | "to top",
+): string {
   const rgb = surfaceRgbTriple(tokenName);
   return `linear-gradient(${direction}, rgba(${rgb},1) 0%, rgba(${rgb},0.72) 38%, rgba(${rgb},0) 100%)`;
 }
@@ -324,6 +327,37 @@ export function DragScroll(props: DragScrollProps) {
               pointerEvents: "none",
               opacity: rightFadeOpacity(),
               backgroundImage: edgeFadeGradient(fadeToken, "to left"),
+            }}
+          />
+        </>
+      ) : null}
+
+      {!isHorizontal && fadeToken ? (
+        <>
+          <View
+            testID={props.testID ? `${props.testID}-fade-top` : undefined}
+            style={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              top: 0,
+              height: fadeSize,
+              pointerEvents: "none",
+              opacity: leftFadeOpacity(),
+              backgroundImage: edgeFadeGradient(fadeToken, "to bottom"),
+            }}
+          />
+          <View
+            testID={props.testID ? `${props.testID}-fade-bottom` : undefined}
+            style={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: fadeSize,
+              pointerEvents: "none",
+              opacity: rightFadeOpacity(),
+              backgroundImage: edgeFadeGradient(fadeToken, "to top"),
             }}
           />
         </>

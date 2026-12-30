@@ -165,32 +165,6 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
           </View>
         </If>
 
-        {/* Subtle density indicator synced to the engine's live column level */}
-        <View
-          style={{
-            position: "absolute",
-            left: 16,
-            bottom: 16,
-            borderRadius: 999,
-            backgroundColor: token("m3-surface-container-high"),
-            paddingTop: 4,
-            paddingBottom: 4,
-            paddingLeft: 10,
-            paddingRight: 10,
-            pointerEvents: "none",
-          }}
-        >
-          <Text
-            style={{
-              ...M3.typography("labelSmall"),
-              color: token("m3-on-surface-variant"),
-              fontVariant: ["tabular-nums"],
-            }}
-          >
-            {strings(langSignal()).density(wall.hudSignal().columns)}
-          </Text>
-        </View>
-
         <If when={importTarget() !== undefined}>
           <ImportFabMenu
             targetCategory={importTarget}

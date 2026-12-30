@@ -323,3 +323,31 @@ pub fn save_to_slot(
         Ok(text)
     })
 }
+
+/// Returns and clears staged image paths shared from external apps via Android's Share Sheet.
+pub fn take_pending_shared_images() -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let raw = env
+            .call_static_method(
+                class,
+                "takePendingSharedImages",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&object)],
+            )
+            .map_err(|e| format!("overlay: takePendingSharedImages: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: takePendingSharedImages returned no object: {e}"))?;
+        if raw.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: takePendingSharedImages decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}

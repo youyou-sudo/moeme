@@ -23,6 +23,7 @@ import { wallCountSignal } from "../../grid/photos";
 import { strings } from "../../i18n";
 import { CategoryDetailPage } from "./CategoryDetailPage";
 import { DragScroll } from "../components/DragScroll";
+import { SubPagePushStack } from "../components/SubPagePushStack";
 import {
   categoriesSignal,
   categoryDetailSignal,
@@ -59,15 +60,10 @@ export function CategoriesPage() {
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
-      <If when={categoryDetailSignal() !== null}>
-        {(() => {
-          const target = categoryDetailSignal();
-          return target ? <CategoryDetailPage target={target} /> : null;
-        })()}
-      </If>
-
-      <If when={categoryDetailSignal() === null}>
+    <SubPagePushStack
+      sub={() => categoryDetailSignal()}
+      renderSub={(target) => <CategoryDetailPage target={target} />}
+      renderRoot={() => (
         <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
           <AppBar
             testID="categories-appbar"
@@ -189,7 +185,7 @@ export function CategoriesPage() {
             </View>
           </DragScroll>
         </View>
-      </If>
-    </View>
+      )}
+    />
   );
 }

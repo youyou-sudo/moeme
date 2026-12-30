@@ -6,13 +6,14 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
@@ -131,18 +132,20 @@ internal class BallView(
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val facePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+    private val customBackdropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF4EFFA.toInt()
         style = Paint.Style.FILL
     }
-    private val smilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = radius * 0.11f
-        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.25f * density
+        color = 0x66FFFFFF
     }
+    private val defaultEmblem: Drawable? = runCatching {
+        context.getDrawable(R.drawable.ic_floating_ball_emblem)?.mutate()
+    }.getOrNull()
     private val hideRunnable = Runnable { beginFade() }
     private val endSpring = Runnable {
         if (springing) {
@@ -163,19 +166,20 @@ internal class BallView(
     /** The body/highlight gradients are sized from the ball radius, so a
      *  preview resize has to rebuild them. */
     private fun rebuildShaders() {
-        bodyPaint.shader = RadialGradient(
-            -radius * 0.32f,
-            -radius * 0.38f,
-            radius * 1.75f,
-            intArrayOf(0xFFB49CFF.toInt(), 0xFF7C3AED.toInt(), 0xFF3B1B8F.toInt()),
-            floatArrayOf(0f, 0.55f, 1f),
+        bodyPaint.shader = LinearGradient(
+            -radius,
+            -radius,
+            radius,
+            radius,
+            intArrayOf(0xFFFF85B8.toInt(), 0xFFA78BFA.toInt(), 0xFF6366F1.toInt()),
+            floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP,
         )
         highlightPaint.shader = RadialGradient(
-            -radius * 0.38f,
-            -radius * 0.42f,
-            radius * 0.9f,
-            intArrayOf(0x77FFFFFF, 0x00FFFFFF),
+            -radius * 0.36f,
+            -radius * 0.44f,
+            radius * 1.15f,
+            intArrayOf(0x55FFFFFF, 0x00FFFFFF),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP,
         )
@@ -184,7 +188,7 @@ internal class BallView(
     /**
      * Applies a preview size/roundness in place. The service has already
      * resized the window to newMetrics.windowPx; only the drawing geometry
-     * (radius, touch size, gradients, smile stroke, shape path) changes here,
+     * (radius, touch size, gradients, shape path) changes here,
      * which also keeps the window position untouched.
      */
     internal fun applyPreviewLayout(newMetrics: BallMetrics, newRadiusPct: Float) {
@@ -192,7 +196,6 @@ internal class BallView(
         if (newMetrics.windowPx != metrics.windowPx) {
             metrics = newMetrics
             radius = newMetrics.ballPx / 2f
-            smilePaint.strokeWidth = radius * 0.11f
             rebuildShaders()
             rebuildShape()
         }
@@ -219,7 +222,6 @@ internal class BallView(
         if (sizeChanged) {
             metrics = newMetrics
             radius = newMetrics.ballPx / 2f
-            smilePaint.strokeWidth = radius * 0.11f
             rebuildShaders()
         }
         val pct = if (newRadiusPct.isFinite()) newRadiusPct.coerceIn(0f, 100f) else 100f
@@ -397,53 +399,70 @@ internal class BallView(
         canvas.scale(drawnScale, drawnScale, cx, cy)
         canvas.save()
         canvas.clipPath(shapePath)
-        bodyPaint.alpha = (alpha * 255).toInt()
-        canvas.drawRoundRect(
-            cx - radius,
-            cy - radius,
-            cx + radius,
-            cy + radius,
-            cornerPx,
-            cornerPx,
-            bodyPaint,
-        )
-
-        highlightPaint.alpha = (alpha * 255).toInt()
-        canvas.save()
-        canvas.translate(cx, cy)
-        canvas.drawCircle(0f, 0f, radius, highlightPaint)
-        canvas.restore()
 
         val icon = iconBitmap
         if (icon != null) {
+            // Soft frosted neutral backdrop so transparent PNG stickers look crisp
+            // while opaque photos cleanly cover the clipped shape.
+            customBackdropPaint.alpha = (alpha * 235).toInt()
+            canvas.drawRoundRect(
+                cx - radius,
+                cy - radius,
+                cx + radius,
+                cy + radius,
+                cornerPx,
+                cornerPx,
+                customBackdropPaint,
+            )
             imagePaint.alpha = (alpha * 255).toInt()
             drawIconCover(canvas, icon, cx, cy)
         } else {
-            drawFace(canvas, cx, cy)
+            bodyPaint.alpha = (alpha * 255).toInt()
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.drawRoundRect(
+                -radius,
+                -radius,
+                radius,
+                radius,
+                cornerPx,
+                cornerPx,
+                bodyPaint,
+            )
+            highlightPaint.alpha = (alpha * 255).toInt()
+            canvas.drawCircle(0f, 0f, radius, highlightPaint)
+            canvas.restore()
+            drawDefaultEmblem(canvas, cx, cy)
         }
+
+        // Delicate inner glass rim for crisp edge separation on any wallpaper.
+        rimPaint.alpha = (alpha * if (icon != null) 96 else 115).toInt()
+        val rimInset = rimPaint.strokeWidth * 0.5f
+        val rimCorner = max(0f, cornerPx - rimInset)
+        canvas.drawRoundRect(
+            cx - radius + rimInset,
+            cy - radius + rimInset,
+            cx + radius - rimInset,
+            cy + radius - rimInset,
+            rimCorner,
+            rimCorner,
+            rimPaint,
+        )
+
         canvas.restore()
         canvas.restore()
     }
 
-    private fun drawFace(canvas: Canvas, cx: Float, cy: Float) {
-        facePaint.alpha = (alpha * 255).toInt()
-        val eyeR = radius * 0.085f
-        val eyeDx = radius * 0.32f
-        val eyeY = -radius * 0.18f
-        canvas.drawCircle(cx - eyeDx, cy + eyeY, eyeR, facePaint)
-        canvas.drawCircle(cx + eyeDx, cy + eyeY, eyeR, facePaint)
-
-        smilePaint.alpha = (alpha * 255).toInt()
-        canvas.drawArc(
-            cx - radius * 0.34f,
-            cy - radius * 0.04f,
-            cx + radius * 0.34f,
-            cy + radius * 0.48f,
-            20f,
-            140f,
-            false,
-            smilePaint,
-        )
+    private fun drawDefaultEmblem(canvas: Canvas, cx: Float, cy: Float) {
+        val drawable = defaultEmblem ?: return
+        val half = (radius * 0.86f).roundToInt()
+        val left = (cx - half).roundToInt()
+        val top = (cy - half).roundToInt()
+        val right = (cx + half).roundToInt()
+        val bottom = (cy + half).roundToInt()
+        drawable.alpha = (alpha * 255).toInt()
+        drawable.setBounds(left, top, right, bottom)
+        drawable.draw(canvas)
     }
 
     /** Draws the custom image centre-cropped to the ball, "cover" style. */

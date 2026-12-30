@@ -680,15 +680,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     return true;
   }
 
-  let pendingViewerTimer = 0;
-
-  function clearPendingViewer(): void {
-    if (pendingViewerTimer) {
-      clearTimeout(pendingViewerTimer);
-      pendingViewerTimer = 0;
-    }
-  }
-
   function openViewer(index: number): void {
     const sliceCount = count > 0 ? count : photos.length;
     const globalIndex = startIndex + index;
@@ -710,7 +701,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     if (!state.ready || count <= 0) return;
     const level = Math.round(state.z);
     const target = clamp(recordIndex, 0, count - 1);
-    clearPendingViewer();
     stopDemo();
     clearTimeout(state.wheelTimer);
     state.wheelTimer = 0;
@@ -765,7 +755,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     const level = Math.round(state.z);
     state.drops = [0, 0, 0, 0, 0];
     if (jumpToRecord !== undefined && jumpToRecord !== null && safeCount > 0) {
-      clearPendingViewer();
       stopDemo();
       hasPendingPinch = false;
       hasPendingRange = false;
@@ -796,7 +785,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     stopAnimation();
     clearTimeout(state.wheelTimer);
     state.wheelTimer = 0;
-    clearPendingViewer();
     state.anchor = makeAnchor(point);
     syncDrops();
     state.zoomSession = { start: state.z, kind };
@@ -905,7 +893,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     if (!state.ready) return;
     pendingExternalZoom = null;
     cancelIdleSweep();
-    clearPendingViewer();
     if (!state.originKnown) measureViewport();
     stopDemo();
     markInteracted();
@@ -978,29 +965,14 @@ export function createGridEngine(options: GridEngineOptions = {}) {
 
   function onTap(point: Point): void {
     const now = monotonicNow();
-    const last = state.lastTap;
-    if (last && now - last.time < 300 && Math.hypot(point.x - last.x, point.y - last.y) < 12) {
-      state.lastTap = null;
-      clearPendingViewer();
-      beginZoom(point, "double-tap");
-      const curLevel = Math.round(state.z);
-      const nextTarget = curLevel > MIN_ZOOM_LEVEL ? curLevel - 1 : MIN_ZOOM_LEVEL + 1;
-      void animateTo(nextTarget, 450);
-      return;
-    }
-    state.lastTap = { x: point.x, y: point.y, time: now };
-    clearPendingViewer();
     const hit: Rect | null = hitTestTile(state.rects, point.x, point.y, 4);
     if (hit) {
       state.selection = { index: hit.index, time: now };
       requestFrame();
-      pendingViewerTimer = setTimeout(() => {
-        pendingViewerTimer = 0;
-        if (primary && primaryTileTapListener && primaryTileTapListener(hit.index) === true) {
-          return;
-        }
-        openViewer(hit.index);
-      }, 300);
+      if (primary && primaryTileTapListener && primaryTileTapListener(hit.index) === true) {
+        return;
+      }
+      openViewer(hit.index);
     }
   }
 
@@ -1070,7 +1042,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
 
   function onWheel(e: WheelEvent): void {
     if (!state.ready) return;
-    clearPendingViewer();
     stopDemo();
     markInteracted();
     if (e.modifiers.control || e.modifiers.platform) {
@@ -1125,7 +1096,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
 
   function onKeyDown(e: KeyEvent): void {
     if (!state.ready) return;
-    clearPendingViewer();
     const key = e.key;
     if (key === "+" || key === "=") { step(-1); return; }
     if (key === "-" || key === "_") { step(1); return; }
@@ -1320,7 +1290,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     }
     clearTimeout(state.wheelTimer);
     state.wheelTimer = 0;
-    clearPendingViewer();
     cancelIdleSweep();
     stopDemo();
     unsubTierReady?.();
@@ -1352,7 +1321,6 @@ export function createGridEngine(options: GridEngineOptions = {}) {
       stopAnimation();
       clearTimeout(state.wheelTimer);
       state.wheelTimer = 0;
-      clearPendingViewer();
       state.anchor = makeAnchor({ x: state.W * 0.5, y: state.H * 0.44 });
       syncDrops();
       state.fling = null;

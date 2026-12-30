@@ -4,6 +4,7 @@
 // Paired with M3 SearchView overlay.
 
 import {
+  cleanup,
   colorScheme,
   effect,
   host,
@@ -104,6 +105,8 @@ function SearchPill(props?: { fullWidth?: boolean }) {
 const STRIP_FADE_WIDTH = 32;
 const STRIP_FADE_RAMP = 20;
 const STRIP_DRAG_THRESHOLD = 5;
+/** Higher touch drag threshold (dp) for the floating window bottom bar so slight finger movement on tap does not hijack clicks into scrolls. */
+const BOTTOM_TOUCH_DRAG_THRESHOLD = 18;
 function estimatedStripContentWidth(isBottom = false): number {
   const itemCount = 2 + categoriesSignal().length;
   const size = isBottom ? 30 : 40;
@@ -146,9 +149,9 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
 
   const stripScrollX = signal(0);
   const stripMaxScrollX = signal(0);
-  const isMouseDragging = signal(false);
+  const isStripDragging = signal(false);
 
-  // Mouse drag-to-scroll state (desktop); native touch scrolling stays untouched.
+  // Drag-to-scroll state (desktop mouse on top/bottom, plus threshold-gated touch on overlay bottom bar).
   let currentStripX = 0;
   let lastSentStripPx = -1;
   let programmaticStripUntil = 0;
@@ -164,6 +167,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
       coastRaf = 0;
     }
   };
+  cleanup(() => stopCoast());
 
   const clampStripX = (x: number) => Math.max(0, Math.min(maxScrollVal, x));
 
@@ -267,13 +271,22 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
     e: GestureResponderEvent,
     g: ResponderGestureState,
   ) => {
-    if (e.pointerType !== "mouse") return false;
-    return Math.abs(g.dx) > STRIP_DRAG_THRESHOLD && Math.abs(g.dx) >= Math.abs(g.dy);
+    if (maxScrollVal <= 0.5) return false;
+    if (e.pointerType === "mouse") {
+      return Math.abs(g.dx) > STRIP_DRAG_THRESHOLD && Math.abs(g.dx) >= Math.abs(g.dy);
+    }
+    if (isBottom) {
+      return (
+        Math.abs(g.dx) > BOTTOM_TOUCH_DRAG_THRESHOLD
+        && Math.abs(g.dx) >= Math.abs(g.dy) * 1.15
+      );
+    }
+    return false;
   };
 
   const handleStripResponderGrant = (e: GestureResponderEvent) => {
     stopCoast();
-    isMouseDragging.set(true);
+    isStripDragging.set(true);
     dragStartPageX = e.pageX;
     dragStartScrollX = currentStripX;
     lastSentStripPx = Math.round(currentStripX);
@@ -282,7 +295,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
   };
 
   const handleStripResponderMove = (e: GestureResponderEvent) => {
-    if (!isMouseDragging()) return;
+    if (!isStripDragging()) return;
     const now = Date.now();
     dragSamples.push({ x: e.pageX, t: now });
     while (dragSamples.length > 8 && now - dragSamples[0]!.t > 120) {
@@ -292,8 +305,8 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
   };
 
   const finishStripDrag = (withMomentum: boolean) => {
-    if (!isMouseDragging()) return;
-    isMouseDragging.set(false);
+    if (!isStripDragging()) return;
+    isStripDragging.set(false);
     suppressPressUntil = Date.now() + 80;
     const v = withMomentum ? computeStripVelocity() : 0;
     dragSamples = [];
@@ -329,7 +342,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
       <View
         testID="home-category-strip-container"
         onTouchStartCapture={(e) => {
-          if (e.pointerType === "mouse") stopCoast();
+          if (e.pointerType === "mouse" || isBottom) stopCoast();
         }}
         onMoveShouldSetResponderCapture={handleStripMoveCapture}
         onResponderGrant={handleStripResponderGrant}
@@ -343,7 +356,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
           height: stripHeight,
           position: "relative",
           overflow: "hidden",
-          cursor: isMouseDragging() ? "grabbing" : "grab",
+          cursor: isStripDragging() ? "grabbing" : "grab",
         }}
       >
         <Scroll
@@ -352,6 +365,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
           }}
           testID="home-category-strip"
           horizontal
+          scrollable={!isBottom}
           scrollbar={false}
           scrollEventThrottle={16}
           style={{ width: "100%", height: stripHeight, overflow: "hidden" }}
@@ -360,7 +374,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
           }}
           onScroll={(e) => {
             syncStripBounds(e.size.width, e.contentSize.width);
-            if (!isMouseDragging() && coastRaf === 0 && Date.now() >= programmaticStripUntil) {
+            if (!isStripDragging() && coastRaf === 0 && Date.now() >= programmaticStripUntil) {
               currentStripX = e.offset.x;
               lastSentStripPx = Math.round(e.offset.x);
               stripScrollX.set(e.offset.x);

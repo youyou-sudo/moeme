@@ -1,7 +1,7 @@
 // The Material 3 Expressive photo detail layer: AppBar header, elevated photo card,
 // and floating bottom navigation Toolbar. Sits over the wall without touching its state.
 
-import { cleanup, Image, Text, token, View } from "nsh";
+import { cleanup, Image, safeAreaInsets, Text, token, View } from "nsh";
 import { AppBar, Card, Icon, IconButton, M3, Toolbar } from "nsh-m3";
 import { ARROW_BACK, BROKEN_IMAGE, CHEVRON_LEFT, CHEVRON_RIGHT } from "nsh-m3/icons/outlined";
 import { engine, langSignal, viewerRangeSignal, viewerSignal } from "../../grid/engine";
@@ -23,17 +23,17 @@ import {
 import { strings } from "../../i18n";
 import { chromeMs } from "../../motion/transitions";
 
-/** The largest box the photo may use: the wall minus its M3 chrome. */
-function viewerBox(): { w: number; h: number } {
+/** The largest box the photo may use: the wall minus its M3 chrome and safe-area insets. */
+function viewerBox(insetTop = 0, insetBottom = 0): { w: number; h: number } {
   return {
     w: Math.max(120, engine.state.W - 32),
-    h: Math.max(160, engine.state.H - 236),
+    h: Math.max(160, engine.state.H - 236 - insetTop - insetBottom),
   };
 }
 
 /** One photo at its sharpest ready tier, keeping that tier retained while shown.
  * Every read of `props.index` is strictly reactive so stepping `<` / `>` updates dimensions and src. */
-function ViewerPhoto(props: { index: number }) {
+function ViewerPhoto(props: { index: number; insetTop: number; insetBottom: number }) {
   let heldSource = -1;
   let heldTier = -1;
   cleanup(() => {
@@ -67,7 +67,7 @@ function ViewerPhoto(props: { index: number }) {
     const idx = props.index;
     const photo = photos[idx];
     const meta = importedMetaForRecord(idx);
-    const box = viewerBox();
+    const box = viewerBox(props.insetTop, props.insetBottom);
     if (!photo) {
       return { width: 0, height: 0 };
     }
@@ -125,6 +125,7 @@ function ViewerPhoto(props: { index: number }) {
 }
 
 function ViewerBody(props: { index: number }) {
+  const insets = safeAreaInsets();
   const meta = () => {
     tierReadySignal();
     return importedMetaForRecord(props.index);
@@ -172,24 +173,37 @@ function ViewerBody(props: { index: number }) {
         transitionDuration: chromeMs(160),
       }}
     >
-      <AppBar
-        variant="small"
-        containerColor="surfaceContainerLow"
-        title={titleText()}
-        subtitle={subtitleText()}
-        navigation={
-          <IconButton
-            variant="tonal"
-            size="small"
-            accessibilityLabel={strings(langSignal()).back}
-            onPress={() => engine.closeViewer()}
-          >
-            <Icon source={ARROW_BACK} size={20} />
-          </IconButton>
-        }
-      />
+      <View
+        style={{
+          backgroundColor: token("m3-surface-container-low"),
+          paddingTop: insets().top,
+          paddingLeft: insets().left,
+          paddingRight: insets().right,
+        }}
+      >
+        <AppBar
+          variant="small"
+          containerColor="surfaceContainerLow"
+          title={titleText()}
+          subtitle={subtitleText()}
+          navigation={
+            <IconButton
+              variant="tonal"
+              size="small"
+              accessibilityLabel={strings(langSignal()).back}
+              onPress={() => engine.closeViewer()}
+            >
+              <Icon source={ARROW_BACK} size={20} />
+            </IconButton>
+          }
+        />
+      </View>
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
-        <ViewerPhoto index={props.index} />
+        <ViewerPhoto
+          index={props.index}
+          insetTop={insets().top}
+          insetBottom={insets().bottom}
+        />
       </View>
       <If when={meta() !== undefined}>
         <View
@@ -247,7 +261,7 @@ function ViewerBody(props: { index: number }) {
           </If>
         </View>
       </If>
-      <View style={{ alignItems: "center", paddingBottom: 20 }}>
+      <View style={{ alignItems: "center", paddingBottom: 20 + insets().bottom }}>
         <Toolbar variant="floating" color="standard" accessibilityLabel={strings(langSignal()).viewer}>
           <IconButton
             size="small"

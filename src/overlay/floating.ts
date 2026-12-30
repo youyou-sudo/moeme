@@ -2,7 +2,7 @@
 // and NSH cross-platform `Storage` persistence.
 
 import { Storage, platform, signal } from "nsh";
-import { Overlay } from "moemo-overlay";
+import { MediaLibrary, Overlay } from "moemo-overlay";
 
 export const FLOATING_SIZE_MIN = 44;
 export const FLOATING_SIZE_MAX = 96;
@@ -149,6 +149,43 @@ export async function saveFloatingRadius(radius: number): Promise<number> {
   }
   await pushFloatingConfig(floatingSizeSignal(), next, floatingIconSignal());
   return next;
+}
+
+/** Persist custom floating ball icon path (`""` for default) to SQLite and update the Android overlay service. */
+export async function saveFloatingIcon(iconPath: string): Promise<string> {
+  const next = iconPath.trim();
+  floatingIconSignal.set(next);
+  try {
+    await Overlay.settingsSet(KEY_ICON, next);
+  } catch {
+    // Ignore SQLite errors in headless environments.
+  }
+  try {
+    await Storage.setItem(KEY_ICON, next);
+  } catch {
+    // Ignore storage quota errors.
+  }
+  await pushFloatingConfig(floatingSizeSignal(), floatingRadiusSignal(), next);
+  return next;
+}
+
+/** Opens the system image picker, saves the chosen image into `<dataDir>`, and updates the floating ball. */
+export async function pickFloatingIcon(): Promise<string | null> {
+  const picked = await MediaLibrary.pickFloatingIcon();
+  const trimmed = typeof picked === "string" ? picked.trim() : "";
+  if (!trimmed) return null;
+  await saveFloatingIcon(trimmed);
+  return trimmed;
+}
+
+/** Resets the floating ball icon back to the built-in default emblem and removes cached custom icon files. */
+export async function resetFloatingIcon(): Promise<void> {
+  await saveFloatingIcon("");
+  try {
+    await MediaLibrary.clearFloatingIcon();
+  } catch {
+    // Ignore cleanup errors in headless environments.
+  }
 }
 
 /** Check Android `SYSTEM_ALERT_WINDOW` permission. */

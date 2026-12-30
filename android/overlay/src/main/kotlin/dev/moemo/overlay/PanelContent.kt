@@ -100,13 +100,25 @@ internal class PanelContent(
         nsh?.send("settings_changed", mapOf("key" to key, "value" to value))
     }
 
+    fun sendBack() {
+        val view = nsh
+        if (view != null) {
+            view.send("panel_back", true)
+        } else {
+            onClose()
+        }
+    }
+
     fun setSearchFocus(focused: Boolean) {
         val view = nsh ?: return
         Log.i(TAG, "setSearchFocus focused=$focused flags=${params.flags}")
+        // Keep the overlay window focusable at all times so system back gestures reach
+        // PanelFrame; toggle FLAG_ALT_FOCUSABLE_IM so the soft keyboard only attaches during search.
+        val baseFlags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         val flags = if (focused) {
-            params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            baseFlags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
         } else {
-            params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            baseFlags or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
         }
         if (flags != params.flags) {
             params.flags = flags

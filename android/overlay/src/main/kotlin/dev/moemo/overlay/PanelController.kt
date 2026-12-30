@@ -34,14 +34,17 @@ internal class PanelController(
         appBarDragHeightPx = dp(32f).toInt()
         appBarSideButtonPx = dp(38f).toInt()
         edgeHandler = { event -> geometry.handleResizeTouch(event) }
+        innerEdgeHitTest = { x, y -> geometry.hitTestResize(x, y) }
+        innerEdgeStart = { edges, rawX, rawY -> geometry.beginResize(edges, rawX, rawY) }
         moveHandler = { event -> geometry.handleMoveTouch(event) }
         onOutside = { event -> handleOutsideTouch(event) }
+        onBack = { if (open) content.sendBack() }
     }
     private val params = WindowManager.LayoutParams(
         1,
         1,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -50,6 +53,8 @@ internal class PanelController(
         PixelFormat.TRANSLUCENT,
     ).apply {
         gravity = Gravity.TOP or Gravity.START
+        softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES

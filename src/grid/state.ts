@@ -89,8 +89,6 @@ export interface GridState {
   originPending: boolean;
   /** measure() has answered at least once. */
   originKnown: boolean;
-  /** The last tap, for the double tap. */
-  lastTap: { x: number; y: number; time: number } | null;
   /** Time-smoothed opacity of planeA during morphing (null when idle or in pure tests). */
   fadeAlpha: number | null;
   /** The lower level `a` that `fadeAlpha` currently tracks (-1 when inactive). */
@@ -134,7 +132,6 @@ export function createState(startIndex = 0, count = COUNT): GridState {
     originY: 0,
     originPending: false,
     originKnown: false,
-    lastTap: null,
     fadeAlpha: null,
     fadeLevel: -1,
     atTop: false,

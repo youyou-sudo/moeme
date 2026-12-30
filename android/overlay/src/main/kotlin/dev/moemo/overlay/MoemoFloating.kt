@@ -159,6 +159,12 @@ object MoemoFloating {
         return SlotStorage.saveToSlot(context, treeUriStr, sourcePath, stickerKey)
     }
 
+    /** Returns and clears staged image paths shared from external apps (`JSON array` or `""`). */
+    @JvmStatic
+    fun takePendingSharedImages(context: Context): String {
+        return ShareReceiveActivity.takePendingJson(context)
+    }
+
     internal fun markRunning(value: Boolean) {
         running = value
     }

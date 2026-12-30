@@ -1,16 +1,33 @@
 // Material 3 Expressive password dialog for encrypted ZIP / 7z / RAR archives
 // and non-blocking import progress / completion status pill.
 
-import { signal, Text, token, View } from "nsh";
-import { Button, Card, Dialog, FabMenu, FabMenuItem, Icon, IconButton, M3, TextField } from "nsh-m3";
+import { cleanup, effect, Image, signal, Text, token, View } from "nsh";
+import { BackHandler } from "nsh/mobile";
+import {
+  Button,
+  Card,
+  Dialog,
+  FabMenu,
+  FabMenuItem,
+  Icon,
+  IconButton,
+  List,
+  ListItem,
+  M3,
+  TextField,
+} from "nsh-m3";
 import {
   ADD_PHOTO_ALTERNATE,
   CHECK,
   CLOSE,
+  CREATE_NEW_FOLDER,
   DRIVE_FOLDER_UPLOAD,
+  FOLDER,
   FOLDER_ZIP,
   LOCK,
   PHOTO_LIBRARY,
+  SEARCH,
+  SELL,
   VISIBILITY,
   VISIBILITY_OFF,
 } from "nsh-m3/icons/outlined";
@@ -19,16 +36,24 @@ import { strings } from "../../i18n";
 import {
   archivePasswordPromptSignal,
   cancelArchivePassword,
+  cancelImportCategoryPrompt,
+  confirmImportCategoryPrompt,
   dismissImportToast,
+  IMPORT_CATEGORY_DEFAULT_CHOICE,
+  IMPORT_CATEGORY_FOLDER_NEW_CHOICE,
   importBusySignal,
+  importCategoryPromptSignal,
   importToastSignal,
   runImportArchive,
   runImportFolder,
   runImportImages,
+  selectImportCategoryChoice,
   setArchivePasswordDraft,
   submitArchivePassword,
   type ImportTargetCategory,
 } from "../../library/store";
+import { categoriesSignal, categoryLabel, categoryThumbSrc } from "../state";
+import { DragScroll } from "./DragScroll";
 
 export function ImportFabMenu(props: {
   open?: () => boolean;
@@ -48,6 +73,15 @@ export function ImportFabMenu(props: {
   };
   const fabTestID = props.fabTestID ?? "moemo-fab";
   const prefix = props.itemTestIDPrefix ?? "fab-menu-";
+
+  const offBack = BackHandler.on("press", () => {
+    if (isOpen()) {
+      setOpen(false);
+      return true;
+    }
+    return false;
+  });
+  cleanup(offBack);
 
   return (
     <>
@@ -208,6 +242,18 @@ export function ArchivePasswordDialog() {
   const showPassword = signal(false);
   const prompt = () => archivePasswordPromptSignal();
 
+  const offBack = BackHandler.on("press", () => {
+    if (prompt() !== null) {
+      if (!prompt()?.submitting) {
+        showPassword.set(false);
+        cancelArchivePassword();
+      }
+      return true;
+    }
+    return false;
+  });
+  cleanup(offBack);
+
   return (
     <Dialog
       testID="archive-password-dialog"
@@ -291,6 +337,266 @@ export function ArchivePasswordDialog() {
           onChange={(e) => setArchivePasswordDraft(e.value)}
           onSubmit={() => void submitArchivePassword()}
         />
+      </View>
+    </Dialog>
+  );
+}
+
+export function ImportCategoryDialog() {
+  const prompt = () => importCategoryPromptSignal();
+  const searchQuery = signal("");
+  let lastPromptId: string | null = null;
+
+  effect(() => {
+    const pid = prompt()?.pendingId ?? null;
+    if (pid !== lastPromptId) {
+      lastPromptId = pid;
+      searchQuery.set("");
+    }
+  });
+
+  const offBack = BackHandler.on("press", () => {
+    if (prompt() !== null) {
+      if (!prompt()?.submitting) {
+        cancelImportCategoryPrompt();
+      }
+      return true;
+    }
+    return false;
+  });
+  cleanup(offBack);
+
+  const existingCategories = () =>
+    categoriesSignal().filter(
+      (c): c is typeof c & { id: string } =>
+        typeof c.id === "string" && c.id !== IMPORT_CATEGORY_DEFAULT_CHOICE,
+    );
+
+  const defaultCategoryThumb = () => {
+    const uncat = categoriesSignal().find((c) => c.id === IMPORT_CATEGORY_DEFAULT_CHOICE);
+    return uncat ? (categoryThumbSrc(uncat) ?? null) : null;
+  };
+
+  const optionItems = () => {
+    const p = prompt();
+    const s = strings(langSignal());
+    const items: Array<{
+      key: string;
+      testID: string;
+      headline: string;
+      searchText: string;
+      supportingText: string;
+      thumbSrc: NonNullable<ReturnType<typeof categoryThumbSrc>> | null;
+      fallbackIcon: typeof FOLDER;
+      fallbackColor: "primary" | "onSurfaceVariant";
+    }> = [];
+
+    if (p?.kind === "folder" && !p.folderMatchesExisting) {
+      items.push({
+        key: IMPORT_CATEGORY_FOLDER_NEW_CHOICE,
+        testID: "import-category-option-folder-new",
+        headline: p.folderName,
+        searchText: p.folderName.toLowerCase(),
+        supportingText: s.importCategoryNewFromFolder,
+        thumbSrc: null,
+        fallbackIcon: CREATE_NEW_FOLDER,
+        fallbackColor: "primary",
+      });
+    }
+
+    items.push({
+      key: IMPORT_CATEGORY_DEFAULT_CHOICE,
+      testID: "import-category-option-default",
+      headline: s.defaultCategory,
+      searchText: `${s.defaultCategory} ${s.uncategorizedAlbum} 默认分类 未分类 default`.toLowerCase(),
+      supportingText: s.importCategoryDefaultDesc,
+      thumbSrc: defaultCategoryThumb(),
+      fallbackIcon: PHOTO_LIBRARY,
+      fallbackColor: "onSurfaceVariant",
+    });
+
+    for (const cat of existingCategories()) {
+      const label = categoryLabel(cat, langSignal());
+      items.push({
+        key: cat.id,
+        testID: "import-category-option-" + cat.id,
+        headline: label,
+        searchText: `${label} ${cat.labelZh} ${cat.labelEn}`.toLowerCase(),
+        supportingText: s.itemsCount(cat.count),
+        thumbSrc: categoryThumbSrc(cat) ?? null,
+        fallbackIcon: FOLDER,
+        fallbackColor: "onSurfaceVariant",
+      });
+    }
+
+    const q = searchQuery().trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) => item.searchText.includes(q));
+  };
+
+  const renderCategoryList = () => (
+    <List variant="segmented" style={{ width: "100%" }}>
+      {optionItems().map((item) => {
+        const selected = () => prompt()?.selectedChoice === item.key;
+        return (
+          <ListItem
+            testID={item.testID}
+            headline={item.headline}
+            supportingText={item.supportingText}
+            leading={
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 12,
+                  overflow: "hidden",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: token("m3-surface-container-highest"),
+                }}
+              >
+                {item.thumbSrc ? (
+                  <Image
+                    src={item.thumbSrc}
+                    style={{ width: 44, height: 44, objectFit: "cover" }}
+                  />
+                ) : (
+                  <Icon source={item.fallbackIcon} size={20} color={item.fallbackColor} />
+                )}
+              </View>
+            }
+            trailing={
+              <If when={selected()}>
+                <Icon source={CHECK} size={20} color="primary" />
+              </If>
+            }
+            selected={selected()}
+            disabled={Boolean(prompt()?.submitting)}
+            interactive
+            onPress={() => selectImportCategoryChoice(item.key)}
+          />
+        );
+      })}
+    </List>
+  );
+
+  return (
+    <Dialog
+      testID="import-category-dialog"
+      open={prompt() !== null}
+      title={strings(langSignal()).importCategoryTitle}
+      icon={<Icon source={SELL} size={24} color="primary" />}
+      onDismiss={() => {
+        if (!prompt()?.submitting) {
+          cancelImportCategoryPrompt();
+        }
+      }}
+      actions={
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Button
+            testID="import-category-cancel"
+            variant="text"
+            size="small"
+            disabled={Boolean(prompt()?.submitting)}
+            onPress={() => cancelImportCategoryPrompt()}
+          >
+            <Text style={M3.typography("labelLarge")}>
+              {strings(langSignal()).importCategoryCancel}
+            </Text>
+          </Button>
+          <Button
+            testID="import-category-confirm"
+            variant="filled"
+            size="small"
+            disabled={Boolean(prompt()?.submitting)}
+            onPress={() => void confirmImportCategoryPrompt()}
+          >
+            <Text style={M3.typography("labelLarge")}>
+              {strings(langSignal()).importCategoryConfirm}
+            </Text>
+          </Button>
+        </View>
+      }
+    >
+      <View style={{ gap: 12, width: "100%" }}>
+        <Text
+          style={{
+            ...M3.typography("bodyMedium"),
+            color: token("m3-on-surface-variant"),
+          }}
+        >
+          {(() => {
+            const p = prompt();
+            const s = strings(langSignal());
+            if (!p) return "";
+            return p.kind === "folder"
+              ? s.importCategoryFolderDesc(p.folderName)
+              : s.importCategoryImagesDesc(p.count);
+          })()}
+        </Text>
+
+        <TextField
+          testID="import-category-search"
+          variant="outlined"
+          placeholder={strings(langSignal()).importCategorySearchPlaceholder}
+          value={searchQuery()}
+          autoCapitalize="none"
+          autoCorrect={false}
+          disabled={Boolean(prompt()?.submitting)}
+          leadingIcon={<Icon source={SEARCH} size={18} color="onSurfaceVariant" />}
+          trailingIcon={
+            searchQuery().length > 0 ? (
+              <IconButton
+                testID="import-category-search-clear"
+                variant="text"
+                size="extraSmall"
+                accessibilityLabel={strings(langSignal()).importCategoryCancel}
+                onPress={() => searchQuery.set("")}
+              >
+                <Icon source={CLOSE} size={16} color="onSurfaceVariant" />
+              </IconButton>
+            ) : undefined
+          }
+          onChange={(e) => searchQuery.set(e.value)}
+        />
+
+        <View
+          style={{
+            width: "100%",
+            borderRadius: 20,
+            overflow: "hidden",
+            backgroundColor: token("m3-surface-container-low"),
+          }}
+        >
+          <If when={optionItems().length === 0}>
+            <View style={{ padding: 20, alignItems: "center", justifyContent: "center" }}>
+              <Text
+                style={{
+                  ...M3.typography("bodyMedium"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {strings(langSignal()).importCategoryNoMatch}
+              </Text>
+            </View>
+          </If>
+          <If when={optionItems().length > 4}>
+            <DragScroll
+              testID="import-category-scroll"
+              style={{ height: 280, width: "100%" }}
+              contentStyle={{ padding: 6 }}
+              fadeColorToken="m3-surface-container-low"
+              fadeSize={32}
+            >
+              {renderCategoryList()}
+            </DragScroll>
+          </If>
+          <If when={optionItems().length > 0 && optionItems().length <= 4}>
+            <View style={{ width: "100%", padding: 6 }}>
+              {renderCategoryList()}
+            </View>
+          </If>
+        </View>
       </View>
     </Dialog>
   );

@@ -92,7 +92,59 @@ internal class PanelGeometry(
         params.height = panelH + inset * 2
     }
 
-    /** Edge/corner resize exclusively on the outer stroke ring outside the visible panel border. */
+    internal data class ResizeEdges(
+        val left: Boolean,
+        val right: Boolean,
+        val bottom: Boolean,
+        val isOuter: Boolean,
+    ) {
+        val any: Boolean get() = left || right || bottom
+        val isCorner: Boolean get() = (left || right) && bottom
+    }
+
+    /**
+     * Hit-tests both the outer transparent resize ring and a slight inner band inside the visible
+     * left/right/bottom border so users can ergonomically grab the edge from inside the panel.
+     */
+    internal fun hitTestResize(x: Float, y: Float): ResizeEdges? {
+        val inset = frame.resizeInsetPx.toFloat()
+        if (inset <= 0f) return null
+        val w = params.width.toFloat()
+        val h = params.height.toFloat()
+        // Top outer edge moves the floating window; never resize from above the visible top border.
+        if (y < inset) return null
+
+        val outerLeft = x < inset
+        val outerRight = x > w - inset
+        val outerBottom = y > h - inset
+        val isOuter = outerLeft || outerRight || outerBottom
+
+        val innerBand = dp(OverlayMotion.RESIZE_INNER_BAND_DP)
+        val hitLeft = x < inset + innerBand
+        val hitRight = x > w - inset - innerBand
+        val hitBottom = y > h - inset - innerBand
+        if (!(hitLeft || hitRight || hitBottom)) return null
+
+        // Outer ring keeps a generous 24dp corner span; inner band limits corners to the 12dp corner
+        // overlap so horizontal swipes on bottom-bar items stay unaffected.
+        val cornerSpan = inset + if (isOuter) dp(24f) else innerBand
+        val nearLeft = x <= cornerSpan
+        val nearRight = x >= w - cornerSpan
+        val nearBottom = y >= h - cornerSpan
+        val left = hitLeft || (nearLeft && hitBottom)
+        val right = hitRight || (nearRight && hitBottom)
+        val bottom = hitBottom || (nearBottom && (hitLeft || hitRight))
+        if (!(left || right || bottom)) return null
+        return ResizeEdges(left = left, right = right, bottom = bottom, isOuter = isOuter)
+    }
+
+    internal fun beginResize(edges: ResizeEdges, rawX: Float, rawY: Float): Boolean {
+        if (!edges.any) return false
+        startResize(edges.left, edges.right, false, edges.bottom, rawX, rawY)
+        return true
+    }
+
+    /** Edge/corner resize: immediate capture on the outer ring, plus ongoing move/up handling. */
     fun handleResizeTouch(event: MotionEvent): Boolean {
         if (isResizing) {
             if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || event.pointerCount > 1) {
@@ -112,28 +164,9 @@ internal class PanelGeometry(
             return true
         }
         if (event.actionMasked != MotionEvent.ACTION_DOWN) return false
-        val inset = frame.resizeInsetPx.toFloat()
-        if (inset <= 0f) return false
-        val w = params.width.toFloat()
-        val h = params.height.toFloat()
-        // Only touches in the outer left/right/bottom border halo trigger resize; the top outer
-        // edge moves the floating window, and touches inside the visible border pass through.
-        if (event.y < inset) return false
-        val outerLeft = event.x < inset
-        val outerRight = event.x > w - inset
-        val outerBottom = event.y > h - inset
-        if (!(outerLeft || outerRight || outerBottom)) return false
-        // Extend bottom corner grab zones along the outer ring so diagonal corner drags feel effortless.
-        val cornerSpan = inset + dp(24f)
-        val nearLeft = event.x <= cornerSpan
-        val nearRight = event.x >= w - cornerSpan
-        val nearBottom = event.y >= h - cornerSpan
-        val left = outerLeft || (nearLeft && outerBottom)
-        val right = outerRight || (nearRight && outerBottom)
-        val bottom = outerBottom || (nearBottom && (outerLeft || outerRight))
-        if (!(left || right || bottom)) return false
-        startResize(left, right, false, bottom, event.rawX, event.rawY)
-        return true
+        val edges = hitTestResize(event.x, event.y) ?: return false
+        if (!edges.isOuter) return false
+        return beginResize(edges, event.rawX, event.rawY)
     }
 
     private fun startResize(left: Boolean, right: Boolean, top: Boolean, bottom: Boolean, rawX: Float, rawY: Float) {

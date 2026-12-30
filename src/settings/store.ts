@@ -1,6 +1,6 @@
 // SQLite-backed settings persistence & cross-surface (main app <-> floating overlay) sync.
 
-import { colorScheme, platform, setColorScheme, signal } from "nsh";
+import { colorScheme, platform, setColorScheme, setFontScale, signal } from "nsh";
 import type { SchemeVariant } from "nsh-m3";
 import { Overlay } from "moemo-overlay";
 import { metricsEnabled, setMetricsEnabled } from "../debug/performance";
@@ -39,9 +39,25 @@ export const KEY_OVERLAY_ZOOM_LEVEL = "overlay_zoom_level";
 export const KEY_LIBRARY_REV = "library_rev";
 export const KEY_SLOT_FOLDER = "slot_folder";
 export const KEY_SLOT_SAVE_FORMAT = "slot_save_format";
+export const KEY_TAB_ANIMATION = "tab_animation";
+export const KEY_FONT_SCALE_MODE = "font_scale_mode";
+export const KEY_FONT_SCALE_VALUE = "font_scale_value";
 
 export type ColorMode = "system" | "light" | "dark";
 export type SlotSaveFormat = "gif" | "png" | "jpeg" | "webp";
+export type TabAnimation = "slide" | "fade";
+export type FontScaleMode = "system" | "custom";
+
+export const FONT_SCALE_MIN = 0.8;
+export const FONT_SCALE_MAX = 1.4;
+export const FONT_SCALE_STEP = 0.05;
+export const FONT_SCALE_DEFAULT = 1.0;
+
+export function clampFontScale(raw: number): number {
+  if (!Number.isFinite(raw)) return FONT_SCALE_DEFAULT;
+  const clamped = Math.min(FONT_SCALE_MAX, Math.max(FONT_SCALE_MIN, raw));
+  return Math.round(clamped * 100) / 100;
+}
 
 const VALID_SLOT_SAVE_FORMATS: ReadonlySet<string> = new Set([
   "gif",
@@ -80,6 +96,12 @@ export const syncColumnsSignal = signal<boolean>(true);
 export const slotFolderSignal = signal<string>("");
 /** Output image format used when tapping a sticker in the floating window to save into `slot/`. */
 export const slotSaveFormatSignal = signal<SlotSaveFormat>("gif");
+/** Tab transition animation style ("slide" or "fade"). */
+export const tabAnimationSignal = signal<TabAnimation>("slide");
+/** Text scaling mode ("system" follows OS font scale, "custom" applies `customFontScaleSignal`). */
+export const fontScaleModeSignal = signal<FontScaleMode>("system");
+/** Custom text scale multiplier (0.80–1.40) used when `fontScaleModeSignal() === "custom"`. */
+export const customFontScaleSignal = signal<number>(FONT_SCALE_DEFAULT);
 /** Becomes true after the initial SQLite settings hydration finishes. */
 export const settingsReadySignal = signal<boolean>(false);
 
@@ -87,6 +109,7 @@ let applyingFromDb = false;
 let initializedSurface: boolean | null = null;
 let lastAppliedColorMode: ColorMode | null = null;
 let appliedOsColorMode: ColorMode | null = null;
+let appliedOsFontScale: number | "system" | null = null;
 let lastSeenDbVersion = -1;
 let lastSeenLibraryRev = "";
 let versionCheckInFlight = false;
@@ -95,6 +118,17 @@ const lastLocalWrites = new Map<string, { value: string; at: number }>();
 
 export function isApplyingSettingsFromDb(): boolean {
   return applyingFromDb;
+}
+
+function applyNativeFontScale(mode: FontScaleMode, customScale: number): void {
+  const target: number | "system" = mode === "system" ? "system" : clampFontScale(customScale);
+  if (appliedOsFontScale === target) return;
+  appliedOsFontScale = target;
+  try {
+    setFontScale(target);
+  } catch {
+    // Ignore in headless/test runtimes if unavailable.
+  }
 }
 
 function clampZoomLevel(raw: string | undefined): number | null {
@@ -240,6 +274,28 @@ function applyRecord(
       if (slotSaveFormatSignal() !== rawSlotFormat) {
         slotSaveFormatSignal.set(rawSlotFormat as SlotSaveFormat);
       }
+    }
+    const rawTabAnim = record[KEY_TAB_ANIMATION]?.trim().toLowerCase();
+    if ((rawTabAnim === "slide" || rawTabAnim === "fade") && tabAnimationSignal() !== rawTabAnim) {
+      tabAnimationSignal.set(rawTabAnim);
+    }
+    let fontScaleTouched = false;
+    if (record[KEY_FONT_SCALE_VALUE] !== undefined && record[KEY_FONT_SCALE_VALUE] !== "") {
+      const nextScale = clampFontScale(Number(record[KEY_FONT_SCALE_VALUE]));
+      if (customFontScaleSignal() !== nextScale) {
+        customFontScaleSignal.set(nextScale);
+      }
+      fontScaleTouched = true;
+    }
+    const rawFontMode = record[KEY_FONT_SCALE_MODE]?.trim().toLowerCase();
+    if (rawFontMode === "system" || rawFontMode === "custom") {
+      if (fontScaleModeSignal() !== rawFontMode) {
+        fontScaleModeSignal.set(rawFontMode);
+      }
+      fontScaleTouched = true;
+    }
+    if (fontScaleTouched) {
+      applyNativeFontScale(fontScaleModeSignal(), customFontScaleSignal());
     }
     const syncCols = syncColumnsSignal();
     const levelKey = syncCols
@@ -444,4 +500,38 @@ export async function saveSlotSaveFormat(format: SlotSaveFormat): Promise<void> 
   if (!VALID_SLOT_SAVE_FORMATS.has(format)) return;
   slotSaveFormatSignal.set(format);
   await persistSetting(KEY_SLOT_SAVE_FORMAT, format);
+}
+
+export async function saveTabAnimation(mode: TabAnimation): Promise<void> {
+  if (mode !== "slide" && mode !== "fade") return;
+  tabAnimationSignal.set(mode);
+  await persistSetting(KEY_TAB_ANIMATION, mode);
+}
+
+export function previewCustomFontScale(scale: number): void {
+  const clamped = clampFontScale(scale);
+  if (customFontScaleSignal() !== clamped) {
+    customFontScaleSignal.set(clamped);
+  }
+  if (fontScaleModeSignal() === "custom") {
+    applyNativeFontScale("custom", clamped);
+  }
+}
+
+export async function saveFontScaleMode(mode: FontScaleMode): Promise<void> {
+  if (mode !== "system" && mode !== "custom") return;
+  fontScaleModeSignal.set(mode);
+  applyNativeFontScale(mode, customFontScaleSignal());
+  await persistSetting(KEY_FONT_SCALE_MODE, mode);
+}
+
+export async function saveCustomFontScale(scale: number): Promise<void> {
+  const clamped = clampFontScale(scale);
+  customFontScaleSignal.set(clamped);
+  if (fontScaleModeSignal() !== "custom") {
+    fontScaleModeSignal.set("custom");
+    await persistSetting(KEY_FONT_SCALE_MODE, "custom");
+  }
+  applyNativeFontScale("custom", clamped);
+  await persistSetting(KEY_FONT_SCALE_VALUE, clamped.toFixed(2));
 }

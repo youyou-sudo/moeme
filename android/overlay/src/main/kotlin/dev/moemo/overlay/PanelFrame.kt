@@ -8,10 +8,12 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -19,6 +21,8 @@ import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import com.longbridge.nsh.NshView
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -85,6 +89,9 @@ internal class PanelFrame(
     private var pendingMove = false
     private var pendingMoveDownRawX = 0f
     private var pendingMoveDownRawY = 0f
+    private var pendingResizeEdges: PanelGeometry.ResizeEdges? = null
+    private var pendingResizeDownRawX = 0f
+    private var pendingResizeDownRawY = 0f
     private var moveDragging = false
     private var dragScale = 1f
     private var dragScaleTarget = 1f
@@ -106,9 +113,17 @@ internal class PanelFrame(
 
     /** Edge/corner touches; true when the panel starts/continues a resize. */
     var edgeHandler: ((MotionEvent) -> Boolean)? = null
+    /** Hit-test for slight inner-border resize touches that defer intercept until drag. */
+    var innerEdgeHitTest: ((Float, Float) -> PanelGeometry.ResizeEdges?)? = null
+    /** Starts a resize from a deferred inner-border drag once directional slop is crossed. */
+    var innerEdgeStart: ((PanelGeometry.ResizeEdges, Float, Float) -> Boolean)? = null
     /** Center AppBar drag touches; true when the panel starts/continues moving. */
     var moveHandler: ((MotionEvent) -> Boolean)? = null
     var onOutside: ((MotionEvent) -> Unit)? = null
+    /** System back gesture or hardware back button while the overlay panel is open. */
+    var onBack: (() -> Unit)? = null
+    private var backInvokedCallback: Any? = null
+    private var lastBackEventMs = 0L
 
     init {
         if (headerPx <= 0) {
@@ -298,9 +313,45 @@ internal class PanelFrame(
         requestLayout()
     }
 
+    private fun triggerBack() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastBackEventMs < 150L) return
+        lastBackEventMs = now
+        onBack?.invoke()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback { triggerBack() }
+            backInvokedCallback = cb
+            findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb,
+            )
+        }
+    }
+
     override fun onDetachedFromWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = backInvokedCallback as? OnBackInvokedCallback
+            if (cb != null) {
+                runCatching { findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(cb) }
+                backInvokedCallback = null
+            }
+        }
         stopDragScale()
         super.onDetachedFromWindow()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                triggerBack()
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun resetTransform() {
@@ -402,6 +453,7 @@ internal class PanelFrame(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pendingMove = false
+                pendingResizeEdges = null
                 if (edgeHandler?.invoke(ev) == true) {
                     activeGesture = ActiveGesture.RESIZE
                     return true
@@ -412,6 +464,16 @@ internal class PanelFrame(
                         activeGesture = ActiveGesture.MOVE
                         return true
                     }
+                }
+                val innerEdges = innerEdgeHitTest?.invoke(ev.x, ev.y)
+                if (innerEdges != null && !innerEdges.isOuter) {
+                    // Defer intercepting inner-border touches until the finger drags past
+                    // touchSlop in the edge's resize direction so taps and orthogonal scrolls work.
+                    pendingResizeEdges = innerEdges
+                    pendingResizeDownRawX = ev.rawX
+                    pendingResizeDownRawY = ev.rawY
+                    activeGesture = ActiveGesture.NONE
+                    return false
                 }
                 if (
                     headerPx <= 0 &&
@@ -432,7 +494,30 @@ internal class PanelFrame(
                 activeGesture = ActiveGesture.NONE
                 return false
             }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                pendingMove = false
+                pendingResizeEdges = null
+                return activeGesture != ActiveGesture.NONE
+            }
             MotionEvent.ACTION_MOVE -> {
+                val resizeEdges = pendingResizeEdges
+                if (resizeEdges != null) {
+                    val dx = ev.rawX - pendingResizeDownRawX
+                    val dy = ev.rawY - pendingResizeDownRawY
+                    val dist = hypot(dx.toDouble(), dy.toDouble())
+                    if (dist > touchSlop) {
+                        pendingResizeEdges = null
+                        val matchesDirection = when {
+                            resizeEdges.isCorner -> true
+                            resizeEdges.bottom -> abs(dy) >= abs(dx) * 0.75f
+                            else -> abs(dx) >= abs(dy) * 0.75f
+                        }
+                        if (matchesDirection && innerEdgeStart?.invoke(resizeEdges, ev.rawX, ev.rawY) == true) {
+                            activeGesture = ActiveGesture.RESIZE
+                            return true
+                        }
+                    }
+                }
                 if (pendingMove) {
                     val dist = hypot(
                         (ev.rawX - pendingMoveDownRawX).toDouble(),
@@ -457,6 +542,7 @@ internal class PanelFrame(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 pendingMove = false
+                pendingResizeEdges = null
                 return activeGesture != ActiveGesture.NONE
             }
         }
@@ -467,6 +553,15 @@ internal class PanelFrame(
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
             onOutside?.invoke(event)
             return true
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && pendingResizeEdges != null) {
+            // No child consumed ACTION_DOWN along the inner border band, so claim resize immediately.
+            val edges = pendingResizeEdges!!
+            pendingResizeEdges = null
+            if (innerEdgeStart?.invoke(edges, event.rawX, event.rawY) == true) {
+                activeGesture = ActiveGesture.RESIZE
+                return true
+            }
         }
         if (event.actionMasked == MotionEvent.ACTION_DOWN && pendingMove) {
             // No child (e.g. the center format switcher) consumed ACTION_DOWN on the AppBar,

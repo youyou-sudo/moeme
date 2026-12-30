@@ -130,7 +130,6 @@ function reset(): GridState {
   s.originY = 0;
   s.originPending = false;
   s.originKnown = false;
-  s.lastTap = null;
   s.fadeAlpha = null;
   s.fadeLevel = -1;
   s.lastFrame = 0;

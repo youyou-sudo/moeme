@@ -68,6 +68,16 @@ export interface Strings {
   archivePasswordPlaceholder: string;
   archivePasswordCancel: string;
   archivePasswordSubmit: string;
+  defaultCategory: string;
+  importCategoryTitle: string;
+  importCategoryImagesDesc: (count: number) => string;
+  importCategoryFolderDesc: (folderName: string) => string;
+  importCategoryNewFromFolder: string;
+  importCategoryDefaultDesc: string;
+  importCategorySearchPlaceholder: string;
+  importCategoryNoMatch: string;
+  importCategoryCancel: string;
+  importCategoryConfirm: string;
   importDoneUncategorized: (count: number) => string;
   importDoneCategory: (count: number, category: string) => string;
   importNoNewItems: (skipped: number) => string;
@@ -102,6 +112,13 @@ export interface Strings {
   themeColorHexLabel: string;
   themeColorCancel: string;
   themeColorApply: string;
+  tabAnimation: string;
+  tabAnimationSlide: string;
+  tabAnimationFade: string;
+  textScale: string;
+  textScaleSystem: string;
+  textScaleCustom: string;
+  textScaleDesc: string;
   language: string;
   languageDesc: string;
   // Floating window settings
@@ -124,6 +141,15 @@ export interface Strings {
   floatingSizeDesc: string;
   floatingRadius: string;
   floatingRadiusDesc: string;
+  floatingIcon: string;
+  floatingIconDefaultDesc: string;
+  floatingIconCustomDesc: string;
+  floatingIconChoose: string;
+  floatingIconChange: string;
+  floatingIconReset: string;
+  floatingIconUpdated: string;
+  floatingIconResetDone: string;
+  floatingIconPickFailed: (msg: string) => string;
   floatingPreviewCaption: (size: number, radius: number, radiusDp: number) => string;
   floatingPanelNote: string;
   gridSection: string;
@@ -231,6 +257,18 @@ export const zh: Strings = {
   archivePasswordPlaceholder: "输入 ZIP / 7z / RAR 密码",
   archivePasswordCancel: "取消",
   archivePasswordSubmit: "解锁并导入",
+  defaultCategory: "默认分类",
+  importCategoryTitle: "选择保存分类",
+  importCategoryImagesDesc: (count: number) =>
+    count === 1 ? "将所选 1 张图片保存到：" : "将所选 " + count + " 张图片保存到：",
+  importCategoryFolderDesc: (folderName: string) =>
+    "将文件夹「" + folderName + "」中的图片保存到：",
+  importCategoryNewFromFolder: "按文件夹名称新建分类",
+  importCategoryDefaultDesc: "保存到默认分类",
+  importCategorySearchPlaceholder: "搜索分类名称",
+  importCategoryNoMatch: "未找到匹配的分类",
+  importCategoryCancel: "取消",
+  importCategoryConfirm: "保存",
   importDoneUncategorized: (count: number) => "已导入 " + count + " 张到「未分类」",
   importDoneCategory: (count: number, category: string) => "已导入 " + count + " 张到分类「" + category + "」",
   importNoNewItems: (skipped: number) =>
@@ -264,10 +302,17 @@ export const zh: Strings = {
   themeColorHexLabel: "HEX 色值",
   themeColorCancel: "取消",
   themeColorApply: "应用",
+  tabAnimation: "选项卡动画",
+  tabAnimationSlide: "滑动",
+  tabAnimationFade: "淡入",
+  textScale: "文本缩放",
+  textScaleSystem: "跟随系统",
+  textScaleCustom: "自定义",
+  textScaleDesc: "拖动滑块自定义应用内文字大小比例（80%–140%）",
   language: "界面语言",
   languageDesc: "切换中文或英文界面显示",
   floatingSection: "悬浮窗",
-  floatingEntryDesc: "悬浮球开关、大小、圆角与交互行为",
+  floatingEntryDesc: "悬浮球开关、图标、大小、圆角与交互行为",
   floatingToggle: "悬浮框",
   floatingToggleDesc: "在其他应用上层显示可拖动悬浮球，点击展开主页表情窗口",
   floatingCloseOnOutside: "点击外部自动关闭",
@@ -285,6 +330,15 @@ export const zh: Strings = {
   floatingSizeDesc: "悬浮球的直径，范围 44–96 dp",
   floatingRadius: "悬浮框圆角",
   floatingRadiusDesc: "按当前大小等比换算：0% 是方角，100% 是正圆",
+  floatingIcon: "悬浮球图标",
+  floatingIconDefaultDesc: "当前使用默认萌贴纸图标；支持自定义任意图片",
+  floatingIconCustomDesc: "已使用自定义图片（支持透明 PNG / JPG / WebP / GIF）",
+  floatingIconChoose: "选择图片",
+  floatingIconChange: "更换图片",
+  floatingIconReset: "恢复默认",
+  floatingIconUpdated: "悬浮球图标已更新",
+  floatingIconResetDone: "已恢复默认悬浮球图标",
+  floatingIconPickFailed: (msg: string) => "设置悬浮球图标失败：" + msg,
   floatingPreviewCaption: (size: number, radius: number, radiusDp: number) =>
     "预览 · " + size + " dp / " + radius + "%（" + radiusDp + " dp）",
   floatingPanelNote:
@@ -393,6 +447,18 @@ export const en: Strings = {
   archivePasswordPlaceholder: "Enter ZIP / 7z / RAR password",
   archivePasswordCancel: "Cancel",
   archivePasswordSubmit: "Unlock & import",
+  defaultCategory: "Default category",
+  importCategoryTitle: "Choose category",
+  importCategoryImagesDesc: (count: number) =>
+    count === 1 ? "Save 1 selected image to:" : "Save " + count + " selected images to:",
+  importCategoryFolderDesc: (folderName: string) =>
+    "Save images from \"" + folderName + "\" to:",
+  importCategoryNewFromFolder: "Create category from folder name",
+  importCategoryDefaultDesc: "Save to the default category",
+  importCategorySearchPlaceholder: "Search categories",
+  importCategoryNoMatch: "No matching categories",
+  importCategoryCancel: "Cancel",
+  importCategoryConfirm: "Save",
   importDoneUncategorized: (count: number) => "Imported " + count + " to Uncategorized",
   importDoneCategory: (count: number, category: string) => "Imported " + count + " to \"" + category + "\"",
   importNoNewItems: (skipped: number) =>
@@ -426,10 +492,17 @@ export const en: Strings = {
   themeColorHexLabel: "HEX color",
   themeColorCancel: "Cancel",
   themeColorApply: "Apply",
+  tabAnimation: "Tab animation",
+  tabAnimationSlide: "Slide",
+  tabAnimationFade: "Fade",
+  textScale: "Text scale",
+  textScaleSystem: "System",
+  textScaleCustom: "Custom",
+  textScaleDesc: "Drag to customize in-app text size (80%–140%)",
   language: "Language",
   languageDesc: "Switch between Chinese and English",
   floatingSection: "Floating window",
-  floatingEntryDesc: "Floating ball toggle, size, corner radius, and behavior",
+  floatingEntryDesc: "Floating ball toggle, icon, size, corner radius, and behavior",
   floatingToggle: "Floating ball",
   floatingToggleDesc: "Show a draggable floating ball over other apps that opens the Home grid",
   floatingCloseOnOutside: "Close when tapping outside",
@@ -447,6 +520,15 @@ export const en: Strings = {
   floatingSizeDesc: "Ball diameter from 44 to 96 dp",
   floatingRadius: "Floating ball corner radius",
   floatingRadiusDesc: "Proportional to current size: 0% square, 100% circle",
+  floatingIcon: "Floating ball icon",
+  floatingIconDefaultDesc: "Using the default sticker emblem; pick any custom image",
+  floatingIconCustomDesc: "Using a custom image (PNG / JPG / WebP / GIF supported)",
+  floatingIconChoose: "Choose image",
+  floatingIconChange: "Change",
+  floatingIconReset: "Reset",
+  floatingIconUpdated: "Floating ball icon updated",
+  floatingIconResetDone: "Restored default floating ball icon",
+  floatingIconPickFailed: (msg: string) => "Failed to set floating ball icon: " + msg,
   floatingPreviewCaption: (size: number, radius: number, radiusDp: number) =>
     "Preview · " + size + " dp / " + radius + "% (" + radiusDp + " dp)",
   floatingPanelNote:

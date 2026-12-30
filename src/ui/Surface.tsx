@@ -1,7 +1,8 @@
 // The Material 3 Expressive app surface: 3-tab NavigationBar, keep-alive Home photo grid,
 // Categories & Settings pages, FAB quick-actions sheet, M3 overlays, and floating window Home surface.
 
-import { cleanup, colorScheme, effect, host, safeAreaInsets, signal, Text, token, View, type JSX } from "nsh";
+import { cleanup, colorScheme, effect, host, lifecycle, safeAreaInsets, signal, Text, token, View, type JSX } from "nsh";
+import { BackHandler } from "nsh/mobile";
 import {
   Card,
   Icon,
@@ -35,18 +36,28 @@ import {
 } from "../grid/engine";
 import { Grid } from "../grid/Grid";
 import { strings } from "../i18n";
-import { saveStickerToSlot } from "../library/store";
+import {
+  archivePasswordPromptSignal,
+  cancelArchivePassword,
+  cancelImportCategoryPrompt,
+  checkPendingSharedImages,
+  importCategoryPromptSignal,
+  saveStickerToSlot,
+} from "../library/store";
+import { chromeMs } from "../motion/transitions";
 import {
   applyPushedSetting,
   pollSettingsVersionIfChanged,
   slotFolderSignal,
   slotSaveFormatSignal,
+  tabAnimationSignal,
+  type TabAnimation,
 } from "../settings/store";
 import { CategoriesPage } from "./pages/CategoriesPage";
 import { DateHud } from "./components/DateHud";
 import { GestureHint } from "./components/GestureHint";
 import { CategoryStrip, Header, HomeSearchOverlay } from "./components/Header";
-import { ArchivePasswordDialog, ImportFabMenu } from "./components/ImportDialogs";
+import { ArchivePasswordDialog, ImportCategoryDialog, ImportFabMenu } from "./components/ImportDialogs";
 import { Loading } from "./components/Loading";
 import { PhotoViewer } from "./components/PhotoViewer";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -60,6 +71,7 @@ import {
   schemeSignal,
   searchOpenSignal,
   settingsSubPageSignal,
+  type TabId,
 } from "./state";
 
 /** The gesture surface: the mosaic and the M3 loading overlay. */
@@ -282,9 +294,23 @@ export function OverlaySurface() {
       }
     }
   });
+  const offOverlayBack = host.on("panel_back", () => {
+    if (searchOpenSignal()) {
+      searchOpenSignal.set(false);
+      return;
+    }
+    if (viewerSignal() !== null) {
+      closeViewer();
+      return;
+    }
+    if (host.available()) {
+      host.post("panel_close");
+    }
+  });
   cleanup(() => {
     offVisible();
     offSettings();
+    offOverlayBack();
     setPrimaryTileTapListener(null);
   });
 
@@ -319,6 +345,8 @@ export function OverlaySurface() {
 /** Material 3 adaptive breakpoints: <600 compact (bottom tabs), 600..839 collapsed rail, >=840 expanded rail. */
 const RAIL_BREAKPOINT = 600;
 const RAIL_EXPANDED_BREAKPOINT = 840;
+const TAB_ORDER: Record<TabId, number> = { home: 0, categories: 1, settings: 2 };
+const TAB_TRANSITION_MS = 240;
 
 /** The whole app inside its Material 3 surface with adaptive bottom Tabs / left NavigationRail. */
 export function Surface() {
@@ -360,7 +388,149 @@ export function Surface() {
       setTimeout(() => engine.measureNow(), 0);
     }
   });
+  // Check for images shared into moemo from external Android apps on startup and whenever resumed.
+  void checkPendingSharedImages();
+  effect(() => {
+    if (lifecycle() === "active") {
+      void checkPendingSharedImages();
+    }
+  });
+  // Tab transition animation state ("slide" or "fade", configured in Theme settings).
+  const contentWidth = signal(0);
+  const leavingTab = signal<TabId | null>(null);
+  const tabAnimProgress = signal(1);
+  const tabAnimDir = signal<1 | -1>(1);
+  const tabAnimMode = signal<TabAnimation>(tabAnimationSignal());
+  let prevTab: TabId = activeTabSignal();
+  let tabAnimRaf = 0;
+
+  const stopTabAnim = (): void => {
+    if (tabAnimRaf) {
+      cancelAnimationFrame(tabAnimRaf);
+      tabAnimRaf = 0;
+    }
+  };
+
+  effect(() => {
+    const nextTab = activeTabSignal();
+    if (nextTab === prevTab) return;
+    const fromTab = prevTab;
+    prevTab = nextTab;
+    stopTabAnim();
+
+    const duration = chromeMs(TAB_TRANSITION_MS);
+    if (duration <= 0) {
+      leavingTab.set(null);
+      tabAnimProgress.set(1);
+      return;
+    }
+
+    const dir: 1 | -1 = TAB_ORDER[nextTab] >= TAB_ORDER[fromTab] ? 1 : -1;
+    tabAnimMode.set(tabAnimationSignal());
+    tabAnimDir.set(dir);
+    leavingTab.set(fromTab);
+    tabAnimProgress.set(0);
+
+    const startTime = Date.now();
+    const tick = (): void => {
+      const elapsed = Date.now() - startTime;
+      const raw = Math.min(1, Math.max(0, elapsed / duration));
+      const eased = 1 - Math.pow(1 - raw, 3);
+      tabAnimProgress.set(eased);
+      if (raw < 1) {
+        tabAnimRaf = requestAnimationFrame(tick);
+      } else {
+        tabAnimRaf = 0;
+        tabAnimProgress.set(1);
+        leavingTab.set(null);
+      }
+    };
+    tabAnimRaf = requestAnimationFrame(tick);
+  });
+
+  const tabLayerStyle = (tab: TabId) => {
+    const active = activeTabSignal();
+    const leaving = leavingTab();
+    const p = tabAnimProgress();
+    const mode = tabAnimMode();
+    const dir = tabAnimDir();
+    const slideDist = Math.max(contentWidth() || surfaceWidth() || 360, 1);
+
+    if (tab === active) {
+      if (p < 1) {
+        return {
+          transform: [{ translateX: mode === "slide" ? Math.round(dir * slideDist * (1 - p)) : 0 }],
+          opacity: mode === "slide" ? 1 : p,
+          pointerEvents: "auto" as const,
+          zIndex: 2,
+        };
+      }
+      return {
+        transform: [{ translateX: 0 }],
+        opacity: 1,
+        pointerEvents: "auto" as const,
+        zIndex: 2,
+      };
+    }
+
+    if (tab === leaving && p < 1) {
+      return {
+        transform: [{ translateX: mode === "slide" ? Math.round(-dir * slideDist * p) : 0 }],
+        opacity: mode === "slide" ? 1 : 1 - p,
+        pointerEvents: "none" as const,
+        zIndex: 1,
+      };
+    }
+
+    return {
+      transform: [{ translateX: -99999 }],
+      opacity: 1,
+      pointerEvents: "none" as const,
+      zIndex: 0,
+    };
+  };
+
+  const offBack = BackHandler.on("press", () => {
+    const archivePrompt = archivePasswordPromptSignal();
+    if (archivePrompt !== null) {
+      if (!archivePrompt.submitting) {
+        cancelArchivePassword();
+      }
+      return true;
+    }
+    const categoryPrompt = importCategoryPromptSignal();
+    if (categoryPrompt !== null) {
+      if (!categoryPrompt.submitting) {
+        cancelImportCategoryPrompt();
+      }
+      return true;
+    }
+    if (searchOpenSignal()) {
+      searchOpenSignal.set(false);
+      return true;
+    }
+    if (viewerSignal() !== null) {
+      engine.closeViewer();
+      return true;
+    }
+    if (addSheetOpenSignal()) {
+      addSheetOpenSignal.set(false);
+      return true;
+    }
+    if (activeTabSignal() === "categories" && categoryDetailSignal() !== null) {
+      closeCategoryDetail();
+      return true;
+    }
+    if (activeTabSignal() === "settings" && settingsSubPageSignal() !== null) {
+      closeSettingsSubPage();
+      return true;
+    }
+    return false;
+  });
+
   cleanup(() => {
+    offBack();
+    stopTabAnim();
     if (remountTimer !== undefined) {
       clearTimeout(remountTimer);
     }
@@ -505,7 +675,15 @@ export function Surface() {
         </If>
 
         {/* Main content area */}
-        <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative", overflow: "hidden" }}>
+        <View
+          style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative", overflow: "hidden" }}
+          onLayout={(e) => {
+            const w = e.bounds.size.width;
+            if (w > 0 && w !== contentWidth()) {
+              contentWidth.set(w);
+            }
+          }}
+        >
           {/* Keep Home mounted with real layout bounds (never display: "none" / View.GONE)
               so switching tabs preserves grid scroll/zoom and Android ImageViews never skip layout. */}
           <View
@@ -516,19 +694,42 @@ export function Surface() {
               right: 0,
               bottom: 0,
               flexDirection: "column",
-              transform: [{ translateX: activeTabSignal() === "home" ? 0 : -99999 }],
-              pointerEvents: activeTabSignal() === "home" ? "auto" : "none",
+              ...tabLayerStyle("home"),
             }}
           >
             <HomePage />
           </View>
 
-          <If when={activeTabSignal() === "categories"}>
-            <CategoriesPage />
+          <If when={activeTabSignal() === "categories" || leavingTab() === "categories"}>
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+                flexDirection: "column",
+                ...tabLayerStyle("categories"),
+              }}
+            >
+              <CategoriesPage />
+            </View>
           </If>
 
-          <If when={activeTabSignal() === "settings"}>
-            <SettingsPage />
+          <If when={activeTabSignal() === "settings" || leavingTab() === "settings"}>
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+                flexDirection: "column",
+                ...tabLayerStyle("settings"),
+              }}
+            >
+              <SettingsPage />
+            </View>
           </If>
         </View>
 
@@ -552,6 +753,7 @@ export function Surface() {
       <If when={searchOpenSignal()}>
         <HomeSearchOverlay />
       </If>
+      <ImportCategoryDialog />
       <ArchivePasswordDialog />
     </View>
   );

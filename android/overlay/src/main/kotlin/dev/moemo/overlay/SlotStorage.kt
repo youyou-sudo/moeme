@@ -8,6 +8,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Writes, replaces, and refreshes single-slot sticker images inside `<pickedTreeUri>/slot/`
@@ -17,6 +18,7 @@ import java.io.FileInputStream
 object SlotStorage {
     private const val TAG = "SlotStorage"
     private const val SLOT_DIR_NAME = "slot"
+    private val slotDocIdCache = ConcurrentHashMap<String, String>()
 
     private data class ChildEntry(
         val docId: String,
@@ -65,23 +67,13 @@ object SlotStorage {
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
 
-        // Find or create `<treeUri>/slot` directory.
-        val rootChildren = listChildren(context, treeUri, rootDocId)
-        val existingSlotDir = rootChildren.firstOrNull {
-            it.mimeType == DocumentsContract.Document.MIME_TYPE_DIR &&
-                it.displayName.equals(SLOT_DIR_NAME, ignoreCase = true)
-        }
-        val slotDocId = if (existingSlotDir != null) {
-            existingSlotDir.docId
-        } else {
-            val createdUri = DocumentsContract.createDocument(
-                cr,
-                rootDocUri,
-                DocumentsContract.Document.MIME_TYPE_DIR,
-                SLOT_DIR_NAME,
-            ) ?: throw IllegalStateException("无法在所选目录中创建 slot 文件夹（请检查目录写入权限）")
-            DocumentsContract.getDocumentId(createdUri)
-        }
+        val (slotDocId, slotChildren) = resolveSlotDirAndChildren(
+            context = context,
+            treeUriStr = treeUriStr,
+            treeUri = treeUri,
+            rootDocId = rootDocId,
+            rootDocUri = rootDocUri,
+        )
         val slotDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, slotDocId)
 
         val ext = srcFile.extension
@@ -92,7 +84,6 @@ object SlotStorage {
         val mimeType = mimeTypeForExt(ext)
         val targetName = "${sanitizeKey(stickerKey)}.$ext"
 
-        val slotChildren = listChildren(context, treeUri, slotDocId)
         var existingTarget: ChildEntry? = null
         val scanPaths = mutableListOf<String>()
 
@@ -164,6 +155,45 @@ object SlotStorage {
         return JSONObject()
             .put("status", status)
             .put("path", finalRealPath ?: finalDocId)
+    }
+
+    private fun resolveSlotDirAndChildren(
+        context: Context,
+        treeUriStr: String,
+        treeUri: Uri,
+        rootDocId: String,
+        rootDocUri: Uri,
+    ): Pair<String, List<ChildEntry>> {
+        val cachedDocId = slotDocIdCache[treeUriStr]
+        if (cachedDocId != null) {
+            try {
+                val children = listChildren(context, treeUri, cachedDocId)
+                return cachedDocId to children
+            } catch (t: Throwable) {
+                Log.w(TAG, "Cached slotDocId invalidated, falling back to root scan: ${t.message}")
+                slotDocIdCache.remove(treeUriStr, cachedDocId)
+            }
+        }
+
+        // Find or create `<treeUri>/slot` directory and cache its document ID.
+        val rootChildren = listChildren(context, treeUri, rootDocId)
+        val existingSlotDir = rootChildren.firstOrNull {
+            it.mimeType == DocumentsContract.Document.MIME_TYPE_DIR &&
+                it.displayName.equals(SLOT_DIR_NAME, ignoreCase = true)
+        }
+        val slotDocId = if (existingSlotDir != null) {
+            existingSlotDir.docId
+        } else {
+            val createdUri = DocumentsContract.createDocument(
+                context.contentResolver,
+                rootDocUri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                SLOT_DIR_NAME,
+            ) ?: throw IllegalStateException("无法在所选目录中创建 slot 文件夹（请检查目录写入权限）")
+            DocumentsContract.getDocumentId(createdUri)
+        }
+        slotDocIdCache[treeUriStr] = slotDocId
+        return slotDocId to listChildren(context, treeUri, slotDocId)
     }
 
     private fun listChildren(context: Context, treeUri: Uri, parentDocId: String): List<ChildEntry> {

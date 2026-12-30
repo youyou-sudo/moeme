@@ -33,9 +33,24 @@ struct PendingArchive {
     target_category_id: Option<String>,
 }
 
+enum PendingImport {
+    Images(Vec<PathBuf>),
+    Folder(PathBuf),
+}
+
 fn pending_archives() -> &'static Mutex<HashMap<String, PendingArchive>> {
     static MAP: OnceLock<Mutex<HashMap<String, PendingArchive>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pending_imports() -> &'static Mutex<HashMap<String, PendingImport>> {
+    static MAP: OnceLock<Mutex<HashMap<String, PendingImport>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_pending_import_id() -> String {
+    static IMPORT_SEQ: AtomicU64 = AtomicU64::new(1);
+    format!("imp_{}", IMPORT_SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
 async fn run_blocking<T: Send + 'static>(
@@ -141,6 +156,102 @@ fn resolve_explicit_target(
         return Err("目标分类不存在".into());
     };
     Ok(Some(found))
+}
+
+fn resolve_commit_target(
+    store: &LibraryStore,
+    target_category_id: &str,
+    target_category_name: &str,
+) -> Result<Option<(String, String)>, String> {
+    let id_trimmed = target_category_id.trim();
+    if id_trimmed == "uncategorized" {
+        return Ok(None);
+    }
+    if !id_trimmed.is_empty() {
+        return resolve_explicit_target(store, id_trimmed);
+    }
+    let name_trimmed = target_category_name.trim();
+    if !name_trimmed.is_empty() {
+        return Ok(Some(find_or_create_category(store, name_trimmed)?));
+    }
+    Ok(None)
+}
+
+fn import_images_paths_with_target(
+    store: &LibraryStore,
+    picked: &[PathBuf],
+    target_cat: Option<(String, String)>,
+) -> Result<ImportOutcome, String> {
+    let mut outcome = ImportOutcome::ok();
+    if let Some((ref cat_id, ref cat_name)) = target_cat {
+        outcome.category_id = Some(cat_id.clone());
+        outcome.category_name = Some(cat_name.clone());
+    }
+    let mut batch = Vec::with_capacity(picked.len());
+    for path in picked {
+        let fname = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "image".into());
+        match std::fs::read(path) {
+            Ok(bytes) => batch.push(BatchMediaInput {
+                filename: fname,
+                bytes,
+            }),
+            Err(e) => outcome.errors.push(format!("{fname}: 读取失败 ({e})")),
+        }
+    }
+    ingest_batch_parallel(
+        store,
+        batch,
+        target_cat.as_ref().map(|(id, _)| id.as_str()),
+        target_cat.is_some(),
+        &mut outcome,
+    )?;
+    if outcome.imported > 0 || outcome.updated > 0 {
+        notify_library_changed(store);
+    }
+    Ok(outcome)
+}
+
+fn import_folder_path_with_target(
+    store: &LibraryStore,
+    folder: &Path,
+    target_cat: Option<(String, String)>,
+    created_category_implied: bool,
+) -> Result<ImportOutcome, String> {
+    let files = collect_folder_media_files(folder);
+    let mut outcome = ImportOutcome::ok();
+    if let Some((ref cat_id, ref cat_name)) = target_cat {
+        outcome.category_id = Some(cat_id.clone());
+        outcome.category_name = Some(cat_name.clone());
+    }
+
+    let mut batch = Vec::with_capacity(files.len());
+    for file_path in &files {
+        let fname = file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "image".into());
+        match std::fs::read(file_path) {
+            Ok(bytes) => batch.push(BatchMediaInput {
+                filename: fname,
+                bytes,
+            }),
+            Err(e) => outcome.errors.push(format!("{fname}: 读取失败 ({e})")),
+        }
+    }
+    ingest_batch_parallel(
+        store,
+        batch,
+        target_cat.as_ref().map(|(id, _)| id.as_str()),
+        target_cat.is_some(),
+        &mut outcome,
+    )?;
+    if outcome.imported > 0 || outcome.updated > 0 || created_category_implied {
+        notify_library_changed(store);
+    }
+    Ok(outcome)
 }
 
 fn import_folder_path(
@@ -422,6 +533,52 @@ fn notify_media_scanner(paths: &[String]) {
     }
 }
 
+fn normalize_slot_target_ext(fmt: &str) -> Option<&'static str> {
+    match fmt.trim().to_ascii_lowercase().as_str() {
+        "gif" => Some("gif"),
+        "png" => Some("png"),
+        "jpeg" | "jpg" | "jpge" => Some("jpg"),
+        "webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+fn slot_cache_dir() -> PathBuf {
+    library_store()
+        .ok()
+        .and_then(|s| s.media_root().parent().map(|p| p.join("slot_cache")))
+        .unwrap_or_else(|| std::env::temp_dir().join("moemo_slot_cache"))
+}
+
+fn prune_slot_cache(cache_dir: &Path, max_entries: usize) {
+    let Ok(read_dir) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, SystemTime)> = read_dir
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
+            let mtime = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((p, mtime))
+        })
+        .collect();
+    if entries.len() <= max_entries {
+        return;
+    }
+    entries.sort_by_key(|(_, mtime)| *mtime);
+    let remove_count = entries.len().saturating_sub(max_entries);
+    for (path, _) in entries.into_iter().take(remove_count) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 fn save_image_to_slot(
     folder_path: &str,
     source_path: &str,
@@ -433,46 +590,70 @@ fn save_image_to_slot(
         return Err("请先在设置中选择图片保存目录".into());
     }
     let src = PathBuf::from(source_path.trim());
-    if !src.is_file() {
+    let src_meta = std::fs::metadata(&src).map_err(|_| "源图片文件不存在".to_string())?;
+    if !src_meta.is_file() {
         return Err("源图片文件不存在".into());
     }
 
-    let mut temp_converted: Option<PathBuf> = None;
     let effective_src: PathBuf = if let Some(fmt) = target_format
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let source_bytes =
-            std::fs::read(&src).map_err(|e| format!("读取源图片失败: {e}"))?;
-        let (converted, ext) =
-            convert::convert_media_for_slot(&source_bytes, source_path.trim(), fmt)?;
-        if let Some(bytes) = converted {
-            let tmp_dir = library_store()
-                .ok()
-                .and_then(|s| s.media_root().parent().map(|p| p.join("tmp")))
-                .unwrap_or_else(std::env::temp_dir);
-            let _ = std::fs::create_dir_all(&tmp_dir);
-            let tmp_path = tmp_dir.join(format!(
-                "slot_conv_{}_{}.{ext}",
+        let target_ext = normalize_slot_target_ext(fmt);
+        let cache_path = target_ext.map(|ext| {
+            slot_cache_dir().join(format!(
+                "{}_{}.{ext}",
                 sanitize_slot_key(sticker_key),
-                db::now_ms()
-            ));
-            std::fs::write(&tmp_path, &bytes)
-                .map_err(|e| format!("写入临时转换文件失败: {e}"))?;
-            temp_converted = Some(tmp_path.clone());
-            tmp_path
+                src_meta.len()
+            ))
+        });
+
+        if let Some(ref cached) = cache_path
+            && cached
+                .metadata()
+                .map(|m| m.is_file() && m.len() > 0)
+                .unwrap_or(false)
+        {
+            let _ = touch_file_now(cached);
+            cached.clone()
         } else {
-            src.clone()
+            let source_bytes =
+                std::fs::read(&src).map_err(|e| format!("读取源图片失败: {e}"))?;
+            let (converted, ext) =
+                convert::convert_media_for_slot(&source_bytes, source_path.trim(), fmt)?;
+            if let Some(bytes) = converted {
+                let cache_dir = slot_cache_dir();
+                let _ = std::fs::create_dir_all(&cache_dir);
+                let final_path = cache_path.unwrap_or_else(|| {
+                    cache_dir.join(format!(
+                        "{}_{}.{ext}",
+                        sanitize_slot_key(sticker_key),
+                        src_meta.len()
+                    ))
+                });
+                let tmp_path = cache_dir.join(format!(
+                    ".tmp_{}_{}.{ext}",
+                    sanitize_slot_key(sticker_key),
+                    db::now_ms()
+                ));
+                std::fs::write(&tmp_path, &bytes)
+                    .map_err(|e| format!("写入转换缓存文件失败: {e}"))?;
+                if std::fs::rename(&tmp_path, &final_path).is_err() {
+                    let _ = std::fs::remove_file(&final_path);
+                    std::fs::rename(&tmp_path, &final_path)
+                        .map_err(|e| format!("保存转换缓存文件失败: {e}"))?;
+                }
+                prune_slot_cache(&cache_dir, 200);
+                final_path
+            } else {
+                src.clone()
+            }
         }
     } else {
         src.clone()
     };
 
-    let result = save_prepared_file_to_slot(base_trimmed, &effective_src, sticker_key);
-    if let Some(tmp) = temp_converted {
-        let _ = std::fs::remove_file(tmp);
-    }
-    result
+    save_prepared_file_to_slot(base_trimmed, &effective_src, sticker_key)
 }
 
 fn save_prepared_file_to_slot(
@@ -583,6 +764,82 @@ impl MediaLibrary {
         .await
     }
 
+    /// Opens the native single-image picker, converts the selected image into a crisp square
+    /// RGBA PNG stored inside `<dataDir>/floating_icon_<ts>.png` (so both Android `BallView`
+    /// and NSH `<Image>` can read it persistently), cleans up older icon files and Android
+    /// picker caches, and returns the saved path (or `""` if cancelled).
+    pub async fn pick_floating_icon() -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        let dialog = file_dialog();
+        #[cfg(not(target_os = "android"))]
+        let dialog = file_dialog().filter(FileFilter::new(
+            "图片",
+            ["png", "jpg", "jpeg", "jpge", "webp", "gif", "avif"],
+        ));
+
+        let Some(path) = dialog
+            .open_file()
+            .await
+            .map_err(|e| format!("无法打开图片选择器: {e}"))?
+        else {
+            return Ok(String::new());
+        };
+
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let fname = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "icon.png".into());
+            let read_res = std::fs::read(&path);
+            cleanup_android_picked(std::slice::from_ref(&path));
+            let bytes = read_res.map_err(|e| format!("读取所选图片失败: {e}"))?;
+            let png_bytes = convert::encode_floating_icon_png(&bytes, &fname)?;
+
+            let target_name = format!("floating_icon_{}.png", db::now_ms());
+            let target_path = store.root.join(&target_name);
+            let tmp_path = store.root.join(format!(".{target_name}.tmp"));
+            std::fs::write(&tmp_path, &png_bytes)
+                .map_err(|e| format!("写入悬浮球图标失败: {e}"))?;
+            if let Err(e) = std::fs::rename(&tmp_path, &target_path) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!("保存悬浮球图标失败: {e}"));
+            }
+
+            if let Ok(entries) = std::fs::read_dir(&store.root) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("floating_icon_")
+                        && name.ends_with(".png")
+                        && name != target_name
+                    {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+
+            Ok(target_path.to_string_lossy().into_owned())
+        })
+        .await
+    }
+
+    /// Deletes any persisted custom floating ball icon files in `<dataDir>`.
+    pub async fn clear_floating_icon() -> Result<bool, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            if let Ok(entries) = std::fs::read_dir(&store.root) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("floating_icon_") && name.ends_with(".png") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+            Ok(true)
+        })
+        .await
+    }
+
     /// Opens the system folder picker to choose the persistent directory whose `slot` subfolder
     /// receives images tapped in the floating window. Returns `""` if cancelled.
     pub async fn pick_slot_folder() -> Result<String, String> {
@@ -642,6 +899,164 @@ impl MediaLibrary {
     /// directly into the specified category ID (or Uncategorized when `"uncategorized"`).
     pub async fn import_folder_to(target_category_id: String) -> Result<String, String> {
         run_import_folder(Some(target_category_id)).await
+    }
+
+    /// Opens the multi-file image picker without importing yet, storing picked paths under a
+    /// `pendingId` so the UI can ask the user which category to save them into.
+    pub async fn pick_images_pending() -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        let dialog = file_dialog();
+        #[cfg(not(target_os = "android"))]
+        let dialog = file_dialog().filter(FileFilter::new(
+            "图片与动图",
+            ["png", "jpg", "jpeg", "jpge", "gif", "webm", "webp", "avif"],
+        ));
+
+        let picked = dialog
+            .open_files()
+            .await
+            .map_err(|e| format!("无法打开图片选择器: {e}"))?;
+        if picked.is_empty() {
+            return serde_json::to_string(&serde_json::json!({ "status": "cancelled" }))
+                .map_err(|e| e.to_string());
+        }
+
+        let count = picked.len();
+        let pid = next_pending_import_id();
+        if let Ok(mut map) = pending_imports().lock() {
+            map.insert(pid.clone(), PendingImport::Images(picked));
+        }
+        serde_json::to_string(&serde_json::json!({
+            "status": "picked",
+            "pendingId": pid,
+            "kind": "images",
+            "count": count,
+        }))
+        .map_err(|e| e.to_string())
+    }
+
+    /// Opens the system folder picker without importing yet, storing the picked folder and its
+    /// display name under a `pendingId` so the UI can ask the user which category to save into.
+    pub async fn pick_folder_pending() -> Result<String, String> {
+        let Some(folder) = file_dialog()
+            .open_folder()
+            .await
+            .map_err(|e| format!("无法打开文件夹选择器: {e}"))?
+        else {
+            return serde_json::to_string(&serde_json::json!({ "status": "cancelled" }))
+                .map_err(|e| e.to_string());
+        };
+
+        let folder_name = folder_category_name(&folder);
+        let pid = next_pending_import_id();
+        if let Ok(mut map) = pending_imports().lock() {
+            map.insert(pid.clone(), PendingImport::Folder(folder));
+        }
+        serde_json::to_string(&serde_json::json!({
+            "status": "picked",
+            "pendingId": pid,
+            "kind": "folder",
+            "folderName": folder_name,
+        }))
+        .map_err(|e| e.to_string())
+    }
+
+    /// Commits a pending image/folder import into either an explicit `target_category_id`
+    /// (`"uncategorized"` or DB category ID) or a category created/matched by `target_category_name`.
+    pub async fn commit_pending_import(
+        pending_id: String,
+        target_category_id: String,
+        target_category_name: String,
+    ) -> Result<String, String> {
+        let pending = {
+            let mut map = pending_imports().lock().map_err(|e| e.to_string())?;
+            map.remove(&pending_id)
+        };
+        let Some(entry) = pending else {
+            return Err("待导入会话已过期，请重新选择".into());
+        };
+
+        let store = library_store()?.clone();
+        run_blocking(move || match entry {
+            PendingImport::Images(picked) => {
+                let target_cat =
+                    resolve_commit_target(&store, &target_category_id, &target_category_name)?;
+                let res = import_images_paths_with_target(&store, &picked, target_cat);
+                cleanup_android_picked(&picked);
+                Ok(res?.to_json())
+            }
+            PendingImport::Folder(path) => {
+                let created_implied = target_category_id.trim().is_empty()
+                    && !target_category_name.trim().is_empty();
+                let target_cat =
+                    resolve_commit_target(&store, &target_category_id, &target_category_name)?;
+                let res = import_folder_path_with_target(&store, &path, target_cat, created_implied);
+                cleanup_android_picked(std::slice::from_ref(&path));
+                Ok(res?.to_json())
+            }
+        })
+        .await
+    }
+
+    /// Cancels a pending image/folder import session and cleans up any Android picker cache copies.
+    pub async fn cancel_pending_import(pending_id: String) -> Result<bool, String> {
+        let removed = {
+            let mut map = pending_imports().lock().map_err(|e| e.to_string())?;
+            map.remove(&pending_id)
+        };
+        match removed {
+            Some(PendingImport::Images(paths)) => {
+                cleanup_android_picked(&paths);
+                Ok(true)
+            }
+            Some(PendingImport::Folder(path)) => {
+                cleanup_android_picked(std::slice::from_ref(&path));
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Consumes any image(s) shared to `moemo` from another Android app via `ACTION_SEND` /
+    /// `ACTION_SEND_MULTIPLE` and registers them as a pending image import session (`pendingId`)
+    /// so the UI can open the category picker dialog and save them.
+    pub async fn take_shared_images_pending() -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            let raw = crate::android::take_pending_shared_images()?;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return serde_json::to_string(&serde_json::json!({ "status": "none" }))
+                    .map_err(|e| e.to_string());
+            }
+            let parsed: Vec<String> = serde_json::from_str(trimmed).unwrap_or_default();
+            let paths: Vec<PathBuf> = parsed
+                .into_iter()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .collect();
+            if paths.is_empty() {
+                return serde_json::to_string(&serde_json::json!({ "status": "none" }))
+                    .map_err(|e| e.to_string());
+            }
+            let count = paths.len();
+            let pid = next_pending_import_id();
+            if let Ok(mut map) = pending_imports().lock() {
+                map.insert(pid.clone(), PendingImport::Images(paths));
+            }
+            serde_json::to_string(&serde_json::json!({
+                "status": "picked",
+                "pendingId": pid,
+                "kind": "images",
+                "count": count,
+            }))
+            .map_err(|e| e.to_string())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            serde_json::to_string(&serde_json::json!({ "status": "none" }))
+                .map_err(|e| e.to_string())
+        }
     }
 
     /// Opens the archive picker (`.zip`, `.7z`, `.rar`).

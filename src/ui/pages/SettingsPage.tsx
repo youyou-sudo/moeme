@@ -1,7 +1,8 @@
 // Material 3 Expressive Settings page for appearance, language, floating window, grid diagnostics, and app info.
 
-import { accentColor, effect, Image, lifecycle, platform, signal, Text, token, View } from "nsh";
+import { accentColor, cleanup, effect, Image, lifecycle, platform, signal, Text, token, View } from "nsh";
 import { ColorArea, ColorPicker, ColorSlider, ColorSwatch } from "nsh/base";
+import { BackHandler } from "nsh/mobile";
 import {
   AppBar,
   Button,
@@ -25,6 +26,8 @@ import {
   type SliderValue,
 } from "nsh-m3";
 import {
+  ADD_PHOTO_ALTERNATE,
+  ANIMATION,
   ARROW_BACK,
   ARROW_DROP_DOWN,
   CHECK,
@@ -33,6 +36,7 @@ import {
   COLORIZE,
   CONTRAST,
   DRIVE_FOLDER_UPLOAD,
+  FORMAT_SIZE,
   GRID_VIEW,
   INFO,
   PALETTE,
@@ -57,10 +61,17 @@ import {
 } from "../../library/store";
 import {
   colorModeSignal,
+  customFontScaleSignal,
   floatingCloseOnOutsideSignal,
+  FONT_SCALE_MAX,
+  FONT_SCALE_MIN,
+  fontScaleModeSignal,
+  previewCustomFontScale,
   saveColorMode,
+  saveCustomFontScale,
   saveCustomSeedColor,
   saveFloatingCloseOnOutside,
+  saveFontScaleMode,
   saveLang,
   savePerfOverlay,
   saveScheme,
@@ -68,11 +79,15 @@ import {
   saveSlotFolder,
   saveSlotSaveFormat,
   saveSyncColumns,
+  saveTabAnimation,
   slotFolderSignal,
   slotSaveFormatSignal,
   syncColumnsSignal,
+  tabAnimationSignal,
   type ColorMode,
+  type FontScaleMode,
   type SlotSaveFormat,
+  type TabAnimation,
 } from "../../settings/store";
 import {
   canDrawFloatingOverlay,
@@ -87,15 +102,18 @@ import {
   floatingRadiusSignal,
   floatingRunningSignal,
   floatingSizeSignal,
+  pickFloatingIcon,
   previewFloating,
   refreshFloatingRunning,
   requestFloatingPermission,
+  resetFloatingIcon,
   saveFloatingRadius,
   saveFloatingSize,
   startFloatingOverlay,
   stopFloatingOverlay,
 } from "../../overlay/floating";
 import { DragScroll } from "../components/DragScroll";
+import { SubPagePushStack } from "../components/SubPagePushStack";
 import {
   closeSettingsSubPage,
   customSeedColorSignal,
@@ -106,6 +124,8 @@ import {
 } from "../state";
 
 const COLOR_MODES: readonly ColorMode[] = ["system", "light", "dark"];
+const TAB_ANIMATIONS: readonly TabAnimation[] = ["slide", "fade"];
+const FONT_SCALE_MODES: readonly FontScaleMode[] = ["system", "custom"];
 
 const SCHEMES: readonly SchemeVariant[] = [
   "vibrant",
@@ -183,6 +203,7 @@ function schemeLabel(scheme: SchemeVariant): string {
 function FloatingSettingsSubPage() {
   const pendingPermission = signal(false);
   const busy = signal(false);
+  const iconBusy = signal(false);
   const statusMessage = signal("");
   const localSize = signal(floatingSizeSignal());
   const localRadius = signal(floatingRadiusSignal());
@@ -276,6 +297,34 @@ function FloatingSettingsSubPage() {
     const next = typeof value === "number" ? clampFloatingRadius(value) : localRadius();
     localRadius.set(next);
     void saveFloatingRadius(next);
+  };
+
+  const handleChooseIcon = async (): Promise<void> => {
+    if (iconBusy()) return;
+    iconBusy.set(true);
+    try {
+      const picked = await pickFloatingIcon();
+      if (picked) {
+        statusMessage.set(strings(langSignal()).floatingIconUpdated);
+      }
+    } catch (e) {
+      statusMessage.set(strings(langSignal()).floatingIconPickFailed(String(e)));
+    } finally {
+      iconBusy.set(false);
+    }
+  };
+
+  const handleResetIcon = async (): Promise<void> => {
+    if (iconBusy()) return;
+    iconBusy.set(true);
+    try {
+      await resetFloatingIcon();
+      statusMessage.set(strings(langSignal()).floatingIconResetDone);
+    } catch (e) {
+      statusMessage.set(strings(langSignal()).floatingIconPickFailed(String(e)));
+    } finally {
+      iconBusy.set(false);
+    }
   };
 
   return (
@@ -389,32 +438,123 @@ function FloatingSettingsSubPage() {
           >
             <View
               testID="settings-floating-preview-ball"
+              role="button"
+              accessibilityLabel={strings(langSignal()).floatingIconChoose}
+              onPress={() => void handleChooseIcon()}
               style={{
                 width: previewDiameter(),
                 height: previewDiameter(),
                 borderRadius: previewCornerRadius(),
                 overflow: "hidden",
-                backgroundColor: "#7C3AED",
+                backgroundColor: floatingIconSignal() !== "" ? "#F4EFFA" : "#A78BFA",
+                borderWidth: 1.5,
+                borderColor: "rgba(255,255,255,0.55)",
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
               <If when={floatingIconSignal() !== ""}>
                 <Image
+                  testID="settings-floating-preview-image"
                   src={floatingIconSignal()}
                   style={{ width: "100%", height: "100%", objectFit: "cover" }}
                 />
               </If>
               <If when={floatingIconSignal() === ""}>
-                <Text
+                <View
                   style={{
-                    color: "#FFFFFF",
-                    fontSize: Math.round(previewDiameter() * 0.45),
-                    fontWeight: "700",
+                    width: "100%",
+                    height: "100%",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: "#A78BFA",
                   }}
                 >
-                  ☺
-                </Text>
+                  {/* Soft warm-pink top-left glow */}
+                  <View
+                    style={{
+                      position: "absolute",
+                      top: -Math.round(previewDiameter() * 0.28),
+                      left: -Math.round(previewDiameter() * 0.28),
+                      width: Math.round(previewDiameter() * 0.92),
+                      height: Math.round(previewDiameter() * 0.92),
+                      borderRadius: Math.round(previewDiameter() * 0.46),
+                      backgroundColor: "rgba(255,133,184,0.82)",
+                    }}
+                  />
+                  {/* Cute white peeled sticker card matching Android BallView */}
+                  <View
+                    style={{
+                      width: Math.round(previewDiameter() * 0.56),
+                      height: Math.round(previewDiameter() * 0.56),
+                      borderRadius: Math.max(6, Math.round(previewDiameter() * 0.14)),
+                      backgroundColor: "#FFFFFF",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      transform: [{ rotate: "-7deg" }],
+                    }}
+                  >
+                    {/* Folded lilac bottom-right sticker corner */}
+                    <View
+                      style={{
+                        position: "absolute",
+                        right: 0,
+                        bottom: 0,
+                        width: Math.max(6, Math.round(previewDiameter() * 0.16)),
+                        height: Math.max(6, Math.round(previewDiameter() * 0.16)),
+                        borderTopLeftRadius: Math.max(3, Math.round(previewDiameter() * 0.06)),
+                        backgroundColor: "#D8CCFF",
+                      }}
+                    />
+                    {/* Minimalist kawaii eyes */}
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: Math.max(4, Math.round(previewDiameter() * 0.11)),
+                        marginBottom: Math.max(1, Math.round(previewDiameter() * 0.04)),
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: Math.max(3, Math.round(previewDiameter() * 0.08)),
+                          height: Math.max(4, Math.round(previewDiameter() * 0.095)),
+                          borderRadius: 99,
+                          backgroundColor: "#4C1D95",
+                        }}
+                      />
+                      <View
+                        style={{
+                          width: Math.max(3, Math.round(previewDiameter() * 0.08)),
+                          height: Math.max(4, Math.round(previewDiameter() * 0.095)),
+                          borderRadius: 99,
+                          backgroundColor: "#4C1D95",
+                        }}
+                      />
+                    </View>
+                    {/* Soft blush + tiny smile */}
+                    <View
+                      style={{
+                        width: Math.max(5, Math.round(previewDiameter() * 0.12)),
+                        height: Math.max(2, Math.round(previewDiameter() * 0.045)),
+                        borderRadius: 99,
+                        backgroundColor: "#FF7EB6",
+                      }}
+                    />
+                  </View>
+                  {/* Top-right sparkle dot */}
+                  <View
+                    style={{
+                      position: "absolute",
+                      top: Math.round(previewDiameter() * 0.14),
+                      right: Math.round(previewDiameter() * 0.14),
+                      width: Math.max(5, Math.round(previewDiameter() * 0.11)),
+                      height: Math.max(5, Math.round(previewDiameter() * 0.11)),
+                      borderRadius: 99,
+                      backgroundColor: "#FFFBEB",
+                    }}
+                  />
+                </View>
               </If>
             </View>
             <Text
@@ -431,6 +571,72 @@ function FloatingSettingsSubPage() {
               )}
             </Text>
           </View>
+
+          {/* Custom Floating Ball Icon Picker */}
+          <View style={{ gap: 8 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}>
+                <Icon source={ADD_PHOTO_ALTERNATE} size={18} color="primary" />
+                <Text
+                  style={{
+                    ...M3.typography("titleSmall"),
+                    color: token("m3-on-surface"),
+                  }}
+                >
+                  {strings(langSignal()).floatingIcon}
+                </Text>
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <If when={floatingIconSignal() !== ""}>
+                  <Button
+                    testID="settings-floating-icon-reset"
+                    variant="text"
+                    size="extraSmall"
+                    shape="round"
+                    disabled={iconBusy()}
+                    onPress={() => void handleResetIcon()}
+                  >
+                    <Text style={M3.typography("labelMedium")}>
+                      {strings(langSignal()).floatingIconReset}
+                    </Text>
+                  </Button>
+                </If>
+                <Button
+                  testID="settings-floating-icon-choose"
+                  variant="tonal"
+                  size="extraSmall"
+                  shape="round"
+                  disabled={iconBusy()}
+                  onPress={() => void handleChooseIcon()}
+                >
+                  <Text style={M3.typography("labelMediumEmphasized")}>
+                    {floatingIconSignal() !== ""
+                      ? strings(langSignal()).floatingIconChange
+                      : strings(langSignal()).floatingIconChoose}
+                  </Text>
+                </Button>
+              </View>
+            </View>
+            <Text
+              style={{
+                ...M3.typography("bodySmall"),
+                color: token("m3-on-surface-variant"),
+              }}
+            >
+              {floatingIconSignal() !== ""
+                ? strings(langSignal()).floatingIconCustomDesc
+                : strings(langSignal()).floatingIconDefaultDesc}
+            </Text>
+          </View>
+
+          <Divider />
 
           {/* Floating Ball Size Slider (44–96 dp) */}
           <View style={{ gap: 6 }}>
@@ -844,10 +1050,49 @@ function StorageSettingsSubPage() {
   );
 }
 
+function tabAnimationLabel(mode: TabAnimation): string {
+  const s = strings(langSignal());
+  return mode === "fade" ? s.tabAnimationFade : s.tabAnimationSlide;
+}
+
+function fontScaleModeLabel(mode: FontScaleMode): string {
+  const s = strings(langSignal());
+  return mode === "custom" ? s.textScaleCustom : s.textScaleSystem;
+}
+
 function ThemeSettingsSubPage() {
   const customDialogOpen = signal(false);
   const draftCustomColor = signal(customSeedColorSignal());
   const draftHexText = signal(customSeedColorSignal());
+  const localFontScalePct = signal(Math.round(customFontScaleSignal() * 100));
+
+  const offBack = BackHandler.on("press", () => {
+    if (customDialogOpen()) {
+      customDialogOpen.set(false);
+      return true;
+    }
+    return false;
+  });
+  cleanup(offBack);
+
+  effect(() => {
+    const pct = Math.round(customFontScaleSignal() * 100);
+    if (localFontScalePct() !== pct) {
+      localFontScalePct.set(pct);
+    }
+  });
+
+  const handleFontScaleChange = (value: SliderValue): void => {
+    const pct = Math.round(typeof value === "number" ? value : value[0]);
+    localFontScalePct.set(pct);
+    previewCustomFontScale(pct / 100);
+  };
+
+  const handleFontScaleCommit = (value: SliderValue): void => {
+    const pct = Math.round(typeof value === "number" ? value : value[0]);
+    localFontScalePct.set(pct);
+    void saveCustomFontScale(pct / 100);
+  };
 
   const openCustomColorDialog = (): void => {
     const initial =
@@ -1217,6 +1462,140 @@ function ThemeSettingsSubPage() {
               </View>
             </DragScroll>
           </View>
+
+          <Divider />
+
+          {/* Row 4: Tab Animation selector ("Slide" / "Fade") */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
+              <Icon source={ANIMATION} size={20} color="primary" />
+              <Text
+                style={{
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface"),
+                }}
+              >
+                {strings(langSignal()).tabAnimation}
+              </Text>
+            </View>
+            <DragScroll
+              horizontal
+              scrollbar={false}
+              style={{ flexShrink: 1 }}
+              contentStyle={{ flexDirection: "row", alignItems: "center" }}
+            >
+              <ButtonGroup
+                testID="settings-tab-animation"
+                variant="connected"
+                size="extraSmall"
+              >
+                {TAB_ANIMATIONS.map((mode) => (
+                  <ButtonGroupItem
+                    testID={`settings-tab-animation-${mode}`}
+                    label={tabAnimationLabel(mode)}
+                    selected={tabAnimationSignal() === mode}
+                    onPress={() => void saveTabAnimation(mode)}
+                  />
+                ))}
+              </ButtonGroup>
+            </DragScroll>
+          </View>
+
+          <Divider />
+
+          {/* Row 5: Text Scale selector ("System" / "Custom" with slider) */}
+          <View style={{ gap: 10 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                <Icon source={FORMAT_SIZE} size={20} color="primary" />
+                <Text
+                  style={{
+                    ...M3.typography("titleSmall"),
+                    color: token("m3-on-surface"),
+                  }}
+                >
+                  {strings(langSignal()).textScale}
+                </Text>
+              </View>
+              <DragScroll
+                horizontal
+                scrollbar={false}
+                style={{ flexShrink: 1 }}
+                contentStyle={{ flexDirection: "row", alignItems: "center" }}
+              >
+                <ButtonGroup
+                  testID="settings-text-scale-mode"
+                  variant="connected"
+                  size="extraSmall"
+                >
+                  {FONT_SCALE_MODES.map((mode) => (
+                    <ButtonGroupItem
+                      testID={`settings-text-scale-mode-${mode}`}
+                      label={fontScaleModeLabel(mode)}
+                      selected={fontScaleModeSignal() === mode}
+                      onPress={() => void saveFontScaleMode(mode)}
+                    />
+                  ))}
+                </ButtonGroup>
+              </DragScroll>
+            </View>
+
+            <If when={fontScaleModeSignal() === "custom"}>
+              <View style={{ gap: 6 }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      ...M3.typography("bodySmall"),
+                      color: token("m3-on-surface-variant"),
+                    }}
+                  >
+                    {strings(langSignal()).textScaleDesc}
+                  </Text>
+                  <Text
+                    testID="settings-text-scale-value"
+                    style={{
+                      ...M3.typography("labelMediumEmphasized"),
+                      color: token("m3-primary"),
+                      fontVariant: ["tabular-nums"],
+                    }}
+                  >
+                    {localFontScalePct()}%
+                  </Text>
+                </View>
+                <Slider
+                  testID="settings-text-scale-slider"
+                  accessibilityLabel={strings(langSignal()).textScale}
+                  min={Math.round(FONT_SCALE_MIN * 100)}
+                  max={Math.round(FONT_SCALE_MAX * 100)}
+                  step={5}
+                  value={localFontScalePct()}
+                  onChange={(e) => handleFontScaleChange(e.value)}
+                  onChangeEnd={(e) => handleFontScaleCommit(e.value)}
+                />
+              </View>
+            </If>
+          </View>
         </Card>
       </DragScroll>
 
@@ -1427,20 +1806,19 @@ export function SettingsPage() {
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
-      <If when={activeSubPage() === "theme"}>
-        <ThemeSettingsSubPage />
-      </If>
-
-      <If when={activeSubPage() === "storage"}>
-        <StorageSettingsSubPage />
-      </If>
-
-      <If when={activeSubPage() === "floating"}>
-        <FloatingSettingsSubPage />
-      </If>
-
-      <If when={activeSubPage() === null}>
+    <SubPagePushStack
+      sub={activeSubPage}
+      renderSub={(sub) => {
+        switch (sub) {
+          case "theme":
+            return <ThemeSettingsSubPage />;
+          case "storage":
+            return <StorageSettingsSubPage />;
+          case "floating":
+            return <FloatingSettingsSubPage />;
+        }
+      }}
+      renderRoot={() => (
         <View style={{ flex: 1, backgroundColor: token("m3-surface") }}>
           <AppBar
             testID="settings-appbar"
@@ -1674,7 +2052,7 @@ export function SettingsPage() {
             </View>
           </DragScroll>
         </View>
-      </If>
-    </View>
+      )}
+    />
   );
 }

@@ -1256,17 +1256,20 @@ fn encode_rgba_to_jpeg(rgba: &[u8], width: u32, height: u32, quality: u8) -> Res
     Ok(out)
 }
 
-/// Encodes a single RGBA frame into a 1-frame highest-quality GIF (full resolution up to 2048px,
-/// NeuQuant samplefac = 1).
+/// Encodes a single RGBA frame into a 1-frame high-quality GIF (up to 2048px,
+/// strided 32K pixel NeuQuant training with samplefac = 5 for fast interactive export).
 fn encode_hq_static_gif(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     const HQ_STATIC_GIF_MAX_SIDE: u32 = 2048;
+    const MAX_TRAIN_PIXELS: usize = 32_768;
     let (nw, nh, buf) = resize_rgba(rgba, w, h, HQ_STATIC_GIF_MAX_SIDE)?;
     if nw > u32::from(u16::MAX) || nh > u32::from(u16::MAX) {
         return Err("GIF 转换尺寸超出上限".into());
     }
+    let pixel_count = (nw as usize) * (nh as usize);
     let has_alpha = buf.chunks_exact(4).any(|px| px[3] < 128);
-    let mut train_rgba = Vec::with_capacity(buf.len());
-    for px in buf.chunks_exact(4) {
+    let stride = (pixel_count / MAX_TRAIN_PIXELS).max(1);
+    let mut train_rgba = Vec::with_capacity(pixel_count.min(MAX_TRAIN_PIXELS) * 4);
+    for px in buf.chunks_exact(4).step_by(stride) {
         if px[3] >= 128 {
             train_rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
         }
@@ -1274,11 +1277,10 @@ fn encode_hq_static_gif(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> 
     if train_rgba.len() < 4 * 256 {
         train_rgba.resize(4 * 256, 128);
     }
-    let nq = color_quant::NeuQuant::new(1, 255, &train_rgba);
+    let nq = color_quant::NeuQuant::new(5, 255, &train_rgba);
     let mut palette = nq.color_map_rgb();
     palette.resize(768, 0);
 
-    let pixel_count = (nw as usize) * (nh as usize);
     let mut indexed = Vec::with_capacity(pixel_count);
     if has_alpha {
         for px in buf.chunks_exact(4) {
@@ -1313,7 +1315,7 @@ fn encode_hq_static_gif(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> 
     Ok(out)
 }
 
-/// Encodes all animation frames into a high-quality looping GIF using per-frame local palettes
+/// Encodes all animation frames into a looping GIF using a single shared global NeuQuant palette
 /// (255 colors + index 255 transparency) and preserving full resolution up to 1024px.
 fn encode_hq_animated_gif(frames: &[AnimFrame], w: u32, h: u32) -> Result<Vec<u8>, String> {
     if frames.is_empty() {
@@ -1323,38 +1325,44 @@ fn encode_hq_animated_gif(frames: &[AnimFrame], w: u32, h: u32) -> Result<Vec<u8
         return encode_hq_static_gif(&frames[0].rgba, w, h);
     }
     const HQ_ANIM_GIF_MAX_SIDE: u32 = 1024;
+    const MAX_TRAIN_PIXELS: usize = 65_536;
     let (nw, nh) = scaled_dims(w, h, HQ_ANIM_GIF_MAX_SIDE);
     if nw > u32::from(u16::MAX) || nh > u32::from(u16::MAX) {
         return Err("GIF 转换尺寸超出上限".into());
     }
-    let sample_fac = if frames.len() <= 24 { 1 } else { 5 };
     let pixel_count = (nw as usize) * (nh as usize);
+
+    // Resize frames once and sample pixels evenly across all frames to train one shared palette.
+    let mut resized_frames: Vec<(Vec<u8>, u32, bool)> = Vec::with_capacity(frames.len());
+    let per_frame_budget = (MAX_TRAIN_PIXELS / frames.len()).max(256);
+    let stride = (pixel_count / per_frame_budget).max(1);
+    let mut train_rgba = Vec::with_capacity(MAX_TRAIN_PIXELS * 4);
+    for f in frames {
+        let (_, _, rgba) = resize_rgba(&f.rgba, w, h, HQ_ANIM_GIF_MAX_SIDE)?;
+        let has_alpha = rgba.chunks_exact(4).any(|px| px[3] < 128);
+        for px in rgba.chunks_exact(4).step_by(stride) {
+            if px[3] >= 128 {
+                train_rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        resized_frames.push((rgba, f.duration_ms, has_alpha));
+    }
+    if train_rgba.len() < 4 * 256 {
+        train_rgba.resize(4 * 256, 128);
+    }
+    let nq = color_quant::NeuQuant::new(5, 255, &train_rgba);
+    let mut global_palette = nq.color_map_rgb();
+    global_palette.resize(768, 0);
 
     let mut out = Vec::new();
     {
-        let mut encoder = gif::Encoder::new(&mut out, nw as u16, nh as u16, &[])
+        let mut encoder = gif::Encoder::new(&mut out, nw as u16, nh as u16, &global_palette)
             .map_err(|e| format!("GIF 编码器初始化失败: {e}"))?;
         encoder
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| format!("GIF 循环属性写入失败: {e}"))?;
 
-        for f in frames {
-            let (_, _, rgba) = resize_rgba(&f.rgba, w, h, HQ_ANIM_GIF_MAX_SIDE)?;
-            let has_alpha = rgba.chunks_exact(4).any(|px| px[3] < 128);
-            let mut train_rgba = Vec::with_capacity(rgba.len().min(65_536 * 4));
-            let stride = ((rgba.len() / 4) / 65_536).max(1);
-            for px in rgba.chunks_exact(4).step_by(stride) {
-                if px[3] >= 128 {
-                    train_rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                }
-            }
-            if train_rgba.len() < 4 * 256 {
-                train_rgba.resize(4 * 256, 128);
-            }
-            let nq = color_quant::NeuQuant::new(sample_fac, 255, &train_rgba);
-            let mut local_palette = nq.color_map_rgb();
-            local_palette.resize(768, 0);
-
+        for (rgba, duration_ms, has_alpha) in resized_frames {
             let mut indexed = Vec::with_capacity(pixel_count);
             if has_alpha {
                 for px in rgba.chunks_exact(4) {
@@ -1376,8 +1384,7 @@ fn encode_hq_animated_gif(frames: &[AnimFrame], w: u32, h: u32) -> Result<Vec<u8
                 indexed,
                 if has_alpha { Some(255) } else { None },
             );
-            gif_frame.palette = Some(local_palette);
-            gif_frame.delay = ((f.duration_ms + 5) / 10).clamp(2, 500) as u16;
+            gif_frame.delay = ((duration_ms + 5) / 10).clamp(2, 500) as u16;
             gif_frame.dispose = if has_alpha {
                 gif::DisposalMethod::Background
             } else {
@@ -1494,9 +1501,64 @@ pub fn convert_media_for_slot(
     }
 }
 
+/// Decodes any supported image/animation (PNG, JPEG, GIF, WebP, AVIF, WebM),
+/// center-crops its first frame to a square, downscales to at most 512x512,
+/// and encodes it as an RGBA PNG suitable for the floating ball custom icon.
+pub fn encode_floating_icon_png(
+    source_bytes: &[u8],
+    source_name: &str,
+) -> Result<Vec<u8>, String> {
+    const MAX_ICON_SIDE: u32 = 512;
+    let src_format = detect_media_format(source_bytes, source_name)
+        .ok_or_else(|| "不支持的图片格式（支持 PNG / JPG / WebP / GIF / AVIF）".to_owned())?;
+    let (width, height, rgba) = match decode_media(source_bytes, src_format)? {
+        DecodedMedia::Static {
+            width,
+            height,
+            rgba,
+        } => (width, height, rgba),
+        DecodedMedia::Animated {
+            width,
+            height,
+            frames,
+        } => {
+            let first = frames
+                .into_iter()
+                .next()
+                .ok_or_else(|| "动图中没有可用帧".to_owned())?;
+            (width, height, first.rgba)
+        }
+    };
+    let img = RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "图片像素缓冲区无效".to_owned())?;
+    let side = width.min(height);
+    let left = (width - side) / 2;
+    let top = (height - side) / 2;
+    let cropped = image::imageops::crop_imm(&img, left, top, side, side).to_image();
+    let final_img = if side > MAX_ICON_SIDE {
+        image::imageops::resize(&cropped, MAX_ICON_SIDE, MAX_ICON_SIDE, FilterType::Lanczos3)
+    } else {
+        cropped
+    };
+    encode_rgba_to_png(final_img.as_raw(), final_img.width(), final_img.height())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_icon_png_center_crops_and_caps_dimension() {
+        // 800x400 image with transparent border and colored center -> 400x400 PNG.
+        let mut src = RgbaImage::from_pixel(800, 400, image::Rgba([0, 0, 0, 0]));
+        src.put_pixel(400, 200, image::Rgba([255, 120, 180, 255]));
+        let raw_png = encode_rgba_to_png(src.as_raw(), 800, 400).unwrap();
+        let icon_png = encode_floating_icon_png(&raw_png, "banner.png").unwrap();
+        let decoded = image::load_from_memory(&icon_png).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (400, 400));
+        assert_eq!(decoded.get_pixel(200, 200).0, [255, 120, 180, 255]);
+        assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
+    }
 
     #[test]
     fn animated_webp_satisfies_android_header_and_patches_loop_count() {

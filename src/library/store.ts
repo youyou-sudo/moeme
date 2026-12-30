@@ -85,6 +85,21 @@ export interface ImportToast {
   message: string;
 }
 
+export const IMPORT_CATEGORY_DEFAULT_CHOICE = "uncategorized";
+export const IMPORT_CATEGORY_FOLDER_NEW_CHOICE = "__folder_new__";
+
+export interface ImportCategoryPrompt {
+  pendingId: string;
+  kind: "images" | "folder";
+  count: number;
+  folderName: string;
+  /** Selected target: `"uncategorized"` (默认分类), `"__folder_new__"` (new category from folder name), or an existing DB category ID. */
+  selectedChoice: string;
+  /** Whether an existing category already matches `folderName` (so we don't show a duplicate "new" row). */
+  folderMatchesExisting: boolean;
+  submitting: boolean;
+}
+
 export interface ArchivePasswordPrompt {
   pendingId: string;
   archiveName: string;
@@ -114,6 +129,7 @@ export interface StorageStats {
 
 export const importBusySignal = signal<boolean>(false);
 export const importToastSignal = signal<ImportToast | null>(null);
+export const importCategoryPromptSignal = signal<ImportCategoryPrompt | null>(null);
 export const archivePasswordPromptSignal = signal<ArchivePasswordPrompt | null>(null);
 export const libraryRevisionSignal = signal<number>(0);
 export const storageStatsSignal = signal<StorageStats | null>(null);
@@ -411,14 +427,174 @@ function showImportDoneToast(outcome: ImportOutcome, fallbackCategoryName?: stri
   }
 }
 
-/** Multi-file image import (`png`, `jpg`, `jpeg`, `jpge`, `gif`, `webm`, `webp`, `avif`) -> Uncategorized or target category. */
+interface PickPendingResponse {
+  status: "picked" | "cancelled" | "error";
+  pendingId?: string;
+  kind?: "images" | "folder";
+  count?: number;
+  folderName?: string;
+  error?: string;
+}
+
+function parsePickPending(raw: string): PickPendingResponse {
+  try {
+    const parsed = JSON.parse(raw) as Partial<PickPendingResponse>;
+    return {
+      status: parsed.status ?? "error",
+      pendingId: typeof parsed.pendingId === "string" ? parsed.pendingId : undefined,
+      kind: parsed.kind === "folder" ? "folder" : "images",
+      count: typeof parsed.count === "number" ? parsed.count : 0,
+      folderName: typeof parsed.folderName === "string" ? parsed.folderName : "",
+      error: typeof parsed.error === "string" ? parsed.error : undefined,
+    };
+  } catch {
+    return { status: "error", error: "Invalid picker response" };
+  }
+}
+
+/** Multi-file image import (`png`, `jpg`, `jpeg`, `jpge`, `gif`, `webm`, `webp`, `avif`).
+ *  - Inside a category sub-page (`target` provided): imports directly into `target.id` without a category dialog.
+ *  - Elsewhere (`target` omitted): picks files first, then opens the category dialog defaulting to 默认分类. */
 export async function runImportImages(target?: ImportTargetCategory): Promise<void> {
-  if (importBusySignal()) return;
+  if (importBusySignal() || importCategoryPromptSignal() !== null) return;
+  if (target) {
+    importBusySignal.set(true);
+    try {
+      const raw = await MediaLibrary.importImagesTo(target.id);
+      const outcome = parseOutcome(raw);
+      if (outcome.status === "cancelled") return;
+      const s = strings(langSignal());
+      if (outcome.status === "error") {
+        showImportToast("error", s.importFailedPrefix(outcome.errors[0] ?? "Unknown error"));
+        return;
+      }
+      await refreshMediaLibrary();
+      showImportDoneToast(outcome);
+    } catch (e) {
+      showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
+    } finally {
+      importBusySignal.set(false);
+    }
+    return;
+  }
+
+  try {
+    const raw = await MediaLibrary.pickImagesPending();
+    const picked = parsePickPending(raw);
+    if (picked.status === "cancelled" || !picked.pendingId) return;
+    if (picked.status === "error") {
+      showImportToast("error", strings(langSignal()).importFailedPrefix(picked.error ?? "Unknown error"));
+      return;
+    }
+    importCategoryPromptSignal.set({
+      pendingId: picked.pendingId,
+      kind: "images",
+      count: Math.max(1, picked.count ?? 1),
+      folderName: "",
+      selectedChoice: IMPORT_CATEGORY_DEFAULT_CHOICE,
+      folderMatchesExisting: false,
+      submitting: false,
+    });
+  } catch (e) {
+    showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
+  }
+}
+
+/** Folder batch import.
+ *  - Inside a category sub-page (`target` provided): imports directly into `target.id` without a category dialog.
+ *  - Elsewhere (`target` omitted): picks the folder first, then opens the category dialog defaulting to the folder's name. */
+export async function runImportFolder(target?: ImportTargetCategory): Promise<void> {
+  if (importBusySignal() || importCategoryPromptSignal() !== null) return;
+  if (target) {
+    importBusySignal.set(true);
+    try {
+      const raw = await MediaLibrary.importFolderTo(target.id);
+      const outcome = parseOutcome(raw);
+      if (outcome.status === "cancelled") return;
+      const s = strings(langSignal());
+      if (outcome.status === "error") {
+        showImportToast("error", s.importFailedPrefix(outcome.errors[0] ?? "Unknown error"));
+        return;
+      }
+      await refreshMediaLibrary();
+      showImportDoneToast(outcome, null);
+    } catch (e) {
+      showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
+    } finally {
+      importBusySignal.set(false);
+    }
+    return;
+  }
+
+  try {
+    const raw = await MediaLibrary.pickFolderPending();
+    const picked = parsePickPending(raw);
+    if (picked.status === "cancelled" || !picked.pendingId) return;
+    if (picked.status === "error") {
+      showImportToast("error", strings(langSignal()).importFailedPrefix(picked.error ?? "Unknown error"));
+      return;
+    }
+    const folderName = (picked.folderName ?? "").trim() || strings(langSignal()).importFolder;
+    const normalized = folderName.toLowerCase();
+    const existing = categoriesSignal().find(
+      (c): c is typeof c & { id: string } =>
+        typeof c.id === "string"
+        && c.id !== IMPORT_CATEGORY_DEFAULT_CHOICE
+        && (c.labelZh.trim().toLowerCase() === normalized || c.labelEn.trim().toLowerCase() === normalized),
+    );
+    importCategoryPromptSignal.set({
+      pendingId: picked.pendingId,
+      kind: "folder",
+      count: 0,
+      folderName,
+      selectedChoice: existing ? existing.id : IMPORT_CATEGORY_FOLDER_NEW_CHOICE,
+      folderMatchesExisting: Boolean(existing),
+      submitting: false,
+    });
+  } catch (e) {
+    showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
+  }
+}
+
+export function selectImportCategoryChoice(choice: string): void {
+  const current = importCategoryPromptSignal();
+  if (!current || current.submitting) return;
+  importCategoryPromptSignal.set({
+    ...current,
+    selectedChoice: choice,
+  });
+}
+
+export function cancelImportCategoryPrompt(): void {
+  const current = importCategoryPromptSignal();
+  importCategoryPromptSignal.set(null);
+  if (current?.pendingId) {
+    void MediaLibrary.cancelPendingImport(current.pendingId).catch(() => {});
+  }
+}
+
+export async function confirmImportCategoryPrompt(): Promise<void> {
+  const current = importCategoryPromptSignal();
+  if (!current || current.submitting) return;
+  importCategoryPromptSignal.set({ ...current, submitting: true });
   importBusySignal.set(true);
   try {
-    const raw = target
-      ? await MediaLibrary.importImagesTo(target.id)
-      : await MediaLibrary.importImages();
+    let targetCategoryId = "";
+    let targetCategoryName = "";
+    if (current.selectedChoice === IMPORT_CATEGORY_DEFAULT_CHOICE) {
+      targetCategoryId = IMPORT_CATEGORY_DEFAULT_CHOICE;
+    } else if (current.selectedChoice === IMPORT_CATEGORY_FOLDER_NEW_CHOICE) {
+      targetCategoryName = current.folderName;
+    } else {
+      targetCategoryId = current.selectedChoice;
+    }
+
+    const raw = await MediaLibrary.commitPendingImport(
+      current.pendingId,
+      targetCategoryId,
+      targetCategoryName,
+    );
+    importCategoryPromptSignal.set(null);
     const outcome = parseOutcome(raw);
     if (outcome.status === "cancelled") return;
     const s = strings(langSignal());
@@ -428,43 +604,43 @@ export async function runImportImages(target?: ImportTargetCategory): Promise<vo
     }
     const added = outcome.imported + outcome.updated;
     await refreshMediaLibrary(
-      target
-        ? undefined
+      outcome.categoryId
+        ? { jumpToCategoryId: outcome.categoryId }
         : { jumpToUncategorized: added > 0 },
     );
-    showImportDoneToast(outcome);
+    showImportDoneToast(outcome, outcome.categoryId ? null : s.defaultCategory);
   } catch (e) {
+    importCategoryPromptSignal.set(null);
     showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
   } finally {
     importBusySignal.set(false);
   }
 }
 
-/** Folder batch import -> finds or creates category named after the folder, or imports into target category. */
-export async function runImportFolder(target?: ImportTargetCategory): Promise<void> {
-  if (importBusySignal()) return;
-  importBusySignal.set(true);
+let checkingSharedImages = false;
+
+/** Polls Android's Share Receive inbox for images shared from external apps and opens the
+ *  category selection dialog (defaulting to 默认分类) so the user can save single or multiple images. */
+export async function checkPendingSharedImages(): Promise<void> {
+  if (checkingSharedImages || importBusySignal() || importCategoryPromptSignal() !== null) return;
+  checkingSharedImages = true;
   try {
-    const raw = target
-      ? await MediaLibrary.importFolderTo(target.id)
-      : await MediaLibrary.importFolder();
-    const outcome = parseOutcome(raw);
-    if (outcome.status === "cancelled") return;
-    const s = strings(langSignal());
-    if (outcome.status === "error") {
-      showImportToast("error", s.importFailedPrefix(outcome.errors[0] ?? "Unknown error"));
-      return;
-    }
-    await refreshMediaLibrary(
-      target
-        ? undefined
-        : { jumpToCategoryId: outcome.categoryId },
-    );
-    showImportDoneToast(outcome, target ? null : s.uncategorizedAlbum);
-  } catch (e) {
-    showImportToast("error", strings(langSignal()).importFailedPrefix(String(e)));
+    const raw = await MediaLibrary.takeSharedImagesPending();
+    const picked = parsePickPending(raw);
+    if (picked.status !== "picked" || !picked.pendingId) return;
+    importCategoryPromptSignal.set({
+      pendingId: picked.pendingId,
+      kind: "images",
+      count: Math.max(1, picked.count ?? 1),
+      folderName: "",
+      selectedChoice: IMPORT_CATEGORY_DEFAULT_CHOICE,
+      folderMatchesExisting: false,
+      submitting: false,
+    });
+  } catch {
+    // Ignore in headless/non-Android runtimes where the native hook is absent.
   } finally {
-    importBusySignal.set(false);
+    checkingSharedImages = false;
   }
 }
 
@@ -600,8 +776,13 @@ export async function saveStickerToSlot(
   if (!folder) return null;
   const meta = importedMetaForRecord(photoIndex);
   if (!meta) return null;
-  // Always convert from the full-quality original file when a target format is selected.
-  const sourcePath = (meta.originalPath || meta.gifPath || "").trim();
+  const normalizedFormat = (format ?? "").trim().toLowerCase();
+  // Reuse the pre-generated companion GIF when targeting GIF to avoid redundant re-encoding.
+  const sourcePath = (
+    normalizedFormat === "gif" && meta.gifPath
+      ? meta.gifPath
+      : meta.originalPath || meta.gifPath || ""
+  ).trim();
   if (!sourcePath) return null;
   const stickerKey = meta.sha256 || meta.id;
   try {
