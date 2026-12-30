@@ -4,6 +4,7 @@
 import {
   cleanup,
   colorScheme,
+  effect,
   platform,
   Scroll,
   signal,
@@ -52,6 +53,9 @@ export interface DragScrollProps {
   testID?: string;
   horizontal?: boolean;
   scrollbar?: boolean;
+  /** Optional reactive active/visible flag; when flipping false -> true (e.g. returning from a subpage),
+   *  restores the exact scroll anchor saved before going inactive so viewport height changes never shift it. */
+  active?: () => boolean;
   /** M3 CSS variable name (e.g. "m3-surface-container-low") for left/right edge fade masks. */
   fadeColorToken?: string;
   /** Width in px of each horizontal edge fade mask (default 28). */
@@ -80,6 +84,12 @@ export function DragScroll(props: DragScrollProps) {
   let maxScrollVal = 0;
   let knownBounds = false;
   let currentPos = 0;
+  let savedAnchorPos = 0;
+  let wasActive = props.active ? props.active() : true;
+  let pendingRestorePos: number | null = null;
+  let restoreUntil = 0;
+  let restoreRaf = 0;
+  let restoreTimer: ReturnType<typeof setTimeout> | null = null;
   let lastSentPx = -1;
   let programmaticUntil = 0;
 
@@ -98,30 +108,103 @@ export function DragScroll(props: DragScrollProps) {
       coastRaf = 0;
     }
   };
-  cleanup(() => stopCoast());
 
-  const syncBounds = (vp: number, content: number) => {
-    if (vp > 0) viewportSize = vp;
-    if (content > 0) contentSize = Math.max(content, estimated);
-    if (viewportSize > 0 && contentSize > 0) {
-      knownBounds = true;
-      maxScrollVal = Math.max(0, contentSize - viewportSize);
-      maxScrollSig.set(maxScrollVal);
-      if (currentPos > maxScrollVal) {
-        currentPos = maxScrollVal;
-        scrollPos.set(currentPos);
-      }
+  const cancelRestore = () => {
+    pendingRestorePos = null;
+    restoreUntil = 0;
+    if (restoreRaf) {
+      cancelAnimationFrame(restoreRaf);
+      restoreRaf = 0;
+    }
+    if (restoreTimer !== null) {
+      clearTimeout(restoreTimer);
+      restoreTimer = null;
     }
   };
+
+  cleanup(() => {
+    stopCoast();
+    cancelRestore();
+  });
 
   const clampPos = (pos: number): number => {
     if (!knownBounds) return Math.max(0, pos);
     return Math.max(0, Math.min(maxScrollVal, pos));
   };
 
+  const applyPendingRestore = () => {
+    if (pendingRestorePos === null) return;
+    if (Date.now() > restoreUntil) {
+      cancelRestore();
+      return;
+    }
+    if (props.active && !props.active()) return;
+    const target = clampPos(pendingRestorePos);
+    currentPos = target;
+    const rounded = Math.round(target);
+    lastSentPx = rounded;
+    programmaticUntil = Date.now() + 120;
+    if (fadeToken) {
+      scrollPos.set(target);
+    }
+    scrollRef?.scrollTo(
+      isHorizontal ? { x: rounded, animated: false } : { y: rounded, animated: false },
+    );
+  };
+
+  if (props.active) {
+    effect(() => {
+      const isActive = props.active!();
+      if (isActive === wasActive) return;
+      wasActive = isActive;
+      if (!isActive) {
+        stopCoast();
+        cancelRestore();
+        savedAnchorPos = currentPos;
+      } else {
+        pendingRestorePos = savedAnchorPos;
+        restoreUntil = Date.now() + 400;
+        applyPendingRestore();
+        restoreRaf = requestAnimationFrame(() => {
+          restoreRaf = 0;
+          applyPendingRestore();
+        });
+        restoreTimer = setTimeout(() => {
+          restoreTimer = null;
+          applyPendingRestore();
+        }, 80);
+      }
+    });
+  }
+
+  const syncBounds = (vp: number, content: number) => {
+    const vpChanged = vp > 0 && Math.abs(vp - viewportSize) > 0.5;
+    const contentChanged = content > 0 && Math.abs(Math.max(content, estimated) - contentSize) > 0.5;
+    if (vp > 0) viewportSize = vp;
+    if (content > 0) contentSize = Math.max(content, estimated);
+    if (viewportSize > 0 && contentSize > 0) {
+      knownBounds = true;
+      maxScrollVal = Math.max(0, contentSize - viewportSize);
+      maxScrollSig.set(maxScrollVal);
+      if (pendingRestorePos !== null && (vpChanged || contentChanged)) {
+        applyPendingRestore();
+        return;
+      }
+      const isActive = props.active ? props.active() : true;
+      if (isActive && currentPos > maxScrollVal) {
+        currentPos = maxScrollVal;
+        savedAnchorPos = currentPos;
+        scrollPos.set(currentPos);
+      }
+    }
+  };
+
   const commitScroll = (pos: number, force = false) => {
     const next = clampPos(pos);
     currentPos = next;
+    if (!props.active || props.active()) {
+      savedAnchorPos = next;
+    }
     const rounded = Math.round(next);
     if (force || rounded !== lastSentPx) {
       lastSentPx = rounded;
@@ -189,6 +272,7 @@ export function DragScroll(props: DragScrollProps) {
 
   const handleResponderGrant = (e: GestureResponderEvent) => {
     stopCoast();
+    cancelRestore();
     isMouseDragging.set(true);
     const page = isHorizontal ? e.pageX : e.pageY;
     dragStartPage = page;
@@ -228,9 +312,11 @@ export function DragScroll(props: DragScrollProps) {
   return (
     <View
       onTouchStartCapture={(e) => {
+        cancelRestore();
         if (e.pointerType === "mouse") stopCoast();
       }}
       onWheel={() => {
+        cancelRestore();
         stopCoast();
       }}
       onMoveShouldSetResponderCapture={handleMoveCapture}
@@ -278,9 +364,15 @@ export function DragScroll(props: DragScrollProps) {
             isHorizontal ? e.size.width : e.size.height,
             isHorizontal ? e.contentSize.width : e.contentSize.height,
           );
+          const isActive = props.active ? props.active() : true;
+          if (!isActive) return;
+          if (pendingRestorePos !== null && Date.now() <= restoreUntil) {
+            return;
+          }
           if (!isMouseDragging() && coastRaf === 0 && Date.now() >= programmaticUntil) {
             const offset = isHorizontal ? e.offset.x : e.offset.y;
             currentPos = offset;
+            savedAnchorPos = offset;
             lastSentPx = Math.round(offset);
             if (fadeToken) {
               scrollPos.set(offset);

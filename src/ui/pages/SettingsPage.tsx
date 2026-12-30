@@ -1831,6 +1831,7 @@ export function SettingsPage() {
           <Divider />
 
           <DragScroll
+            active={() => settingsSubPageSignal() === null}
             style={{ flex: 1, backgroundColor: token("m3-surface") }}
             contentStyle={{ padding: 16, gap: 16, paddingBottom: 24 }}
           >
