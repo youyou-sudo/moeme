@@ -11,6 +11,16 @@ export function isOverlaySurface(): boolean {
   return host.params.surface === "overlay";
 }
 
+/** Whether this NSH runtime instance is mounted inside the Android floating share-plugin window. */
+export function isSharePluginSurface(): boolean {
+  return host.params.surface === "share_plugin";
+}
+
+/** Whether this NSH runtime instance is mounted inside the Android borderless share-images category picker. */
+export function isShareImagesSurface(): boolean {
+  return host.params.surface === "share_images";
+}
+
 export type TabId = "home" | "categories" | "plugins" | "settings";
 export type SettingsSubPage = "theme" | "storage" | "floating";
 export interface PluginSubPageTarget {

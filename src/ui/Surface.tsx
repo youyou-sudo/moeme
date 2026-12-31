@@ -4,7 +4,9 @@
 import { cleanup, colorScheme, effect, host, lifecycle, safeAreaInsets, signal, Text, token, View, type JSX } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import {
+  Button,
   Card,
+  Divider,
   Icon,
   IconButton,
   M3,
@@ -18,6 +20,7 @@ import {
 } from "nsh-m3";
 import {
   APPS,
+  CLOSE,
   EXTENSION,
   MENU,
   MENU_OPEN,
@@ -33,6 +36,7 @@ import {
   engine,
   langSignal,
   setPrimaryTileTapListener,
+  setTileDragSelectHandlers,
   viewerSignal,
 } from "../grid/engine";
 import { Grid } from "../grid/Grid";
@@ -42,12 +46,16 @@ import {
   cancelArchivePassword,
   cancelImportCategoryPrompt,
   checkPendingSharedImages,
+  importBusySignal,
   importCategoryPromptSignal,
+  importToastSignal,
   saveStickerToSlot,
 } from "../library/store";
 import { chromeMs } from "../motion/transitions";
 import {
   applyPushedSetting,
+  KEY_LIBRARY_REV,
+  persistSetting,
   pollSettingsVersionIfChanged,
   slotFolderSignal,
   slotSaveFormatSignal,
@@ -57,13 +65,28 @@ import {
 import { CategoriesPage } from "./pages/CategoriesPage";
 import { DateHud } from "./components/DateHud";
 import { GestureHint } from "./components/GestureHint";
-import { CategoryStrip, Header, HomeSearchOverlay } from "./components/Header";
+import { CategoryStrip, Header, HomeSearchOverlay, OverlayTopBar } from "./components/Header";
 import { ArchivePasswordDialog, ImportCategoryDialog, ImportFabMenu } from "./components/ImportDialogs";
 import { Loading } from "./components/Loading";
 import { PhotoViewer } from "./components/PhotoViewer";
+import {
+  SelectionBottomBar,
+  SelectionMoreMenuOverlay,
+  SelectionTopBar,
+} from "./components/SelectionBar";
+import {
+  beginDragSelection,
+  endDragSelection,
+  exitSelectionMode,
+  selectionModeSignal,
+  selectionMoreOpenSignal,
+  togglePhotoSelection,
+  updateDragSelection,
+} from "../library/selection";
 import { PluginsPage } from "./pages/PluginsPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import { checkPendingSharedText, loadPluginsState } from "../plugins/store";
+import { checkPendingSharedText, loadPluginsState, matchSharedTextPlugin } from "../plugins/store";
+import type { MoemoPlugin, PluginLaunchPayload } from "../plugins/types";
 import {
   activeTabSignal,
   addSheetOpenSignal,
@@ -196,10 +219,12 @@ export function HomePage(props: { overlay?: boolean; active?: () => boolean }) {
         </If>
 
         {!isOverlay ? (
-          <ImportFabMenu
-            open={() => addSheetOpenSignal()}
-            onOpenChange={(open) => addSheetOpenSignal.set(open)}
-          />
+          <If when={!selectionModeSignal()}>
+            <ImportFabMenu
+              open={() => addSheetOpenSignal()}
+              onOpenChange={(open) => addSheetOpenSignal.set(open)}
+            />
+          </If>
         ) : null}
 
         <LiveRegion />
@@ -331,7 +356,7 @@ export function OverlaySurface() {
       }}
     >
       <HomePage overlay active={() => panelVisibleSignal() && viewerSignal() === null} />
-      <PhotoViewer />
+      <PhotoViewer containerTransform={false} />
       <SnackbarHost
         testID="overlay-snackbar-host"
         placement="bottomCenter"
@@ -342,6 +367,316 @@ export function OverlaySurface() {
       />
       <If when={searchOpenSignal()}>
         <HomeSearchOverlay />
+      </If>
+    </View>
+  );
+}
+
+/**
+ * `host.params.surface === "share_plugin"`: renders the matching plugin's sub-page inside a
+ * floating overlay window directly over the source app (e.g., X / Twitter) without switching
+ * away to the main moemo Activity.
+ */
+export function SharePluginSurface() {
+  const initialShared =
+    typeof host.params.sharedText === "string" ? host.params.sharedText : "";
+  const sharedTextSignal = signal(initialShared);
+  const pluginsLoadedSignal = signal(false);
+  const matchedTargetSignal = signal<{
+    plugin: MoemoPlugin;
+    payload: PluginLaunchPayload;
+  } | null>(null);
+  let shareNonce = 0;
+
+  const resolveSharedText = (rawText: string): void => {
+    sharedTextSignal.set(rawText);
+    const matched = matchSharedTextPlugin(rawText);
+    if (matched) {
+      const nextTarget = {
+        plugin: matched.plugin,
+        payload: {
+          source: "share" as const,
+          rawText: matched.rawText,
+          matchedUrl: matched.matchedUrl,
+          autoScan: true,
+          nonce: ++shareNonce,
+        },
+      };
+      if (matchedTargetSignal() !== null) {
+        matchedTargetSignal.set(null);
+        setTimeout(() => matchedTargetSignal.set(nextTarget), 0);
+      } else {
+        matchedTargetSignal.set(nextTarget);
+      }
+    } else {
+      matchedTargetSignal.set(null);
+    }
+  };
+
+  void loadPluginsState().then(() => {
+    pluginsLoadedSignal.set(true);
+    resolveSharedText(sharedTextSignal());
+  });
+
+  const pushPanelTheme = (): void => {
+    const dark = colorScheme() === "dark";
+    const theme = M3.theme({
+      seed: effectiveSeedColor(),
+      scheme: schemeSignal(),
+    });
+    const palette = dark ? theme.cssVars.dark : theme.cssVars.light;
+    const bg = toOpaqueHex(palette["m3-surface-container-low"], dark ? "#1D1B20" : "#F7F2FA");
+    const fg = toOpaqueHex(palette["m3-on-surface"], dark ? "#E6E0E9" : "#1D1B20");
+    const divider = toOpaqueHex(palette["m3-outline-variant"], dark ? "#49454F" : "#CAC4D0");
+    const accent = toOpaqueHex(palette["m3-primary"], dark ? "#D0BCFF" : "#6750A4");
+    if (host.available()) {
+      host.post("panel_theme", { bg, fg, divider, accent });
+    }
+  };
+
+  effect(() => {
+    pushPanelTheme();
+  });
+
+  const closeFloating = (): void => {
+    if (host.available()) {
+      host.post("panel_close", true);
+    }
+  };
+
+  const openInMainApp = (): void => {
+    if (host.available()) {
+      host.post("open_main", sharedTextSignal());
+    }
+  };
+
+  const offShareText = host.on("share_text", (payload) => {
+    if (typeof payload === "string" && payload.trim().length > 0) {
+      if (pluginsLoadedSignal()) {
+        resolveSharedText(payload);
+      } else {
+        sharedTextSignal.set(payload);
+      }
+    }
+  });
+
+  const offBack = host.on("panel_back", () => {
+    const categoryPrompt = importCategoryPromptSignal();
+    if (categoryPrompt !== null) {
+      if (!categoryPrompt.submitting) {
+        cancelImportCategoryPrompt();
+      }
+      return;
+    }
+    closeFloating();
+  });
+
+  cleanup(() => {
+    offShareText();
+    offBack();
+  });
+
+  return (
+    <View
+      testID="share-plugin-surface"
+      style={{
+        flex: 1,
+        flexDirection: "column",
+        position: "relative",
+        borderRadius: 18,
+        overflow: "hidden",
+        backgroundColor: token("m3-surface"),
+      }}
+    >
+      <OverlayTopBar
+        title={
+          matchedTargetSignal()?.plugin.name(langSignal())
+            ?? strings(langSignal()).brand
+        }
+        onOpenMain={openInMainApp}
+        onClose={closeFloating}
+      />
+      <Divider />
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
+        <If when={matchedTargetSignal() !== null}>
+          {(() => {
+            const target = matchedTargetSignal();
+            if (!target) return <View style={{ flex: 1 }} />;
+            return target.plugin.renderSubPage({
+              payload: target.payload,
+              onBack: closeFloating,
+              floating: true,
+              onOpenMain: openInMainApp,
+            });
+          })()}
+        </If>
+
+        <If when={pluginsLoadedSignal() && matchedTargetSignal() === null}>
+          <View
+            testID="share-plugin-no-match"
+            style={{
+              flex: 1,
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 24,
+              gap: 14,
+              backgroundColor: token("m3-surface"),
+            }}
+          >
+            <Shape
+              shape="softBurst"
+              size={56}
+              containerColor="secondaryContainer"
+              contentColor="onSecondaryContainer"
+            >
+              <Icon source={EXTENSION} size={26} />
+            </Shape>
+            <Text
+              style={{
+                ...M3.typography("titleMedium"),
+                color: token("m3-on-surface"),
+                textAlign: "center",
+              }}
+            >
+              {strings(langSignal()).pluginShareNoMatchTitle}
+            </Text>
+            <Text
+              style={{
+                ...M3.typography("bodySmall"),
+                color: token("m3-on-surface-variant"),
+                textAlign: "center",
+              }}
+            >
+              {strings(langSignal()).pluginShareNoMatchDesc}
+            </Text>
+            <View style={{ flexDirection: "row", gap: 10, paddingTop: 4 }}>
+              <Button variant="outlined" size="small" onPress={closeFloating}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <Icon source={CLOSE} size={16} />
+                  <Text style={M3.typography("labelLarge")}>
+                    {strings(langSignal()).floatingClose}
+                  </Text>
+                </View>
+              </Button>
+              <Button variant="filled" size="small" onPress={openInMainApp}>
+                <Text style={M3.typography("labelLarge")}>
+                  {strings(langSignal()).pluginShareOpenApp}
+                </Text>
+              </Button>
+            </View>
+          </View>
+        </If>
+      </View>
+
+      <ImportCategoryDialog />
+    </View>
+  );
+}
+
+/**
+ * `host.params.surface === "share_images"`: borderless, transparent overlay showing ONLY the
+ * Material 3 `ImportCategoryDialog` directly over the source app when images are shared to moemo.
+ */
+export function ShareImagesSurface() {
+  let openedPrompt = false;
+  let closed = false;
+
+  const closeFloating = (toastMessage = ""): void => {
+    if (closed) return;
+    closed = true;
+    if (host.available()) {
+      host.post("panel_close", toastMessage);
+    }
+  };
+
+  void checkPendingSharedImages().then(() => {
+    if (importCategoryPromptSignal() !== null) {
+      openedPrompt = true;
+    } else if (!importBusySignal()) {
+      closeFloating("");
+    }
+  });
+
+  effect(() => {
+    const prompt = importCategoryPromptSignal();
+    const busy = importBusySignal();
+    if (prompt !== null) {
+      openedPrompt = true;
+      return;
+    }
+    if (openedPrompt && !busy) {
+      const toast = importToastSignal();
+      if (toast?.kind === "success") {
+        void persistSetting(KEY_LIBRARY_REV, String(Date.now()));
+      }
+      closeFloating(toast?.message ?? "");
+    }
+  });
+
+  const offShareImages = host.on("share_images", () => {
+    closed = false;
+    void checkPendingSharedImages();
+  });
+
+  const offBack = host.on("panel_back", () => {
+    const prompt = importCategoryPromptSignal();
+    if (prompt !== null) {
+      if (!prompt.submitting) {
+        cancelImportCategoryPrompt();
+      }
+      return;
+    }
+    if (!importBusySignal()) {
+      closeFloating("");
+    }
+  });
+
+  cleanup(() => {
+    offShareImages();
+    offBack();
+  });
+
+  return (
+    <View
+      testID="share-images-surface"
+      style={{
+        flex: 1,
+        position: "relative",
+        backgroundColor: "transparent",
+      }}
+    >
+      <ImportCategoryDialog />
+      <If when={importBusySignal()}>
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: "rgba(0,0,0,0.28)",
+          }}
+        >
+          <Card
+            variant="elevated"
+            shape="extraLarge"
+            containerColor="surfaceContainerHigh"
+            style={{
+              paddingHorizontal: 20,
+              paddingVertical: 14,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+            }}
+          >
+            <Icon source={PHOTO_LIBRARY} size={20} color="primary" />
+            <Text style={{ ...M3.typography("labelLarge"), color: token("m3-on-surface") }}>
+              {strings(langSignal()).importingBusy}
+            </Text>
+          </Card>
+        </View>
       </If>
     </View>
   );
@@ -524,6 +859,14 @@ export function Surface() {
       engine.closeViewer();
       return true;
     }
+    if (selectionMoreOpenSignal()) {
+      selectionMoreOpenSignal.set(false);
+      return true;
+    }
+    if (selectionModeSignal()) {
+      exitSelectionMode();
+      return true;
+    }
     if (addSheetOpenSignal()) {
       addSheetOpenSignal.set(false);
       return true;
@@ -543,7 +886,27 @@ export function Surface() {
     return false;
   });
 
+  setTileDragSelectHandlers({
+    onBegin: (globalIdx) => {
+      if (viewerSignal() !== null || searchOpenSignal()) return false;
+      return beginDragSelection(globalIdx);
+    },
+    onMove: (globalIdx) => {
+      updateDragSelection(globalIdx);
+    },
+    onEnd: () => {
+      endDragSelection();
+    },
+    onTap: (globalIdx) => {
+      if (!selectionModeSignal()) return false;
+      togglePhotoSelection(globalIdx);
+      return true;
+    },
+  });
+
   cleanup(() => {
+    setTileDragSelectHandlers(null);
+    exitSelectionMode();
     offBack();
     stopTabAnim();
     if (remountTimer !== undefined) {
@@ -551,8 +914,12 @@ export function Surface() {
     }
   });
 
-  const handleSelectHome = () => activeTabSignal.set("home");
+  const handleSelectHome = () => {
+    exitSelectionMode();
+    activeTabSignal.set("home");
+  };
   const handleSelectCategories = () => {
+    exitSelectionMode();
     if (activeTabSignal() === "categories") {
       closeCategoryDetail();
     } else {
@@ -711,6 +1078,8 @@ export function Surface() {
         </If>
 
         {/* Main content area */}
+        <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
+        <SelectionTopBar />
         <View
           style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative", overflow: "hidden" }}
           onLayout={(e) => {
@@ -784,9 +1153,13 @@ export function Surface() {
             </View>
           </If>
         </View>
+        </View>
 
-        {/* Bottom Material 3 Primary Tabs on compact widths (hidden on sub-pages) */}
-        <If when={!useRail() && !inSubPage()}>
+        {/* Bottom bar: gallery multi-select menu bar when selecting, otherwise primary tabs */}
+        <If when={selectionModeSignal()}>
+          <SelectionBottomBar />
+        </If>
+        <If when={!selectionModeSignal() && !useRail() && !inSubPage()}>
           <View
             style={{
               backgroundColor: token("m3-surface-container"),
@@ -797,6 +1170,9 @@ export function Surface() {
           </View>
         </If>
       </View>
+
+      {/* Floating 3-dot overflow submenu for multi-select actions */}
+      <SelectionMoreMenuOverlay />
 
       {/* Full-screen PhotoViewer shared by Home and CategoryDetailPage */}
       <PhotoViewer />

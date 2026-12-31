@@ -13,16 +13,25 @@ import {
   saveColorMode,
   settingsReadySignal,
 } from "./src/settings/store";
-import { effectiveSeedColor, isOverlaySurface, schemeSignal } from "./src/ui/state";
-import { Frame, OverlaySurface, Surface } from "./src/ui/Surface";
+import {
+  effectiveSeedColor,
+  isOverlaySurface,
+  isShareImagesSurface,
+  isSharePluginSurface,
+  schemeSignal,
+} from "./src/ui/state";
+import { Frame, OverlaySurface, ShareImagesSurface, SharePluginSurface, Surface } from "./src/ui/Surface";
 
 /** The Material 3 Expressive photo grid: adaptive full-window layout on desktop & phone, or Home-only inside the floating panel. */
 function App() {
   const overlay = isOverlaySurface();
-  void initAppSettings(overlay);
+  const sharePlugin = isSharePluginSurface();
+  const shareImages = isShareImagesSurface();
+  const floatingSurface = overlay || sharePlugin || shareImages;
+  void initAppSettings(floatingSurface);
   void initMediaLibrary();
 
-  if (!overlay) {
+  if (!floatingSurface) {
     let seenFirstScheme = false;
     let colorModeTimer = 0;
     effect(() => {
@@ -88,10 +97,14 @@ function App() {
       <ThemeProvider
         seed={effectiveSeedColor()}
         scheme={schemeSignal()}
-        containerColor="surface"
-        style={{ flex: 1 }}
+        containerColor={shareImages ? null : "surface"}
+        style={{ flex: 1, ...(shareImages ? { backgroundColor: "transparent" } : {}) }}
       >
-        {overlay ? (
+        {shareImages ? (
+          <ShareImagesSurface />
+        ) : sharePlugin ? (
+          <SharePluginSurface />
+        ) : overlay ? (
           <OverlaySurface />
         ) : (
           <Frame>

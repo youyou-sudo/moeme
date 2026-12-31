@@ -20,8 +20,12 @@ import {
   type ImageStyle,
   type ViewStyle,
 } from "nsh";
+import { Icon } from "nsh-m3";
+import { CHECK } from "nsh-m3/icons/outlined";
+import { isPhotoSelected, selectedStickerIdsSignal, selectionModeSignal } from "../library/selection";
 import { frameSignal } from "./engine";
 import type { Focal, Frame, Plane, Ring, Tile } from "./frame";
+import type { Rect } from "./state";
 import {
   MASK_M,
   MASK_ORIG,
@@ -906,6 +910,64 @@ export function Grid(props: { frame?: () => Frame; offset?: number; active?: () 
       </If>
       <If when={getFrame().ring}>
         {(ring) => <RingView ring={ring()} />}
+      </If>
+      <If when={selectionModeSignal()}>
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+            pointerEvents: "none",
+          }}
+        >
+          <Each of={getFrame().rects} key={(r: Rect) => String(r.index)}>
+            {(rect: () => Rect) => {
+              const selected = () => {
+                selectedStickerIdsSignal();
+                return isPhotoSelected(rect().index + offset);
+              };
+              const badgeSize = () => Math.max(18, Math.min(24, Math.round(rect().w * 0.24)));
+              return (
+                <View
+                  style={{
+                    position: "absolute",
+                    left: rect().x,
+                    top: rect().y,
+                    width: rect().w,
+                    height: rect().h,
+                    borderWidth: selected() ? 3 : 0,
+                    borderColor: token("m3-primary"),
+                    backgroundColor: selected() ? "rgba(0,0,0,0.18)" : "transparent",
+                  }}
+                >
+                  <View
+                    style={{
+                      position: "absolute",
+                      top: 6,
+                      right: 6,
+                      width: badgeSize(),
+                      height: badgeSize(),
+                      borderRadius: 999,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: selected()
+                        ? token("m3-primary")
+                        : "rgba(0,0,0,0.34)",
+                      borderWidth: selected() ? 0 : 1.5,
+                      borderColor: "rgba(255,255,255,0.92)",
+                    }}
+                  >
+                    <If when={selected()}>
+                      <Icon source={CHECK} size={Math.max(12, badgeSize() - 8)} color="onPrimary" />
+                    </If>
+                  </View>
+                </View>
+              );
+            }}
+          </Each>
+        </View>
       </If>
     </View>
   );

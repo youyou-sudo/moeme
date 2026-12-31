@@ -15,6 +15,7 @@ import {
   token,
   View,
   type GestureResponderEvent,
+  type JSX,
   type ResponderGestureState,
   type ScrollRef,
   type WheelEvent,
@@ -516,6 +517,95 @@ function slotFormatLabel(fmt: SlotSaveFormat): string {
   }
 }
 
+/**
+ * Shared compact 32dp floating-window top bar reused by both the main floating ball overlay
+ * (`HomePage overlay`) and the share-plugin floating window (`SharePluginSurface`).
+ */
+export function OverlayTopBar(props: {
+  onOpenMain?: () => void;
+  onClose?: () => void;
+  center?: JSX.Element;
+  title?: string;
+}) {
+  return (
+    <View
+      testID="overlay-appbar"
+      style={{
+        width: "100%",
+        height: 32,
+        paddingLeft: 4,
+        paddingRight: 4,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        backgroundColor: token("m3-surface-container-low"),
+      }}
+    >
+      <View
+        testID="overlay-open-main"
+        role="button"
+        accessibilityLabel={strings(langSignal()).floatingOpenMain}
+        onPress={() => {
+          if (props.onOpenMain) {
+            props.onOpenMain();
+          } else if (host.available()) {
+            host.post("open_main", true);
+          }
+        }}
+        style={{
+          width: 32,
+          height: 32,
+          borderRadius: 16,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Icon source={FULLSCREEN} size={16} color="onSurfaceVariant" />
+      </View>
+      <View
+        style={{
+          flex: 1,
+          height: 32,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {props.center ?? (
+          <Text
+            style={{
+              ...M3.typography("labelLargeEmphasized"),
+              color: token("m3-on-surface"),
+            }}
+          >
+            {props.title ?? strings(langSignal()).brand}
+          </Text>
+        )}
+      </View>
+      <View
+        testID="overlay-close"
+        role="button"
+        accessibilityLabel={strings(langSignal()).floatingClosePanel}
+        onPress={() => {
+          if (props.onClose) {
+            props.onClose();
+          } else if (host.available()) {
+            host.post("panel_close", true);
+          }
+        }}
+        style={{
+          width: 32,
+          height: 32,
+          borderRadius: 16,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Icon source={CLOSE} size={16} color="onSurfaceVariant" />
+      </View>
+    </View>
+  );
+}
+
 export function Header(props?: { showCategoryStrip?: boolean; overlay?: boolean }) {
   const showCategoryStrip = props?.showCategoryStrip !== false;
   const isOverlay = props?.overlay === true;
@@ -530,44 +620,8 @@ export function Header(props?: { showCategoryStrip?: boolean; overlay?: boolean 
           backgroundColor: token("m3-surface-container-low"),
         }}
       >
-        <View
-          testID="overlay-appbar"
-          style={{
-            width: "100%",
-            height: 32,
-            paddingLeft: 4,
-            paddingRight: 4,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            backgroundColor: token("m3-surface-container-low"),
-          }}
-        >
-          <View
-            testID="overlay-open-main"
-            role="button"
-            accessibilityLabel={strings(langSignal()).floatingOpenMain}
-            onPress={() => {
-              if (host.available()) host.post("open_main", true);
-            }}
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: 16,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Icon source={FULLSCREEN} size={16} color="onSurfaceVariant" />
-          </View>
-          <View
-            style={{
-              flex: 1,
-              height: 32,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
+        <OverlayTopBar
+          center={
             <Menu
               testID="overlay-format-menu"
               presentation="popover"
@@ -615,25 +669,8 @@ export function Header(props?: { showCategoryStrip?: boolean; overlay?: boolean 
                 />
               ))}
             </Menu>
-          </View>
-          <View
-            testID="overlay-close"
-            role="button"
-            accessibilityLabel={strings(langSignal()).floatingClosePanel}
-            onPress={() => {
-              if (host.available()) host.post("panel_close", true);
-            }}
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: 16,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Icon source={CLOSE} size={16} color="onSurfaceVariant" />
-          </View>
-        </View>
+          }
+        />
         <View
           style={{
             width: "100%",
