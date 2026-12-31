@@ -175,7 +175,7 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
 
   let snackbarRef: SnackbarHostRef | null = null;
   let lastAutoScanNonce = -1;
-  const inflightConvKeys = new Set<string>();
+  const inflightConvMap = new Map<string, Promise<GifPresetMetrics | null>>();
   const urlMp4Cache = new Map<string, CachedMp4Info>();
   const inflightMp4Map = new Map<string, Promise<CachedMp4Info>>();
 
@@ -420,8 +420,24 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     let inflight = inflightMp4Map.get(url);
     if (!inflight) {
       inflight = (async (): Promise<CachedMp4Info> => {
-        const fetched = await fetchMediaAsBase64(url);
-        const raw = await MediaLibrary.cacheMp4Bytes(vKey, fetched.base64);
+        let raw: string;
+        let fallbackLen = 0;
+        const nativeLib = MediaLibrary as typeof MediaLibrary & {
+          cacheMp4Url?: (cacheKey: string, url: string) => Promise<string>;
+        };
+        if (typeof nativeLib.cacheMp4Url === "function") {
+          try {
+            raw = await nativeLib.cacheMp4Url(vKey, url);
+          } catch {
+            const fetched = await fetchMediaAsBase64(url);
+            fallbackLen = fetched.byteLength;
+            raw = await MediaLibrary.cacheMp4Bytes(vKey, fetched.base64);
+          }
+        } else {
+          const fetched = await fetchMediaAsBase64(url);
+          fallbackLen = fetched.byteLength;
+          raw = await MediaLibrary.cacheMp4Bytes(vKey, fetched.base64);
+        }
         const parsed = JSON.parse(raw) as {
           mp4Path?: string;
           mp4Bytes?: number;
@@ -432,7 +448,7 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
         }
         const info: CachedMp4Info = {
           mp4Path: parsed.mp4Path,
-          mp4Bytes: parsed.mp4Bytes ?? fetched.byteLength,
+          mp4Bytes: parsed.mp4Bytes ?? fallbackLen,
           mp4Sanitized: Boolean(parsed.mp4Sanitized),
         };
         urlMp4Cache.set(url, info);
@@ -467,43 +483,48 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     const convKey = `${vKey}_${quality}`;
     const existing = runtimeMap()[vKey]?.presets?.[quality];
     if (existing && !forceRetry) return existing;
-    if (inflightConvKeys.has(convKey)) return null;
+    const running = inflightConvMap.get(convKey);
+    if (running) return running;
 
-    inflightConvKeys.add(convKey);
-    try {
-      let cachedPath = runtimeMap()[vKey]?.mp4Path;
-      let mp4Bytes = runtimeMap()[vKey]?.mp4Bytes;
-      if (!cachedPath) {
-        setConvStatus(convKey, { phase: "downloading" });
-        const cached = await ensureCachedMp4(item, variantIdx);
-        cachedPath = cached.mp4Path;
-        mp4Bytes = cached.mp4Bytes;
-      }
+    const task = (async (): Promise<GifPresetMetrics | null> => {
+      try {
+        let cachedPath = runtimeMap()[vKey]?.mp4Path;
+        let mp4Bytes = runtimeMap()[vKey]?.mp4Bytes;
+        if (!cachedPath) {
+          setConvStatus(convKey, { phase: "downloading" });
+          const cached = await ensureCachedMp4(item, variantIdx);
+          cachedPath = cached.mp4Path;
+          mp4Bytes = cached.mp4Bytes;
+        }
 
-      setConvStatus(convKey, { phase: "converting" });
-      const raw = await MediaLibrary.convertCachedMp4GifPreset(vKey, cachedPath, quality);
-      const parsed = JSON.parse(raw) as {
-        mp4Bytes?: number;
-        mp4Path?: string;
-        preset?: GifPresetMetrics;
-      };
-      if (!parsed.preset || !parsed.preset.path) {
-        throw new Error("Empty GIF conversion result");
+        setConvStatus(convKey, { phase: "converting" });
+        const raw = await MediaLibrary.convertCachedMp4GifPreset(vKey, cachedPath, quality);
+        const parsed = JSON.parse(raw) as {
+          mp4Bytes?: number;
+          mp4Path?: string;
+          preset?: GifPresetMetrics;
+        };
+        if (!parsed.preset || !parsed.preset.path) {
+          throw new Error("Empty GIF conversion result");
+        }
+        patchRuntime(vKey, {
+          mp4Bytes: parsed.mp4Bytes ?? mp4Bytes,
+          mp4Path: parsed.mp4Path ?? cachedPath,
+          presets: { [quality]: parsed.preset },
+        });
+        setConvStatus(convKey, null);
+        return parsed.preset;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setConvStatus(convKey, { phase: "error", error: msg });
+        return null;
+      } finally {
+        inflightConvMap.delete(convKey);
       }
-      patchRuntime(vKey, {
-        mp4Bytes: parsed.mp4Bytes ?? mp4Bytes,
-        mp4Path: parsed.mp4Path ?? cachedPath,
-        presets: { [quality]: parsed.preset },
-      });
-      setConvStatus(convKey, null);
-      return parsed.preset;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setConvStatus(convKey, { phase: "error", error: msg });
-      return null;
-    } finally {
-      inflightConvKeys.delete(convKey);
-    }
+    })();
+
+    inflightConvMap.set(convKey, task);
+    return task;
   };
 
   const runScan = async (overrideInput?: string) => {
@@ -558,13 +579,22 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     }
   });
 
-  // Automatically convert on demand whenever the selected media, resolution variant, or GIF quality changes.
+  // Automatically convert on demand whenever the selected media, resolution variant, or GIF quality changes,
+  // and quietly pre-cache sibling motion MP4s afterwards so switching thumbnails starts from local disk immediately.
   effect(() => {
     const item = activeItem();
     const vIdx = activeVariantIndex();
     const q = gifQuality();
     if (!item || item.kind === "photo") return;
-    void ensureGifQuality(item, vIdx, q);
+    void ensureGifQuality(item, vIdx, q).then(() => {
+      const siblings = activeMediaList();
+      for (const other of siblings) {
+        if (other.id !== item.id && other.kind !== "photo") {
+          const ovIdx = selectedVariantMap()[other.id] ?? 0;
+          void ensureCachedMp4(other, ovIdx).catch(() => {});
+        }
+      }
+    });
   });
 
   const handlePaste = async () => {
@@ -619,13 +649,41 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
       let rawOutcome: string;
       const vIdx = selectedVariantMap()[item.id] ?? 0;
       if (item.kind === "photo") {
-        const { base64 } = await fetchMediaAsBase64(resolveMediaUrlFor(item, vIdx));
-        rawOutcome = await MediaLibrary.importMediaBytes(
-          item.suggestedFilename,
-          base64,
-          targetCategoryId,
-          targetCategoryName,
-        );
+        const photoUrl = resolveMediaUrlFor(item, vIdx);
+        const nativeLib = MediaLibrary as typeof MediaLibrary & {
+          importMediaUrl?: (
+            filename: string,
+            url: string,
+            targetCategoryId: string,
+            targetCategoryName: string,
+          ) => Promise<string>;
+        };
+        if (typeof nativeLib.importMediaUrl === "function") {
+          try {
+            rawOutcome = await nativeLib.importMediaUrl(
+              item.suggestedFilename,
+              photoUrl,
+              targetCategoryId,
+              targetCategoryName,
+            );
+          } catch {
+            const { base64 } = await fetchMediaAsBase64(photoUrl);
+            rawOutcome = await MediaLibrary.importMediaBytes(
+              item.suggestedFilename,
+              base64,
+              targetCategoryId,
+              targetCategoryName,
+            );
+          }
+        } else {
+          const { base64 } = await fetchMediaAsBase64(photoUrl);
+          rawOutcome = await MediaLibrary.importMediaBytes(
+            item.suggestedFilename,
+            base64,
+            targetCategoryId,
+            targetCategoryName,
+          );
+        }
       } else {
         const vKey = variantKeyFor(item, vIdx);
         const q = gifQuality();
@@ -694,8 +752,22 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     try {
       const vIdx = selectedVariantMap()[item.id] ?? 0;
       if (item.kind === "photo") {
-        const { base64 } = await fetchMediaAsBase64(resolveMediaUrlFor(item, vIdx));
-        const raw = await MediaLibrary.saveMediaBytes(item.suggestedFilename, base64);
+        const photoUrl = resolveMediaUrlFor(item, vIdx);
+        const nativeLib = MediaLibrary as typeof MediaLibrary & {
+          saveMediaUrl?: (filename: string, url: string) => Promise<string>;
+        };
+        let raw: string;
+        if (typeof nativeLib.saveMediaUrl === "function") {
+          try {
+            raw = await nativeLib.saveMediaUrl(item.suggestedFilename, photoUrl);
+          } catch {
+            const { base64 } = await fetchMediaAsBase64(photoUrl);
+            raw = await MediaLibrary.saveMediaBytes(item.suggestedFilename, base64);
+          }
+        } else {
+          const { base64 } = await fetchMediaAsBase64(photoUrl);
+          raw = await MediaLibrary.saveMediaBytes(item.suggestedFilename, base64);
+        }
         const parsed = JSON.parse(raw) as { filename?: string };
         return { ok: true, filename: parsed.filename || item.suggestedFilename };
       }
@@ -742,8 +814,21 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
       const vIdx = selectedVariantMap()[item.id] ?? 0;
       let raw: string;
       if (item.kind === "photo") {
-        const { base64 } = await fetchMediaAsBase64(resolveMediaUrlFor(item, vIdx));
-        raw = await MediaLibrary.saveMediaBytes(item.suggestedFilename, base64);
+        const photoUrl = resolveMediaUrlFor(item, vIdx);
+        const nativeLib = MediaLibrary as typeof MediaLibrary & {
+          saveMediaUrl?: (filename: string, url: string) => Promise<string>;
+        };
+        if (typeof nativeLib.saveMediaUrl === "function") {
+          try {
+            raw = await nativeLib.saveMediaUrl(item.suggestedFilename, photoUrl);
+          } catch {
+            const { base64 } = await fetchMediaAsBase64(photoUrl);
+            raw = await MediaLibrary.saveMediaBytes(item.suggestedFilename, base64);
+          }
+        } else {
+          const { base64 } = await fetchMediaAsBase64(photoUrl);
+          raw = await MediaLibrary.saveMediaBytes(item.suggestedFilename, base64);
+        }
       } else {
         // Reuse the exact same locally cached MP4 file used for page preview & GIF conversion
         const cached = await ensureCachedMp4(item, vIdx);
@@ -767,18 +852,21 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     batchImporting.set(true);
     batchImportProgress.set({ current: 0, total: items.length });
     let okCount = 0;
+    let doneCount = 0;
     let firstError: string | undefined;
     try {
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        const res = await importSingleItemToCategory(item, targetCategoryId, targetCategoryName);
-        if (res.ok) {
-          okCount += 1;
-        } else if (!firstError && res.error) {
-          firstError = res.error;
-        }
-        batchImportProgress.set({ current: i + 1, total: items.length });
-      }
+      await Promise.all(
+        items.map(async (item) => {
+          const res = await importSingleItemToCategory(item, targetCategoryId, targetCategoryName);
+          if (res.ok) {
+            okCount += 1;
+          } else if (!firstError && res.error) {
+            firstError = res.error;
+          }
+          doneCount += 1;
+          batchImportProgress.set({ current: doneCount, total: items.length });
+        }),
+      );
       if (okCount > 0) {
         await refreshMediaLibrary();
         void persistSetting(KEY_LIBRARY_REV, String(Date.now()));
@@ -811,17 +899,21 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     batchSaving.set(true);
     batchSaveProgress.set({ current: 0, total: items.length });
     let okCount = 0;
+    let doneCount = 0;
     let firstError: string | undefined;
     try {
-      for (let i = 0; i < items.length; i++) {
-        const res = await saveSingleItemToAlbum(items[i]);
-        if (res.ok) {
-          okCount += 1;
-        } else if (!firstError && res.error) {
-          firstError = res.error;
-        }
-        batchSaveProgress.set({ current: i + 1, total: items.length });
-      }
+      await Promise.all(
+        items.map(async (item) => {
+          const res = await saveSingleItemToAlbum(item);
+          if (res.ok) {
+            okCount += 1;
+          } else if (!firstError && res.error) {
+            firstError = res.error;
+          }
+          doneCount += 1;
+          batchSaveProgress.set({ current: doneCount, total: items.length });
+        }),
+      );
       if (okCount > 0) {
         showToast(strings(langSignal()).xDlBatchSavedDone(okCount));
       } else if (firstError) {

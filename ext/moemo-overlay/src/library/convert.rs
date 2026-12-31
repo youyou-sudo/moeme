@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
-use image::{AnimationDecoder as _, RgbaImage, codecs::gif::GifDecoder, imageops::FilterType};
+use image::{RgbaImage, imageops::FilterType};
 use rusqlite::{OptionalExtension, params};
 use webp_animation::{
     AnimParams, Encoder as AnimWebpEncoder, EncoderOptions, EncodingConfig, EncodingType,
@@ -170,6 +170,154 @@ fn normalize_frame_duration_ms(raw_ms: i32) -> u32 {
     }
 }
 
+/// Fast indexed GIF decoder (`gif::ColorOutput::Indexed`) that composites dirty-rect sub-frames
+/// directly onto a single RGBA8888 canvas buffer (`4x–8x` faster than `image::codecs::gif::GifDecoder`).
+fn decode_gif_fast(bytes: &[u8]) -> Result<DecodedMedia, String> {
+    let mut opts = gif::DecodeOptions::new();
+    opts.set_color_output(gif::ColorOutput::Indexed);
+    let mut decoder = opts
+        .read_info(Cursor::new(bytes))
+        .map_err(|e| format!("GIF 解码失败: {e}"))?;
+
+    let w = u32::from(decoder.width());
+    let h = u32::from(decoder.height());
+    if w == 0 || h == 0 {
+        return Err("GIF 尺寸无效".into());
+    }
+    let w_usize = w as usize;
+    let h_usize = h as usize;
+    let canvas_bytes = w_usize
+        .checked_mul(h_usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "GIF 画布尺寸溢出".to_owned())?;
+
+    fn build_rgba_lut(pal: &[u8]) -> [[u8; 4]; 256] {
+        let mut lut = [[0u8, 0u8, 0u8, 255u8]; 256];
+        for (idx, rgb) in pal.chunks_exact(3).take(256).enumerate() {
+            lut[idx] = [rgb[0], rgb[1], rgb[2], 255];
+        }
+        lut
+    }
+
+    let global_lut = decoder
+        .global_palette()
+        .map(build_rgba_lut)
+        .unwrap_or([[0u8, 0u8, 0u8, 255u8]; 256]);
+
+    let mut canvas = vec![0u8; canvas_bytes];
+    let mut prev_rect_backup: Vec<u8> = Vec::new();
+    let mut frames: Vec<AnimFrame> = Vec::new();
+
+    while let Some(frame) = decoder
+        .read_next_frame()
+        .map_err(|e| format!("GIF 帧解码失败: {e}"))?
+    {
+        let local_lut;
+        let pal_lut: &[[u8; 4]; 256] = if let Some(ref lp) = frame.palette {
+            local_lut = build_rgba_lut(lp);
+            &local_lut
+        } else {
+            &global_lut
+        };
+
+        let fx = usize::from(frame.left);
+        let fy = usize::from(frame.top);
+        let fw = usize::from(frame.width);
+        let fh = usize::from(frame.height);
+        let eff_w = fw.min(w_usize.saturating_sub(fx));
+        let eff_h = fh.min(h_usize.saturating_sub(fy));
+
+        let dispose = frame.dispose;
+        if dispose == gif::DisposalMethod::Previous && eff_w > 0 && eff_h > 0 {
+            prev_rect_backup.clear();
+            prev_rect_backup.reserve(eff_w * eff_h * 4);
+            for ry in 0..eff_h {
+                let start = ((fy + ry) * w_usize + fx) * 4;
+                prev_rect_backup.extend_from_slice(&canvas[start..start + eff_w * 4]);
+            }
+        }
+
+        let buf = frame.buffer.as_ref();
+        if eff_w > 0 && eff_h > 0 {
+            if let Some(tr_idx) = frame.transparent {
+                for ry in 0..eff_h {
+                    let src_off = ry * fw;
+                    if src_off + eff_w > buf.len() {
+                        break;
+                    }
+                    let src_row = &buf[src_off..src_off + eff_w];
+                    let dst_off = ((fy + ry) * w_usize + fx) * 4;
+                    let dst_row = &mut canvas[dst_off..dst_off + eff_w * 4];
+                    for (&ci, dst_px) in src_row.iter().zip(dst_row.chunks_exact_mut(4)) {
+                        if ci != tr_idx {
+                            dst_px.copy_from_slice(&pal_lut[ci as usize]);
+                        }
+                    }
+                }
+            } else {
+                for ry in 0..eff_h {
+                    let src_off = ry * fw;
+                    if src_off + eff_w > buf.len() {
+                        break;
+                    }
+                    let src_row = &buf[src_off..src_off + eff_w];
+                    let dst_off = ((fy + ry) * w_usize + fx) * 4;
+                    let dst_row = &mut canvas[dst_off..dst_off + eff_w * 4];
+                    for (&ci, dst_px) in src_row.iter().zip(dst_row.chunks_exact_mut(4)) {
+                        dst_px.copy_from_slice(&pal_lut[ci as usize]);
+                    }
+                }
+            }
+        }
+
+        let raw_ms = i32::from(frame.delay) * 10;
+        let ms = normalize_frame_duration_ms(raw_ms);
+        frames.push(AnimFrame {
+            rgba: canvas.clone(),
+            duration_ms: ms,
+        });
+
+        match dispose {
+            gif::DisposalMethod::Background => {
+                if eff_w > 0 && eff_h > 0 {
+                    for ry in 0..eff_h {
+                        let dst_off = ((fy + ry) * w_usize + fx) * 4;
+                        canvas[dst_off..dst_off + eff_w * 4].fill(0);
+                    }
+                }
+            }
+            gif::DisposalMethod::Previous => {
+                if eff_w > 0 && eff_h > 0 && prev_rect_backup.len() == eff_w * eff_h * 4 {
+                    for ry in 0..eff_h {
+                        let dst_off = ((fy + ry) * w_usize + fx) * 4;
+                        let bak_off = ry * eff_w * 4;
+                        canvas[dst_off..dst_off + eff_w * 4]
+                            .copy_from_slice(&prev_rect_backup[bak_off..bak_off + eff_w * 4]);
+                    }
+                }
+            }
+            gif::DisposalMethod::Any | gif::DisposalMethod::Keep => {}
+        }
+    }
+
+    if frames.is_empty() {
+        return Err("GIF 中没有有效帧".into());
+    }
+    if frames.len() == 1 {
+        let only = frames.into_iter().next().unwrap();
+        return Ok(DecodedMedia::Static {
+            width: w,
+            height: h,
+            rgba: only.rgba,
+        });
+    }
+    Ok(DecodedMedia::Animated {
+        width: w,
+        height: h,
+        frames,
+    })
+}
+
 fn decode_media(bytes: &[u8], format: MediaFormat) -> Result<DecodedMedia, String> {
     match format {
         MediaFormat::Png | MediaFormat::Jpeg => {
@@ -186,47 +334,7 @@ fn decode_media(bytes: &[u8], format: MediaFormat) -> Result<DecodedMedia, Strin
                 rgba: img.into_raw(),
             })
         }
-        MediaFormat::Gif => {
-            let decoder = GifDecoder::new(Cursor::new(bytes))
-                .map_err(|e| format!("GIF 解码失败: {e}"))?;
-            let raw_frames = decoder
-                .into_frames()
-                .collect_frames()
-                .map_err(|e| format!("GIF 帧解码失败: {e}"))?;
-            if raw_frames.is_empty() {
-                return Err("GIF 中没有有效帧".into());
-            }
-            let first = raw_frames[0].buffer();
-            let (w, h) = (first.width(), first.height());
-            if raw_frames.len() == 1 {
-                return Ok(DecodedMedia::Static {
-                    width: w,
-                    height: h,
-                    rgba: first.clone().into_raw(),
-                });
-            }
-            let mut frames = Vec::with_capacity(raw_frames.len());
-            for rf in raw_frames {
-                let (num, den) = rf.delay().numer_denom_ms();
-                let raw_ms = if den == 0 { 0 } else { (num / den) as i32 };
-                let ms = normalize_frame_duration_ms(raw_ms);
-                let buf = rf.into_buffer();
-                let rgba = if buf.width() == w && buf.height() == h {
-                    buf.into_raw()
-                } else {
-                    image::imageops::resize(&buf, w, h, FilterType::Triangle).into_raw()
-                };
-                frames.push(AnimFrame {
-                    rgba,
-                    duration_ms: ms,
-                });
-            }
-            Ok(DecodedMedia::Animated {
-                width: w,
-                height: h,
-                frames,
-            })
-        }
+        MediaFormat::Gif => decode_gif_fast(bytes),
         MediaFormat::Webp => {
             if let Ok(decoder) = webp_animation::Decoder::new(bytes) {
                 let (w, h) = decoder.dimensions();
@@ -296,24 +404,391 @@ fn scaled_dims(w: u32, h: u32, max_side: u32) -> (u32, u32) {
     (nw, nh)
 }
 
+#[derive(Clone, Copy)]
+struct TapSpan {
+    start: u32,
+    weight_offset: u32,
+    len: u16,
+}
+
+struct Tap1DTable {
+    spans: Vec<TapSpan>,
+    weights: Vec<i16>,
+}
+
+impl Tap1DTable {
+    /// Precomputes normalized Q14 (`16384 == 1.0`) 1D `FilterType::Triangle` resampling taps
+    /// once per `(src_len -> dst_len)` dimension so multi-frame animations and high-res photos
+    /// avoid per-pixel floating-point weight recomputation while preserving anti-aliased quality.
+    fn build_triangle(src_len: u32, dst_len: u32) -> Self {
+        const FP_ONE: i32 = 1 << 14;
+        let src_n = src_len.max(1) as usize;
+        let dst_n = dst_len.max(1) as usize;
+        let ratio = (src_n as f32) / (dst_n as f32);
+        let scale = ratio.max(1.0);
+        let support = scale;
+
+        let approx_taps = ((support.ceil() as usize) * 2 + 2).max(2);
+        let mut spans = Vec::with_capacity(dst_n);
+        let mut weights = Vec::with_capacity(dst_n * approx_taps);
+        let mut raw_w: Vec<f32> = Vec::with_capacity(approx_taps);
+
+        for out_i in 0..dst_n {
+            let center = (out_i as f32 + 0.5) * ratio;
+            let left = ((center - support).floor() as isize).clamp(0, src_n as isize - 1) as usize;
+            let right = ((center + support).ceil() as isize).clamp(left as isize + 1, src_n as isize) as usize;
+
+            raw_w.clear();
+            let mut sum_f = 0.0f32;
+            for k in left..right {
+                let x = ((k as f32 + 0.5) - center) / scale;
+                let w = (1.0 - x.abs()).max(0.0);
+                raw_w.push(w);
+                sum_f += w;
+            }
+
+            let weight_offset = weights.len() as u32;
+            if sum_f <= 1e-7 {
+                let fallback = ((center - 0.5).round() as isize).clamp(0, src_n as isize - 1) as u32;
+                weights.push(FP_ONE as i16);
+                spans.push(TapSpan {
+                    start: fallback,
+                    weight_offset,
+                    len: 1,
+                });
+                continue;
+            }
+
+            // Trim leading/trailing zero taps so inner loops touch only active pixels.
+            let inv = (FP_ONE as f32) / sum_f;
+            let mut q_vals: Vec<i16> = raw_w
+                .iter()
+                .map(|&w| (w * inv).round().clamp(0.0, FP_ONE as f32) as i16)
+                .collect();
+
+            let first_nz = q_vals.iter().position(|&q| q > 0).unwrap_or(0);
+            let last_nz = q_vals.iter().rposition(|&q| q > 0).unwrap_or(first_nz);
+            let trimmed = &mut q_vals[first_nz..=last_nz];
+            let q_sum: i32 = trimmed.iter().map(|&q| q as i32).sum();
+            let diff = FP_ONE - q_sum;
+            if diff != 0 {
+                if let Some(max_slot) = trimmed.iter_mut().max_by_key(|q| **q) {
+                    *max_slot = (*max_slot as i32 + diff).clamp(0, FP_ONE) as i16;
+                }
+            }
+            let len = trimmed.len() as u16;
+            weights.extend_from_slice(trimmed);
+            spans.push(TapSpan {
+                start: (left + first_nz) as u32,
+                weight_offset,
+                len,
+            });
+        }
+
+        Self { spans, weights }
+    }
+}
+
+#[inline]
+fn resize_horiz_row(src_row: &[u8], dst_row: &mut [u8], x_table: &Tap1DTable) {
+    let weights_all = x_table.weights.as_slice();
+    for (out_x, span) in x_table.spans.iter().enumerate() {
+        let mut r_acc: i32 = 1 << 13;
+        let mut g_acc: i32 = 1 << 13;
+        let mut b_acc: i32 = 1 << 13;
+        let mut a_acc: i32 = 1 << 13;
+
+        let len = span.len as usize;
+        let w_off = span.weight_offset as usize;
+        let tap_w = &weights_all[w_off..w_off + len];
+        let src_start = (span.start as usize) * 4;
+        let src_slice = &src_row[src_start..src_start + len * 4];
+
+        for (px, &w_i16) in src_slice.chunks_exact(4).zip(tap_w.iter()) {
+            let w = w_i16 as i32;
+            r_acc += (px[0] as i32) * w;
+            g_acc += (px[1] as i32) * w;
+            b_acc += (px[2] as i32) * w;
+            a_acc += (px[3] as i32) * w;
+        }
+
+        let dst_off = out_x * 4;
+        dst_row[dst_off] = (r_acc >> 14).clamp(0, 255) as u8;
+        dst_row[dst_off + 1] = (g_acc >> 14).clamp(0, 255) as u8;
+        dst_row[dst_off + 2] = (b_acc >> 14).clamp(0, 255) as u8;
+        dst_row[dst_off + 3] = (a_acc >> 14).clamp(0, 255) as u8;
+    }
+}
+
+fn resize_rgba_with_tables(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    nw: u32,
+    nh: u32,
+    x_table: &Tap1DTable,
+    y_table: &Tap1DTable,
+    horiz_scratch: &mut Vec<u8>,
+    acc_scratch: &mut Vec<i32>,
+) -> Vec<u8> {
+    let src_row_bytes = (w as usize) * 4;
+    let dst_row_bytes = (nw as usize) * 4;
+    let h_usize = h as usize;
+    let nh_usize = nh as usize;
+
+    let horiz_needed = h_usize * dst_row_bytes;
+    if horiz_scratch.len() < horiz_needed {
+        horiz_scratch.resize(horiz_needed, 0);
+    }
+    let horiz_buf = &mut horiz_scratch[..horiz_needed];
+
+    for y in 0..h_usize {
+        let s_row = &rgba[y * src_row_bytes..(y + 1) * src_row_bytes];
+        let d_row = &mut horiz_buf[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+        resize_horiz_row(s_row, d_row, x_table);
+    }
+
+    if acc_scratch.len() < dst_row_bytes {
+        acc_scratch.resize(dst_row_bytes, 0);
+    }
+    let acc_row = &mut acc_scratch[..dst_row_bytes];
+
+    let mut out = vec![0u8; nh_usize * dst_row_bytes];
+    let y_weights_all = y_table.weights.as_slice();
+
+    for (out_y, span) in y_table.spans.iter().enumerate() {
+        acc_row.fill(1 << 13);
+        let len = span.len as usize;
+        let w_off = span.weight_offset as usize;
+        let tap_w = &y_weights_all[w_off..w_off + len];
+        let start_y = span.start as usize;
+
+        for (t, &w_i16) in tap_w.iter().enumerate() {
+            let w_val = w_i16 as i32;
+            let h_row = &horiz_buf[(start_y + t) * dst_row_bytes..(start_y + t + 1) * dst_row_bytes];
+            for (acc, &v) in acc_row.iter_mut().zip(h_row.iter()) {
+                *acc += (v as i32) * w_val;
+            }
+        }
+
+        let dst_row = &mut out[out_y * dst_row_bytes..(out_y + 1) * dst_row_bytes];
+        for (d, &acc) in dst_row.iter_mut().zip(acc_row.iter()) {
+            *d = (acc >> 14).clamp(0, 255) as u8;
+        }
+    }
+
+    out
+}
+
 fn resize_image(img: &RgbaImage, max_side: u32) -> RgbaImage {
     let (w, h) = (img.width(), img.height());
     let (nw, nh) = scaled_dims(w, h, max_side);
     if nw == w && nh == h {
         return img.clone();
     }
+    if let Ok((_, _, raw)) = resize_rgba(img.as_raw(), w, h, max_side)
+        && let Some(buf) = RgbaImage::from_raw(nw, nh, raw)
+    {
+        return buf;
+    }
     image::imageops::resize(img, nw, nh, FilterType::Triangle)
 }
 
 fn resize_rgba(rgba: &[u8], w: u32, h: u32, max_side: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "RGBA 缓冲区尺寸溢出".to_owned())?;
+    if rgba.len() < expected {
+        return Err("RGBA 缓冲区尺寸不匹配".to_owned());
+    }
     let (nw, nh) = scaled_dims(w, h, max_side);
     if nw == w && nh == h {
-        return Ok((w, h, rgba.to_vec()));
+        return Ok((w, h, rgba[..expected].to_vec()));
     }
-    let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w, h, rgba)
-        .ok_or_else(|| "RGBA 缓冲区尺寸不匹配".to_owned())?;
-    let resized = image::imageops::resize(&src, nw, nh, FilterType::Triangle);
-    Ok((nw, nh, resized.into_raw()))
+    let x_table = Tap1DTable::build_triangle(w, nw);
+    let y_table = Tap1DTable::build_triangle(h, nh);
+
+    // Multi-thread large static photos (>= 1 MP, e.g. 4K X photos) across cores.
+    if (w as usize) * (h as usize) >= 1_000_000 {
+        let src_row_bytes = (w as usize) * 4;
+        let dst_row_bytes = (nw as usize) * 4;
+        let h_usize = h as usize;
+        let nh_usize = nh as usize;
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8);
+
+        if workers > 1 {
+            let mut horiz_buf = vec![0u8; h_usize * dst_row_bytes];
+            let h_chunk_rows = h_usize.div_ceil(workers).max(1);
+            std::thread::scope(|s| {
+                for (c_idx, dst_chunk) in horiz_buf.chunks_mut(h_chunk_rows * dst_row_bytes).enumerate() {
+                    let row_start = c_idx * h_chunk_rows;
+                    let rows = dst_chunk.len() / dst_row_bytes;
+                    let src_chunk = &rgba[row_start * src_row_bytes..(row_start + rows) * src_row_bytes];
+                    let xt = &x_table;
+                    s.spawn(move || {
+                        for r in 0..rows {
+                            resize_horiz_row(
+                                &src_chunk[r * src_row_bytes..(r + 1) * src_row_bytes],
+                                &mut dst_chunk[r * dst_row_bytes..(r + 1) * dst_row_bytes],
+                                xt,
+                            );
+                        }
+                    });
+                }
+            });
+
+            let mut out = vec![0u8; nh_usize * dst_row_bytes];
+            let v_chunk_rows = nh_usize.div_ceil(workers).max(1);
+            std::thread::scope(|s| {
+                let hb = horiz_buf.as_slice();
+                let yt = &y_table;
+                for (c_idx, out_chunk) in out.chunks_mut(v_chunk_rows * dst_row_bytes).enumerate() {
+                    let out_y_start = c_idx * v_chunk_rows;
+                    let rows = out_chunk.len() / dst_row_bytes;
+                    s.spawn(move || {
+                        let mut acc_row = vec![0i32; dst_row_bytes];
+                        let yw = yt.weights.as_slice();
+                        for r in 0..rows {
+                            let span = &yt.spans[out_y_start + r];
+                            acc_row.fill(1 << 13);
+                            let len = span.len as usize;
+                            let w_off = span.weight_offset as usize;
+                            let tap_w = &yw[w_off..w_off + len];
+                            let start_y = span.start as usize;
+                            for (t, &w_i16) in tap_w.iter().enumerate() {
+                                let w_val = w_i16 as i32;
+                                let h_row = &hb[(start_y + t) * dst_row_bytes..(start_y + t + 1) * dst_row_bytes];
+                                for (acc, &v) in acc_row.iter_mut().zip(h_row.iter()) {
+                                    *acc += (v as i32) * w_val;
+                                }
+                            }
+                            let dst_row = &mut out_chunk[r * dst_row_bytes..(r + 1) * dst_row_bytes];
+                            for (d, &acc) in dst_row.iter_mut().zip(acc_row.iter()) {
+                                *d = (acc >> 14).clamp(0, 255) as u8;
+                            }
+                        }
+                    });
+                }
+            });
+            return Ok((nw, nh, out));
+        }
+    }
+
+    let mut horiz_scratch = Vec::new();
+    let mut acc_scratch = Vec::new();
+    let out = resize_rgba_with_tables(
+        &rgba[..expected],
+        w,
+        h,
+        nw,
+        nh,
+        &x_table,
+        &y_table,
+        &mut horiz_scratch,
+        &mut acc_scratch,
+    );
+    Ok((nw, nh, out))
+}
+
+/// Resizes a slice of animation frames sharing `(w, h) -> (nw, nh)` using one precomputed
+/// separable Triangle tap table, optionally across worker threads.
+fn resize_anim_frames_batch(
+    frames: &[AnimFrame],
+    w: u32,
+    h: u32,
+    max_side: u32,
+    allow_parallel: bool,
+) -> Result<(u32, u32, Vec<Vec<u8>>), String> {
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "RGBA 缓冲区尺寸溢出".to_owned())?;
+    for f in frames {
+        if f.rgba.len() < expected {
+            return Err("RGBA 缓冲区尺寸不匹配".to_owned());
+        }
+    }
+    let (nw, nh) = scaled_dims(w, h, max_side);
+    if nw == w && nh == h {
+        return Ok((w, h, frames.iter().map(|f| f.rgba[..expected].to_vec()).collect()));
+    }
+
+    let x_table = Tap1DTable::build_triangle(w, nw);
+    let y_table = Tap1DTable::build_triangle(h, nh);
+    let n = frames.len();
+    let workers = if allow_parallel && n >= 4 {
+        std::thread::available_parallelism()
+            .map(|c| c.get())
+            .unwrap_or(4)
+            .clamp(1, 8)
+            .min(n)
+    } else {
+        1
+    };
+
+    if workers <= 1 {
+        let mut horiz_scratch = Vec::new();
+        let mut acc_scratch = Vec::new();
+        let mut out = Vec::with_capacity(n);
+        for f in frames {
+            out.push(resize_rgba_with_tables(
+                &f.rgba[..expected],
+                w,
+                h,
+                nw,
+                nh,
+                &x_table,
+                &y_table,
+                &mut horiz_scratch,
+                &mut acc_scratch,
+            ));
+        }
+        return Ok((nw, nh, out));
+    }
+
+    let mut slots: Vec<Vec<u8>> = (0..n).map(|_| Vec::new()).collect();
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let slots_ptr_addr = slots.as_mut_ptr() as usize;
+
+    std::thread::scope(|s| {
+        let xt = &x_table;
+        let yt = &y_table;
+        let cursor_ref = &cursor;
+        for _ in 0..workers {
+            s.spawn(move || {
+                let mut horiz_scratch = Vec::new();
+                let mut acc_scratch = Vec::new();
+                loop {
+                    let idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= n {
+                        break;
+                    }
+                    let resized = resize_rgba_with_tables(
+                        &frames[idx].rgba[..expected],
+                        w,
+                        h,
+                        nw,
+                        nh,
+                        xt,
+                        yt,
+                        &mut horiz_scratch,
+                        &mut acc_scratch,
+                    );
+                    // SAFETY: each `idx < n` is claimed uniquely via `fetch_add(1)`.
+                    unsafe {
+                        let slot = &mut *(slots_ptr_addr as *mut Vec<u8>).add(idx);
+                        *slot = resized;
+                    }
+                }
+            });
+        }
+    });
+
+    Ok((nw, nh, slots))
 }
 
 extern "C" fn webp_memory_write_trampoline(
@@ -333,7 +808,7 @@ fn encode_webp_raw(rgba: &[u8], w: u32, h: u32, quality: f32, method: i32) -> Re
             config.quality = quality;
             config.method = method.clamp(0, 6);
             config.pass = 1;
-            config.thread_level = 0;
+            config.thread_level = i32::from(w.max(h) >= 512);
 
             let mut pic: libwebp_sys::WebPPicture = std::mem::zeroed();
             if libwebp_sys::WebPPictureInit(&mut pic) != 0 {
@@ -401,10 +876,14 @@ fn encode_thumb_pyramid(
     Ok((wm, ws, wxs))
 }
 
-/// Samples animation frames down to `max_frames` while preserving total playback duration.
-fn sample_frames(frames: &[AnimFrame], max_frames: usize) -> Vec<AnimFrame> {
+/// Samples animation frames down to `max_frames` by borrowing pixel slices (zero `Vec<u8>` clones)
+/// while preserving total playback duration.
+fn sample_frame_refs(frames: &[AnimFrame], max_frames: usize) -> Vec<(&[u8], u32)> {
     if frames.len() <= max_frames || max_frames < 2 {
-        return frames.to_vec();
+        return frames
+            .iter()
+            .map(|f| (f.rgba.as_slice(), f.duration_ms.max(16)))
+            .collect();
     }
     let n = frames.len();
     let mut indices = Vec::with_capacity(max_frames);
@@ -423,12 +902,369 @@ fn sample_frames(frames: &[AnimFrame], max_frames: usize) -> Vec<AnimFrame> {
             .iter()
             .map(|f| f.duration_ms)
             .sum();
-        out.push(AnimFrame {
-            rgba: frames[start_idx].rgba.clone(),
-            duration_ms: dur_sum.max(16),
-        });
+        out.push((frames[start_idx].rgba.as_slice(), dur_sum.max(16)));
     }
     out
+}
+
+/// Samples animation frames down to `max_frames` while preserving total playback duration.
+fn sample_frames(frames: &[AnimFrame], max_frames: usize) -> Vec<AnimFrame> {
+    sample_frame_refs(frames, max_frames)
+        .into_iter()
+        .map(|(rgba, duration_ms)| AnimFrame {
+            rgba: rgba.to_vec(),
+            duration_ms,
+        })
+        .collect()
+}
+
+#[inline]
+fn put_u24_le(out: &mut Vec<u8>, val: u32) {
+    out.push((val & 0xFF) as u8);
+    out.push(((val >> 8) & 0xFF) as u8);
+    out.push(((val >> 16) & 0xFF) as u8);
+}
+
+/// Extracts raw `VP8 ` / `VP8L` / `ALPH` image subchunks (with RIFF even padding preserved)
+/// from a single-frame `RIFF....WEBP` buffer for embedding inside an RFC 9649 `ANMF` chunk.
+fn extract_anmf_bitstream_chunks(single_webp: &[u8]) -> Option<Vec<u8>> {
+    if single_webp.len() < 20
+        || &single_webp[0..4] != b"RIFF"
+        || &single_webp[8..12] != b"WEBP"
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(single_webp.len() - 12);
+    let mut pos = 12usize;
+    let mut saw_image = false;
+    while pos + 8 <= single_webp.len() {
+        let tag = &single_webp[pos..pos + 4];
+        let chunk_len = u32::from_le_bytes([
+            single_webp[pos + 4],
+            single_webp[pos + 5],
+            single_webp[pos + 6],
+            single_webp[pos + 7],
+        ]) as usize;
+        let payload_start = pos + 8;
+        let payload_end = payload_start.checked_add(chunk_len)?;
+        if payload_end > single_webp.len() {
+            return None;
+        }
+        let padded = chunk_len + (chunk_len & 1);
+        if matches!(tag, b"VP8 " | b"VP8L" | b"ALPH") {
+            out.extend_from_slice(&single_webp[pos..payload_end]);
+            if (chunk_len & 1) != 0 {
+                out.push(0);
+            }
+            if matches!(tag, b"VP8 " | b"VP8L") {
+                saw_image = true;
+            }
+        }
+        pos = payload_start.checked_add(padded)?;
+    }
+    if saw_image { Some(out) } else { None }
+}
+
+/// Multi-core RFC 9649 animated WebP encoder for fully opaque animations:
+/// - Merges identical consecutive frames and crops changed regions to even-aligned dirty rects
+/// - Encodes every `ANMF` frame's `VP8 ` bitstream concurrently across worker threads (`method = 0`)
+/// - Writes canonical `RIFF..WEBPVP8X` + `ANIM(loop_count=0)` + `ANMF` container recognized natively
+///   by Android `SkWebpCodec` / `AnimatedImageDrawable` and `webp_animation::Decoder`.
+fn try_encode_opaque_animated_webp_parallel(
+    frame_bufs: &[&[u8]],
+    durations_ms: &[u32],
+    nw: u32,
+    nh: u32,
+    quality: f32,
+    allow_parallel: bool,
+) -> Option<Vec<u8>> {
+    if frame_bufs.len() < 2
+        || frame_bufs.len() != durations_ms.len()
+        || nw < 2
+        || nh < 2
+        || nw > 16_383
+        || nh > 16_383
+    {
+        return None;
+    }
+    let nw_usize = nw as usize;
+    let nh_usize = nh as usize;
+    let expected = nw_usize.checked_mul(nh_usize)?.checked_mul(4)?;
+
+    // Fast alpha check: only take the opaque parallel ANMF path when all pixels have alpha == 255.
+    for buf in frame_bufs {
+        if buf.len() < expected {
+            return None;
+        }
+        if buf[..expected].chunks_exact(4).any(|px| px[3] < 255) {
+            return None;
+        }
+    }
+
+    struct AnmfJob {
+        frame_idx: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        duration_ms: u32,
+    }
+
+    let mut jobs: Vec<AnmfJob> = Vec::with_capacity(frame_bufs.len());
+    jobs.push(AnmfJob {
+        frame_idx: 0,
+        x: 0,
+        y: 0,
+        w: nw_usize,
+        h: nh_usize,
+        duration_ms: durations_ms[0].max(16),
+    });
+
+    for idx in 1..frame_bufs.len() {
+        let dur = durations_ms[idx].max(16);
+        match dirty_rect_opaque(frame_bufs[idx], frame_bufs[idx - 1], nw_usize, nh_usize) {
+            None => {
+                if let Some(last) = jobs.last_mut() {
+                    last.duration_ms = last.duration_ms.saturating_add(dur).min(0x00FF_FFFF);
+                }
+            }
+            Some((cx, cy, cw, ch)) => {
+                // RFC 9649 ANMF stores Frame X/2 and Frame Y/2, so snap top-left to even coordinates
+                // and keep sub-frame dimensions >= 2 px for YUV420 macroblock compatibility.
+                let mut even_x = cx & !1;
+                let mut even_y = cy & !1;
+                let mut adj_w = cw + (cx - even_x);
+                let mut adj_h = ch + (cy - even_y);
+                if adj_w < 2 {
+                    if even_x + 2 <= nw_usize {
+                        adj_w = 2;
+                    } else if even_x >= 2 {
+                        even_x -= 2;
+                        adj_w += 2;
+                    } else {
+                        even_x = 0;
+                        adj_w = nw_usize;
+                    }
+                }
+                if adj_h < 2 {
+                    if even_y + 2 <= nh_usize {
+                        adj_h = 2;
+                    } else if even_y >= 2 {
+                        even_y -= 2;
+                        adj_h += 2;
+                    } else {
+                        even_y = 0;
+                        adj_h = nh_usize;
+                    }
+                }
+                jobs.push(AnmfJob {
+                    frame_idx: idx,
+                    x: even_x,
+                    y: even_y,
+                    w: adj_w.min(nw_usize - even_x),
+                    h: adj_h.min(nh_usize - even_y),
+                    duration_ms: dur,
+                });
+            }
+        }
+    }
+
+    let encode_job = |job: &AnmfJob| -> Option<Vec<u8>> {
+        let full = frame_bufs[job.frame_idx];
+        let single_webp = if job.x == 0 && job.y == 0 && job.w == nw_usize && job.h == nh_usize {
+            encode_webp_raw(&full[..expected], nw, nh, quality, 0).ok()?
+        } else {
+            let mut sub = Vec::with_capacity(job.w * job.h * 4);
+            for ry in 0..job.h {
+                let start = ((job.y + ry) * nw_usize + job.x) * 4;
+                sub.extend_from_slice(&full[start..start + job.w * 4]);
+            }
+            encode_webp_raw(&sub, job.w as u32, job.h as u32, quality, 0).ok()?
+        };
+        extract_anmf_bitstream_chunks(&single_webp)
+    };
+
+    let num_jobs = jobs.len();
+    let workers = if allow_parallel && num_jobs >= 3 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8)
+            .min(num_jobs)
+    } else {
+        1
+    };
+
+    let encoded_payloads: Vec<Option<Vec<u8>>> = if workers <= 1 {
+        jobs.iter().map(encode_job).collect()
+    } else {
+        let mut slots: Vec<Option<Vec<u8>>> = (0..num_jobs).map(|_| None).collect();
+        let cursor = std::sync::atomic::AtomicUsize::new(0);
+        let slots_ptr_addr = slots.as_mut_ptr() as usize;
+        std::thread::scope(|s| {
+            let jobs_ref = &jobs;
+            let cursor_ref = &cursor;
+            let encode_ref = &encode_job;
+            for _ in 0..workers {
+                s.spawn(move || loop {
+                    let j_idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if j_idx >= num_jobs {
+                        break;
+                    }
+                    let res = encode_ref(&jobs_ref[j_idx]);
+                    // SAFETY: each `j_idx < num_jobs` is claimed uniquely via `fetch_add(1)`.
+                    unsafe {
+                        let slot = &mut *(slots_ptr_addr as *mut Option<Vec<u8>>).add(j_idx);
+                        *slot = res;
+                    }
+                });
+            }
+        });
+        slots
+    };
+
+    let mut payloads = Vec::with_capacity(num_jobs);
+    let mut total_anmf_bytes = 0usize;
+    for p in encoded_payloads {
+        let bytes = p?;
+        total_anmf_bytes += 8 + 16 + bytes.len();
+        payloads.push(bytes);
+    }
+
+    // 12 (RIFF..WEBP) + 18 (VP8X) + 14 (ANIM) + total_anmf_bytes
+    let total_len = 12 + 18 + 14 + total_anmf_bytes;
+    let riff_size = u32::try_from(total_len - 8).ok()?;
+    let mut out = Vec::with_capacity(total_len);
+
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+
+    // VP8X chunk (animation flag 0x02)
+    out.extend_from_slice(b"VP8X");
+    out.extend_from_slice(&10u32.to_le_bytes());
+    out.push(0x02);
+    out.extend_from_slice(&[0, 0, 0]);
+    put_u24_le(&mut out, nw - 1);
+    put_u24_le(&mut out, nh - 1);
+
+    // ANIM chunk (background = 0, loop_count = 0 infinite)
+    out.extend_from_slice(b"ANIM");
+    out.extend_from_slice(&6u32.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&0u16.to_le_bytes());
+
+    for (job, bitstream) in jobs.iter().zip(payloads.iter()) {
+        let anmf_size = u32::try_from(16 + bitstream.len()).ok()?;
+        out.extend_from_slice(b"ANMF");
+        out.extend_from_slice(&anmf_size.to_le_bytes());
+        put_u24_le(&mut out, (job.x / 2) as u32);
+        put_u24_le(&mut out, (job.y / 2) as u32);
+        put_u24_le(&mut out, (job.w - 1) as u32);
+        put_u24_le(&mut out, (job.h - 1) as u32);
+        put_u24_le(&mut out, job.duration_ms.clamp(16, 0x00FF_FFFF));
+        // flags: bit 1 = 1 (do not blend, overwrite opaque dirty rect), bit 0 = 0 (keep canvas)
+        out.push(0x02);
+        out.extend_from_slice(bitstream);
+    }
+
+    Some(out)
+}
+
+/// Resizes borrowed RGBA frame slices sharing `(w, h) -> (nw, nh)` with one precomputed Triangle table.
+fn resize_rgba_slices_batch(
+    slices: &[&[u8]],
+    w: u32,
+    h: u32,
+    max_side: u32,
+    allow_parallel: bool,
+) -> Result<(u32, u32, Vec<Vec<u8>>), String> {
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "RGBA 缓冲区尺寸溢出".to_owned())?;
+    for s in slices {
+        if s.len() < expected {
+            return Err("RGBA 缓冲区尺寸不匹配".to_owned());
+        }
+    }
+    let (nw, nh) = scaled_dims(w, h, max_side);
+    if nw == w && nh == h {
+        return Ok((w, h, slices.iter().map(|s| s[..expected].to_vec()).collect()));
+    }
+
+    let x_table = Tap1DTable::build_triangle(w, nw);
+    let y_table = Tap1DTable::build_triangle(h, nh);
+    let n = slices.len();
+    let workers = if allow_parallel && n >= 4 {
+        std::thread::available_parallelism()
+            .map(|c| c.get())
+            .unwrap_or(4)
+            .clamp(1, 8)
+            .min(n)
+    } else {
+        1
+    };
+
+    if workers <= 1 {
+        let mut horiz_scratch = Vec::new();
+        let mut acc_scratch = Vec::new();
+        let mut out = Vec::with_capacity(n);
+        for s in slices {
+            out.push(resize_rgba_with_tables(
+                &s[..expected],
+                w,
+                h,
+                nw,
+                nh,
+                &x_table,
+                &y_table,
+                &mut horiz_scratch,
+                &mut acc_scratch,
+            ));
+        }
+        return Ok((nw, nh, out));
+    }
+
+    let mut slots: Vec<Vec<u8>> = (0..n).map(|_| Vec::new()).collect();
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let slots_ptr_addr = slots.as_mut_ptr() as usize;
+
+    std::thread::scope(|sc| {
+        let xt = &x_table;
+        let yt = &y_table;
+        let cursor_ref = &cursor;
+        for _ in 0..workers {
+            sc.spawn(move || {
+                let mut horiz_scratch = Vec::new();
+                let mut acc_scratch = Vec::new();
+                loop {
+                    let idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= n {
+                        break;
+                    }
+                    let resized = resize_rgba_with_tables(
+                        &slices[idx][..expected],
+                        w,
+                        h,
+                        nw,
+                        nh,
+                        xt,
+                        yt,
+                        &mut horiz_scratch,
+                        &mut acc_scratch,
+                    );
+                    // SAFETY: each `idx < n` is claimed uniquely via `fetch_add(1)`.
+                    unsafe {
+                        let slot = &mut *(slots_ptr_addr as *mut Vec<u8>).add(idx);
+                        *slot = resized;
+                    }
+                }
+            });
+        }
+    });
+
+    Ok((nw, nh, slots))
 }
 
 /// Encodes multi-frame RGBA8 animation into a fast animated WebP capped at `max_side` and `max_frames`.
@@ -440,14 +1276,52 @@ pub fn encode_animated_webp_with_limits(
     max_frames: usize,
     quality: f32,
 ) -> Result<Vec<u8>, String> {
+    encode_animated_webp_internal(frames, w, h, max_side, max_frames, quality, true)
+}
+
+fn encode_animated_webp_internal(
+    frames: &[AnimFrame],
+    w: u32,
+    h: u32,
+    max_side: u32,
+    max_frames: usize,
+    quality: f32,
+    parallel_resize: bool,
+) -> Result<Vec<u8>, String> {
     if frames.is_empty() {
         return Err("动图没有帧".into());
     }
     if frames.len() == 1 {
         return encode_still_webp(&frames[0].rgba, w, h, max_side, quality);
     }
-    let sampled = sample_frames(frames, max_frames);
-    let (nw, nh, first_buf) = resize_rgba(&sampled[0].rgba, w, h, max_side)?;
+    let sampled_refs = sample_frame_refs(frames, max_frames);
+    let raw_slices: Vec<&[u8]> = sampled_refs.iter().map(|(s, _)| *s).collect();
+    let durations: Vec<u32> = sampled_refs.iter().map(|(_, d)| *d).collect();
+    let (nw, nh) = scaled_dims(w, h, max_side);
+
+    let resized_owned: Option<Vec<Vec<u8>>> = if nw == w && nh == h {
+        None
+    } else {
+        let (_, _, r) = resize_rgba_slices_batch(&raw_slices, w, h, max_side, parallel_resize)?;
+        Some(r)
+    };
+    let active_slices: Vec<&[u8]> = match &resized_owned {
+        Some(vecs) => vecs.iter().map(Vec::as_slice).collect(),
+        None => raw_slices,
+    };
+
+    // Fast multi-core ANMF path for opaque animations (e.g. X/Twitter MP4 -> GIF imports).
+    if let Some(fast_webp) = try_encode_opaque_animated_webp_parallel(
+        &active_slices,
+        &durations,
+        nw,
+        nh,
+        quality,
+        parallel_resize,
+    ) {
+        return Ok(fast_webp);
+    }
+
     let options = EncoderOptions {
         anim_params: AnimParams { loop_count: 0 },
         encoding_config: Some(EncodingConfig {
@@ -462,18 +1336,13 @@ pub fn encode_animated_webp_with_limits(
         .map_err(|e| format!("动态 WebP 编码器创建失败: {e}"))?;
 
     let mut ts_ms: i32 = 0;
-    encoder
-        .add_frame(&first_buf, ts_ms)
-        .map_err(|e| format!("动态 WebP 首帧写入失败: {e}"))?;
-    ts_ms = ts_ms.saturating_add(sampled[0].duration_ms.max(16) as i32);
-
-    for f in &sampled[1..] {
-        let (_, _, resized) = resize_rgba(&f.rgba, w, h, max_side)?;
+    for (buf, &dur) in active_slices.iter().zip(durations.iter()) {
         encoder
-            .add_frame(&resized, ts_ms)
+            .add_frame(buf, ts_ms)
             .map_err(|e| format!("动态 WebP 帧写入失败: {e}"))?;
-        ts_ms = ts_ms.saturating_add(f.duration_ms.max(16) as i32);
+        ts_ms = ts_ms.saturating_add(dur.max(16) as i32);
     }
+
     let webp_data = encoder
         .finalize(ts_ms.max(1))
         .map_err(|e| format!("动态 WebP 封装失败: {e}"))?;
@@ -604,17 +1473,26 @@ const BAYER_4X4: [f32; 16] = [
     15.0, 7.0, 13.0, 5.0,
 ];
 
-/// Reusable per-thread scratch buffers for `quantize_adaptive_gifnom_with_scratch` so
-/// quantizing 100–600 frames incurs zero per-frame heap allocations for histogram/LUT tables.
+/// Reusable per-thread scratch buffers for `quantize_adaptive_gifnom_strided` so
+/// quantizing 100–600 frames incurs zero per-frame heap allocations for histogram,
+/// median-cut partitioning, SoA palette search, and 24-bit epoch-tagged 5-6-5 LUT tables.
 struct QuantScratch {
     counts: Vec<u32>,
     sums: Vec<[u32; 3]>,
     means: Vec<[f32; 3]>,
-    lut: Vec<u16>,
+    /// 65,536 entries packed as `(lut_epoch << 8) | (palette_idx as u32)` (upper 24 bits = epoch).
+    /// Eliminates the 128 KB per-frame `lut.fill(0)` memset completely!
+    lut: Vec<u32>,
+    lut_epoch: u32,
     exact_keys: Vec<u32>,
     exact_vals: Vec<u8>,
     exact_gen: Vec<u32>,
     cur_gen: u32,
+    hist_keys: Vec<usize>,
+    part_buf: Vec<usize>,
+    pal_r: [i32; 256],
+    pal_g: [i32; 256],
+    pal_b: [i32; 256],
 }
 
 impl QuantScratch {
@@ -623,11 +1501,17 @@ impl QuantScratch {
             counts: vec![0u32; 32768],
             sums: vec![[0u32; 3]; 32768],
             means: vec![[0.0f32; 3]; 32768],
-            lut: vec![0u16; 65536],
+            lut: vec![0u32; 65536],
+            lut_epoch: 0,
             exact_keys: vec![0u32; 1024],
             exact_vals: vec![0u8; 1024],
             exact_gen: vec![0u32; 1024],
             cur_gen: 0,
+            hist_keys: Vec::with_capacity(4096),
+            part_buf: Vec::with_capacity(4096),
+            pal_r: [1024; 256],
+            pal_g: [1024; 256],
+            pal_b: [1024; 256],
         }
     }
 
@@ -640,20 +1524,72 @@ impl QuantScratch {
         }
         self.cur_gen
     }
+
+    #[inline]
+    fn next_lut_epoch(&mut self) -> u32 {
+        self.lut_epoch = self.lut_epoch.wrapping_add(1);
+        if self.lut_epoch == 0 || self.lut_epoch > 0x00FF_FFFF {
+            self.lut.fill(0);
+            self.lut_epoch = 1;
+        }
+        self.lut_epoch
+    }
 }
 
-/// GifNom-compatible adaptive color quantizer (exact shortcut for flat art + 5-5-5 RGB
-/// histogram with perceptual `[1.0, 1.35, 0.85]` variance splits + 5-6-5 LUT lookup).
-fn quantize_adaptive_gifnom_with_scratch(
-    rgba: &[u8],
+/// Branchless SIMD-friendly nearest-palette lookup over padded SoA `(pal_r, pal_g, pal_b)`.
+/// Packs `((err as u32) << 8) | (p as u32)` so `u32::min` (`vpminud` on AVX2 / `umin` on NEON)
+/// selects the exact lowest perceptual error and breaks ties identically on smallest index `p`.
+#[inline]
+fn nearest_palette_idx_soa(
+    r: i32,
+    g: i32,
+    b: i32,
+    padded_len: usize,
+    pal_r: &[i32; 256],
+    pal_g: &[i32; 256],
+    pal_b: &[i32; 256],
+) -> u8 {
+    let pr = &pal_r[..padded_len];
+    let pg = &pal_g[..padded_len];
+    let pb = &pal_b[..padded_len];
+    let mut best_packed = u32::MAX;
+    for p in 0..padded_len {
+        let dr = r - pr[p];
+        let dg = g - pg[p];
+        let db = b - pb[p];
+        let err = (((dr * dr + db * db) << 2) + dg * dg * 5) as u32;
+        let packed = (err << 8) | (p as u32);
+        if packed < best_packed {
+            best_packed = packed;
+        }
+    }
+    (best_packed & 0xFF) as u8
+}
+
+/// GifNom-compatible adaptive color quantizer operating directly on a strided sub-rectangle
+/// `(left, top, width, height)` of `full_rgba` (zero intermediate cropped buffer allocation):
+/// - Exact-color shortcut for flat art / anime frames (`<= limit` unique RGB colors)
+/// - 5-5-5 RGB histogram with zero-alloc in-place perceptual `[1.0, 1.35, 0.85]` variance splits
+/// - 24-bit epoch-tagged 5-6-5 LUT + branchless SIMD SoA palette lookup (bit-exact output).
+#[allow(clippy::too_many_arguments)]
+fn quantize_adaptive_gifnom_strided(
+    full_rgba: &[u8],
+    stride_px: usize,
+    left: usize,
+    top: usize,
     width: usize,
+    height: usize,
     limit: usize,
     dither_strength: f32,
     scratch: &mut QuantScratch,
 ) -> (Vec<u8>, Vec<u8>) {
     let limit = limit.clamp(2, 256);
-    let n = rgba.len() / 4;
+    let n = width * height;
     let mut indices = vec![0u8; n];
+    if n == 0 {
+        return (indices, vec![0, 0, 0]);
+    }
+    let row_len_bytes = width * 4;
 
     // Fast zero-allocation exact-color path for flat art / anime frames with <= `limit` unique colors.
     if dither_strength == 0.0 {
@@ -662,29 +1598,39 @@ fn quantize_adaptive_gifnom_with_scratch(
         let mut exact_palette: Vec<u8> = Vec::with_capacity(limit * 3);
         let mut exceeded = false;
         const MASK: usize = 1023;
-        for (i, px) in rgba.chunks_exact(4).enumerate() {
-            let key = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | (px[2] as u32);
-            let mut slot = ((key.wrapping_mul(2654435761)) >> 22) as usize & MASK;
-            loop {
-                if scratch.exact_gen[slot] != epoch {
-                    if exact_count < limit {
-                        let idx = exact_count as u8;
-                        scratch.exact_gen[slot] = epoch;
-                        scratch.exact_keys[slot] = key;
-                        scratch.exact_vals[slot] = idx;
-                        exact_palette.extend_from_slice(&[px[0], px[1], px[2]]);
-                        indices[i] = idx;
-                        exact_count += 1;
-                    } else {
-                        exceeded = true;
+        let mut out_i = 0usize;
+
+        for y in 0..height {
+            let row_start = ((top + y) * stride_px + left) * 4;
+            let row_slice = &full_rgba[row_start..row_start + row_len_bytes];
+            for px in row_slice.chunks_exact(4) {
+                let key = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | (px[2] as u32);
+                let mut slot = ((key.wrapping_mul(2654435761)) >> 22) as usize & MASK;
+                loop {
+                    if scratch.exact_gen[slot] != epoch {
+                        if exact_count < limit {
+                            let idx = exact_count as u8;
+                            scratch.exact_gen[slot] = epoch;
+                            scratch.exact_keys[slot] = key;
+                            scratch.exact_vals[slot] = idx;
+                            exact_palette.extend_from_slice(&[px[0], px[1], px[2]]);
+                            indices[out_i] = idx;
+                            exact_count += 1;
+                        } else {
+                            exceeded = true;
+                        }
+                        break;
                     }
+                    if scratch.exact_keys[slot] == key {
+                        indices[out_i] = scratch.exact_vals[slot];
+                        break;
+                    }
+                    slot = (slot + 1) & MASK;
+                }
+                if exceeded {
                     break;
                 }
-                if scratch.exact_keys[slot] == key {
-                    indices[i] = scratch.exact_vals[slot];
-                    break;
-                }
-                slot = (slot + 1) & MASK;
+                out_i += 1;
             }
             if exceeded {
                 break;
@@ -695,52 +1641,62 @@ fn quantize_adaptive_gifnom_with_scratch(
         }
     }
 
-    // 5-5-5 RGB histogram (32,768 bins), tracking only touched keys for fast reset.
-    let mut keys: Vec<usize> = Vec::with_capacity(2048);
-    for px in rgba.chunks_exact(4) {
-        let r = px[0] as u32;
-        let g = px[1] as u32;
-        let b = px[2] as u32;
-        let k = (((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)) as usize;
-        if scratch.counts[k] == 0 {
-            keys.push(k);
+    // 5-5-5 RGB histogram (32,768 bins), tracking only touched keys in `scratch.hist_keys`.
+    scratch.hist_keys.clear();
+    for y in 0..height {
+        let row_start = ((top + y) * stride_px + left) * 4;
+        let row_slice = &full_rgba[row_start..row_start + row_len_bytes];
+        for px in row_slice.chunks_exact(4) {
+            let r = px[0] as u32;
+            let g = px[1] as u32;
+            let b = px[2] as u32;
+            let k = (((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)) as usize;
+            if scratch.counts[k] == 0 {
+                scratch.hist_keys.push(k);
+            }
+            scratch.counts[k] += 1;
+            scratch.sums[k][0] += r;
+            scratch.sums[k][1] += g;
+            scratch.sums[k][2] += b;
         }
-        scratch.counts[k] += 1;
-        scratch.sums[k][0] += r;
-        scratch.sums[k][1] += g;
-        scratch.sums[k][2] += b;
     }
 
-    if keys.is_empty() {
+    if scratch.hist_keys.is_empty() {
         return (indices, vec![0, 0, 0]);
     }
 
-    for &k in &keys {
+    for &k in &scratch.hist_keys {
         let inv_c = 1.0f32 / (scratch.counts[k] as f32);
         let s = scratch.sums[k];
         scratch.means[k] = [s[0] as f32 * inv_c, s[1] as f32 * inv_c, s[2] as f32 * inv_c];
     }
 
-    struct VBox {
-        keys: Vec<usize>,
+    #[derive(Clone, Copy)]
+    struct VBoxRange {
+        start: u32,
+        end: u32,
         avg: [f32; 3],
-        axis: usize,
+        axis: u8,
         score: f32,
     }
 
     const PERCEPTUAL_W: [f32; 3] = [1.0, 1.35, 0.85];
-    let counts_ref = &scratch.counts;
-    let sums_ref = &scratch.sums;
-    let means_ref = &scratch.means;
 
-    let make_box = |box_keys: Vec<usize>| -> VBox {
+    fn eval_box_range(
+        keys_slice: &[usize],
+        start: usize,
+        end: usize,
+        counts: &[u32],
+        sums: &[[u32; 3]],
+        means: &[[f32; 3]],
+    ) -> VBoxRange {
         let mut weight = 0.0f32;
         let mut avg = [0.0f32; 3];
         let mut sq = [0.0f32; 3];
-        for &k in &box_keys {
-            weight += counts_ref[k] as f32;
-            let s = sums_ref[k];
-            let m = means_ref[k];
+        for &k in &keys_slice[start..end] {
+            weight += counts[k] as f32;
+            let s = sums[k];
+            let m = means[k];
             let s0 = s[0] as f32;
             let s1 = s[1] as f32;
             let s2 = s[2] as f32;
@@ -751,7 +1707,7 @@ fn quantize_adaptive_gifnom_with_scratch(
             sq[1] += s1 * m[1];
             sq[2] += s2 * m[2];
         }
-        let mut axis = 0usize;
+        let mut axis = 0u8;
         let mut score = -1.0f32;
         if weight > 0.0 {
             let inv_w = 1.0f32 / weight;
@@ -759,27 +1715,48 @@ fn quantize_adaptive_gifnom_with_scratch(
                 avg[c] *= inv_w;
                 let loss = (sq[c] - weight * avg[c] * avg[c]).max(0.0) * PERCEPTUAL_W[c];
                 if loss > score {
-                    axis = c;
+                    axis = c as u8;
                     score = loss;
                 }
             }
         }
-        if box_keys.len() <= 1 {
+        if end - start <= 1 {
             score = -1.0;
         }
-        VBox {
-            keys: box_keys,
+        VBoxRange {
+            start: start as u32,
+            end: end as u32,
             avg,
             axis,
             score,
         }
-    };
+    }
 
-    let mut boxes = Vec::with_capacity(limit);
-    boxes.push(make_box(keys.clone()));
-    while boxes.len() < limit {
+    let num_keys = scratch.hist_keys.len();
+    if scratch.part_buf.len() < num_keys {
+        scratch.part_buf.resize(num_keys, 0);
+    }
+
+    let mut boxes: [VBoxRange; 256] = [VBoxRange {
+        start: 0,
+        end: 0,
+        avg: [0.0; 3],
+        axis: 0,
+        score: -1.0,
+    }; 256];
+    let mut box_count = 1usize;
+    boxes[0] = eval_box_range(
+        &scratch.hist_keys,
+        0,
+        num_keys,
+        &scratch.counts,
+        &scratch.sums,
+        &scratch.means,
+    );
+
+    while box_count < limit {
         let mut best_idx = 0usize;
-        for i in 1..boxes.len() {
+        for i in 1..box_count {
             if boxes[i].score > boxes[best_idx].score {
                 best_idx = i;
             }
@@ -787,107 +1764,129 @@ fn quantize_adaptive_gifnom_with_scratch(
         if boxes[best_idx].score <= 0.0 {
             break;
         }
-        let axis = boxes[best_idx].axis;
+        let b_start = boxes[best_idx].start as usize;
+        let b_end = boxes[best_idx].end as usize;
+        let axis = boxes[best_idx].axis as usize;
         let split_val = boxes[best_idx].avg[axis];
-        let cap = boxes[best_idx].keys.len() / 2 + 1;
-        let mut left = Vec::with_capacity(cap);
-        let mut right = Vec::with_capacity(cap);
-        for &k in &boxes[best_idx].keys {
-            if means_ref[k][axis] < split_val {
-                left.push(k);
-            } else {
-                right.push(k);
+
+        // Stable zero-alloc partition preserving exact insertion order for bit-identical f32 sums.
+        let mut left_len = 0usize;
+        for &k in &scratch.hist_keys[b_start..b_end] {
+            if scratch.means[k][axis] < split_val {
+                scratch.part_buf[left_len] = k;
+                left_len += 1;
             }
         }
-        if left.is_empty() || right.is_empty() {
+        let span_len = b_end - b_start;
+        if left_len == 0 || left_len == span_len {
             boxes[best_idx].score = -1.0;
             continue;
         }
-        boxes[best_idx] = make_box(left);
-        boxes.push(make_box(right));
+        let mut cur = left_len;
+        for &k in &scratch.hist_keys[b_start..b_end] {
+            if !(scratch.means[k][axis] < split_val) {
+                scratch.part_buf[cur] = k;
+                cur += 1;
+            }
+        }
+        scratch.hist_keys[b_start..b_end].copy_from_slice(&scratch.part_buf[..span_len]);
+        let mid = b_start + left_len;
+
+        boxes[best_idx] = eval_box_range(
+            &scratch.hist_keys,
+            b_start,
+            mid,
+            &scratch.counts,
+            &scratch.sums,
+            &scratch.means,
+        );
+        boxes[box_count] = eval_box_range(
+            &scratch.hist_keys,
+            mid,
+            b_end,
+            &scratch.counts,
+            &scratch.sums,
+            &scratch.means,
+        );
+        box_count += 1;
     }
 
-    let palette_rgb: Vec<[i32; 3]> = boxes
-        .iter()
-        .map(|b| {
-            [
-                b.avg[0].round().clamp(0.0, 255.0) as i32,
-                b.avg[1].round().clamp(0.0, 255.0) as i32,
-                b.avg[2].round().clamp(0.0, 255.0) as i32,
-            ]
-        })
-        .collect();
-
     // Clear only touched histogram bins for next frame reuse.
-    for &k in &keys {
+    for &k in &scratch.hist_keys {
         scratch.counts[k] = 0;
         scratch.sums[k] = [0, 0, 0];
     }
 
-    // 5-6-5 LUT (65,536 entries; 0 = uncached, idx+1 = cached) with exact integer perceptual distance
-    // (`(dr^2 + db^2) * 4 + dg^2 * 5` == 4 * (dr^2 + 1.25 * dg^2 + db^2)).
-    scratch.lut.fill(0);
-    let lut = &mut scratch.lut;
+    // Populate padded SoA palette arrays (`1024` sentinel prevents padding slots from ever winning).
+    let padded_len = box_count.next_multiple_of(8).min(256);
+    let mut flat_palette = Vec::with_capacity(box_count * 3);
+    for (i, b) in boxes[..box_count].iter().enumerate() {
+        let cr = b.avg[0].round().clamp(0.0, 255.0) as i32;
+        let cg = b.avg[1].round().clamp(0.0, 255.0) as i32;
+        let cb = b.avg[2].round().clamp(0.0, 255.0) as i32;
+        scratch.pal_r[i] = cr;
+        scratch.pal_g[i] = cg;
+        scratch.pal_b[i] = cb;
+        flat_palette.push(cr as u8);
+        flat_palette.push(cg as u8);
+        flat_palette.push(cb as u8);
+    }
+    for i in box_count..padded_len {
+        scratch.pal_r[i] = 1024;
+        scratch.pal_g[i] = 1024;
+        scratch.pal_b[i] = 1024;
+    }
+
+    // 24-bit epoch-tagged 5-6-5 LUT (`(epoch << 8) | best_p`) — zero `lut.fill(0)` per frame!
+    let lut_epoch = scratch.next_lut_epoch();
+    let epoch_tag = lut_epoch << 8;
+    let pal_r = scratch.pal_r;
+    let pal_g = scratch.pal_g;
+    let pal_b = scratch.pal_b;
+    let lut = scratch.lut.as_mut_slice();
+
     if dither_strength > 0.0 {
-        let w_safe = width.max(1);
-        for (i, px) in rgba.chunks_exact(4).enumerate() {
-            let d = (BAYER_4X4[((i % w_safe) & 3) + (((i / w_safe) & 3) << 2)] - 7.5) * dither_strength;
-            let r = (px[0] as f32 + d).round().clamp(0.0, 255.0) as i32;
-            let g = (px[1] as f32 + d).round().clamp(0.0, 255.0) as i32;
-            let b = (px[2] as f32 + d).round().clamp(0.0, 255.0) as i32;
-            let k = (((r >> 3) as usize) << 11) | (((g >> 2) as usize) << 5) | ((b >> 3) as usize);
-            let mut entry = lut[k];
-            if entry == 0 {
-                let mut best_err = i32::MAX;
-                let mut best_p = 0usize;
-                for (p, col) in palette_rgb.iter().enumerate() {
-                    let dr = r - col[0];
-                    let dg = g - col[1];
-                    let db = b - col[2];
-                    let err = ((dr * dr + db * db) << 2) + dg * dg * 5;
-                    if err < best_err {
-                        best_err = err;
-                        best_p = p;
-                    }
+        for y in 0..height {
+            let row_start = ((top + y) * stride_px + left) * 4;
+            let row_slice = &full_rgba[row_start..row_start + row_len_bytes];
+            let out_row = &mut indices[y * width..(y + 1) * width];
+            let y_bayer = (y & 3) << 2;
+            for (x, (px, dst_idx)) in row_slice.chunks_exact(4).zip(out_row.iter_mut()).enumerate() {
+                let d = (BAYER_4X4[(x & 3) + y_bayer] - 7.5) * dither_strength;
+                let r = (px[0] as f32 + d).round().clamp(0.0, 255.0) as i32;
+                let g = (px[1] as f32 + d).round().clamp(0.0, 255.0) as i32;
+                let b = (px[2] as f32 + d).round().clamp(0.0, 255.0) as i32;
+                let k = (((r >> 3) as usize) << 11) | (((g >> 2) as usize) << 5) | ((b >> 3) as usize);
+                let mut entry = lut[k];
+                if (entry >> 8) != lut_epoch {
+                    let best_p = nearest_palette_idx_soa(r, g, b, padded_len, &pal_r, &pal_g, &pal_b);
+                    entry = epoch_tag | (best_p as u32);
+                    lut[k] = entry;
                 }
-                entry = (best_p + 1) as u16;
-                lut[k] = entry;
+                *dst_idx = (entry & 0xFF) as u8;
             }
-            indices[i] = (entry - 1) as u8;
         }
     } else {
-        for (i, px) in rgba.chunks_exact(4).enumerate() {
-            let r = px[0] as i32;
-            let g = px[1] as i32;
-            let b = px[2] as i32;
-            let k = (((r >> 3) as usize) << 11) | (((g >> 2) as usize) << 5) | ((b >> 3) as usize);
-            let mut entry = lut[k];
-            if entry == 0 {
-                let mut best_err = i32::MAX;
-                let mut best_p = 0usize;
-                for (p, col) in palette_rgb.iter().enumerate() {
-                    let dr = r - col[0];
-                    let dg = g - col[1];
-                    let db = b - col[2];
-                    let err = ((dr * dr + db * db) << 2) + dg * dg * 5;
-                    if err < best_err {
-                        best_err = err;
-                        best_p = p;
-                    }
+        for y in 0..height {
+            let row_start = ((top + y) * stride_px + left) * 4;
+            let row_slice = &full_rgba[row_start..row_start + row_len_bytes];
+            let out_row = &mut indices[y * width..(y + 1) * width];
+            for (px, dst_idx) in row_slice.chunks_exact(4).zip(out_row.iter_mut()) {
+                let r = px[0] as i32;
+                let g = px[1] as i32;
+                let b = px[2] as i32;
+                let k = (((r >> 3) as usize) << 11) | (((g >> 2) as usize) << 5) | ((b >> 3) as usize);
+                let mut entry = lut[k];
+                if (entry >> 8) != lut_epoch {
+                    let best_p = nearest_palette_idx_soa(r, g, b, padded_len, &pal_r, &pal_g, &pal_b);
+                    entry = epoch_tag | (best_p as u32);
+                    lut[k] = entry;
                 }
-                entry = (best_p + 1) as u16;
-                lut[k] = entry;
+                *dst_idx = (entry & 0xFF) as u8;
             }
-            indices[i] = (entry - 1) as u8;
         }
     }
 
-    let mut flat_palette = Vec::with_capacity(palette_rgb.len() * 3);
-    for col in &palette_rgb {
-        flat_palette.push(col[0] as u8);
-        flat_palette.push(col[1] as u8);
-        flat_palette.push(col[2] as u8);
-    }
     (indices, flat_palette)
 }
 
@@ -922,25 +1921,38 @@ fn dirty_rect_opaque(curr: &[u8], prev: &[u8], w: usize, h: usize) -> Option<(us
         let row_off = y * row_bytes;
         let c_row = &curr[row_off..row_off + row_bytes];
         let p_row = &prev[row_off..row_off + row_bytes];
-        if c_row == p_row {
-            continue;
-        }
-        // Scan from left up to current `min_x`
-        let left_limit = min_x;
-        for x in 0..left_limit {
-            let o = x * 4;
-            if c_row[o..o + 4] != p_row[o..o + 4] {
-                min_x = x;
-                break;
+        if min_x > 0 {
+            let left_bytes = min_x * 4;
+            if c_row[..left_bytes] != p_row[..left_bytes] {
+                for (x, (cp, pp)) in c_row[..left_bytes]
+                    .chunks_exact(4)
+                    .zip(p_row[..left_bytes].chunks_exact(4))
+                    .enumerate()
+                {
+                    if cp != pp {
+                        min_x = x;
+                        break;
+                    }
+                }
             }
         }
-        // Scan from right down to current `max_x`
-        for x in (max_x..w).rev() {
-            let o = x * 4;
-            if c_row[o..o + 4] != p_row[o..o + 4] {
-                max_x = x;
-                break;
+        if max_x + 1 < w {
+            let right_start = max_x * 4;
+            if c_row[right_start..] != p_row[right_start..] {
+                for (rev_i, (cp, pp)) in c_row[right_start..]
+                    .chunks_exact(4)
+                    .rev()
+                    .zip(p_row[right_start..].chunks_exact(4).rev())
+                    .enumerate()
+                {
+                    if cp != pp {
+                        max_x = w - 1 - rev_i;
+                        break;
+                    }
+                }
             }
+        } else if max_x == 0 && min_x < w {
+            max_x = min_x;
         }
         if min_x == 0 && max_x == w - 1 {
             break;
@@ -955,7 +1967,7 @@ fn dirty_rect_opaque(curr: &[u8], prev: &[u8], w: usize, h: usize) -> Option<(us
 /// - `target_fps == 0` preserves all extracted frames up to `max_frames`
 /// - `max_colors` controls per-frame palette size (Small=48, Balanced=128, High/Max=256)
 /// - Identical consecutive frames are merged by accumulating centisecond delays
-/// - Opaque deltas are cropped to the dirty bounding box and quantized in parallel across CPU cores
+/// - Opaque deltas are cropped in-place via strided views, quantized, and LZW-compressed in parallel across CPU cores
 pub fn encode_animated_gif_with_colors(
     frames: &[AnimFrame],
     w: u32,
@@ -1019,16 +2031,12 @@ pub fn encode_animated_gif_with_options(
         return Err("GIF 转换尺寸超出上限".into());
     }
 
-    // Resize only when needed; borrow `sampled[i].rgba` directly when dimensions already match.
+    // Resize in parallel across worker threads when needed; borrow `sampled[i].rgba` directly when dimensions already match.
     let resized_storage: Option<Vec<Vec<u8>>> = if nw == w && nh == h {
         None
     } else {
-        let mut v = Vec::with_capacity(sampled.len());
         let clamped_side = max_side.clamp(120, 2048);
-        for f in sampled {
-            let (_, _, rgba) = resize_rgba(&f.rgba, w, h, clamped_side)?;
-            v.push(rgba);
-        }
+        let (_, _, v) = resize_anim_frames_batch(sampled, w, h, clamped_side, true)?;
         Some(v)
     };
     let frame_rgba = |idx: usize| -> &[u8] {
@@ -1038,103 +2046,151 @@ pub fn encode_animated_gif_with_options(
         }
     };
 
-    enum CropSource {
-        FullFrame(usize),
-        Cropped(Vec<u8>),
-    }
-
     struct QuantJob {
-        left: u16,
-        top: u16,
+        frame_idx: usize,
+        left: usize,
+        top: usize,
         width: usize,
         height: usize,
-        source: CropSource,
         is_transparent: bool,
         delay_cs: u32,
     }
 
-    struct PendingGifFrame {
-        left: u16,
-        top: u16,
-        width: u16,
-        height: u16,
-        palette: Vec<u8>,
-        indexed: Vec<u8>,
-        transparent: Option<u8>,
-        dispose: gif::DisposalMethod,
-        delay_cs: u32,
-    }
-
-    // Step 1: Fast sequential dirty-rect + identical-frame delay merging.
-    let mut jobs: Vec<QuantJob> = Vec::with_capacity(sampled.len());
-    let mut prev_opaque: Option<usize> = None;
     let nw_usize = nw as usize;
     let nh_usize = nh as usize;
+    let max_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
 
-    for idx in 0..sampled.len() {
-        let rgba = frame_rgba(idx);
-        let delay_cs = ((sampled[idx].duration_ms + 5) / 10).clamp(2, 500);
-        let has_alpha = if assume_opaque {
-            false
-        } else {
-            rgba.chunks_exact(4).any(|px| px[3] < 128)
-        };
-
-        if !has_alpha {
-            if let Some(prev_idx) = prev_opaque {
-                match dirty_rect_opaque(rgba, frame_rgba(prev_idx), nw_usize, nh_usize) {
-                    None => {
-                        if let Some(last) = jobs.last_mut() {
-                            last.delay_cs = last.delay_cs.saturating_add(delay_cs);
+    // Step 1: Dirty-rect delta bounds + identical-frame centisecond delay merging (zero cropped buffer copies).
+    // When `assume_opaque` is true (all MP4 video conversions), `dirty_rect_opaque(frame[i], frame[i-1])`
+    // is mathematically invariant to identical-frame runs and runs in parallel across all cores.
+    let mut jobs: Vec<QuantJob> = Vec::with_capacity(sampled.len());
+    if assume_opaque && sampled.len() >= 2 {
+        let n_diffs = sampled.len() - 1;
+        let mut diffs: Vec<Option<(usize, usize, usize, usize)>> = vec![None; n_diffs];
+        if max_threads > 1 && n_diffs >= 8 {
+            let diff_workers = max_threads.min(n_diffs);
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            let diffs_ptr_addr = diffs.as_mut_ptr() as usize;
+            std::thread::scope(|s| {
+                let cursor_ref = &cursor;
+                let frame_rgba_ref = &frame_rgba;
+                for _ in 0..diff_workers {
+                    s.spawn(move || loop {
+                        let d_idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if d_idx >= n_diffs {
+                            break;
                         }
-                        continue;
-                    }
-                    Some((cx, cy, cw, ch)) => {
-                        let source = if cx == 0 && cy == 0 && cw == nw_usize && ch == nh_usize {
-                            CropSource::FullFrame(idx)
-                        } else {
-                            let mut cropped = Vec::with_capacity(cw * ch * 4);
-                            for row in cy..cy + ch {
-                                let start = (row * nw_usize + cx) * 4;
-                                cropped.extend_from_slice(&rgba[start..start + cw * 4]);
-                            }
-                            CropSource::Cropped(cropped)
-                        };
-                        prev_opaque = Some(idx);
-                        jobs.push(QuantJob {
-                            left: cx as u16,
-                            top: cy as u16,
-                            width: cw,
-                            height: ch,
-                            source,
-                            is_transparent: false,
-                            delay_cs,
-                        });
+                        let rect = dirty_rect_opaque(
+                            frame_rgba_ref(d_idx + 1),
+                            frame_rgba_ref(d_idx),
+                            nw_usize,
+                            nh_usize,
+                        );
+                        // SAFETY: each `d_idx < n_diffs` is claimed uniquely via `fetch_add(1)`.
+                        unsafe {
+                            let slot = &mut *(diffs_ptr_addr as *mut Option<(usize, usize, usize, usize)>).add(d_idx);
+                            *slot = rect;
+                        }
+                    });
+                }
+            });
+        } else {
+            for (d_idx, slot) in diffs.iter_mut().enumerate() {
+                *slot = dirty_rect_opaque(frame_rgba(d_idx + 1), frame_rgba(d_idx), nw_usize, nh_usize);
+            }
+        }
+
+        jobs.push(QuantJob {
+            frame_idx: 0,
+            left: 0,
+            top: 0,
+            width: nw_usize,
+            height: nh_usize,
+            is_transparent: false,
+            delay_cs: ((sampled[0].duration_ms + 5) / 10).clamp(2, 500),
+        });
+        for (d_idx, rect) in diffs.into_iter().enumerate() {
+            let idx = d_idx + 1;
+            let delay_cs = ((sampled[idx].duration_ms + 5) / 10).clamp(2, 500);
+            match rect {
+                None => {
+                    if let Some(last) = jobs.last_mut() {
+                        last.delay_cs = last.delay_cs.saturating_add(delay_cs);
                     }
                 }
+                Some((cx, cy, cw, ch)) => {
+                    jobs.push(QuantJob {
+                        frame_idx: idx,
+                        left: cx,
+                        top: cy,
+                        width: cw,
+                        height: ch,
+                        is_transparent: false,
+                        delay_cs,
+                    });
+                }
+            }
+        }
+    } else {
+        let mut prev_opaque: Option<usize> = None;
+        for idx in 0..sampled.len() {
+            let rgba = frame_rgba(idx);
+            let delay_cs = ((sampled[idx].duration_ms + 5) / 10).clamp(2, 500);
+            let has_alpha = if assume_opaque {
+                false
             } else {
-                prev_opaque = Some(idx);
+                rgba.chunks_exact(4).any(|px| px[3] < 128)
+            };
+
+            if !has_alpha {
+                if let Some(prev_idx) = prev_opaque {
+                    match dirty_rect_opaque(rgba, frame_rgba(prev_idx), nw_usize, nh_usize) {
+                        None => {
+                            if let Some(last) = jobs.last_mut() {
+                                last.delay_cs = last.delay_cs.saturating_add(delay_cs);
+                            }
+                            continue;
+                        }
+                        Some((cx, cy, cw, ch)) => {
+                            prev_opaque = Some(idx);
+                            jobs.push(QuantJob {
+                                frame_idx: idx,
+                                left: cx,
+                                top: cy,
+                                width: cw,
+                                height: ch,
+                                is_transparent: false,
+                                delay_cs,
+                            });
+                        }
+                    }
+                } else {
+                    prev_opaque = Some(idx);
+                    jobs.push(QuantJob {
+                        frame_idx: idx,
+                        left: 0,
+                        top: 0,
+                        width: nw_usize,
+                        height: nh_usize,
+                        is_transparent: false,
+                        delay_cs,
+                    });
+                }
+            } else {
+                prev_opaque = None;
                 jobs.push(QuantJob {
+                    frame_idx: idx,
                     left: 0,
                     top: 0,
                     width: nw_usize,
                     height: nh_usize,
-                    source: CropSource::FullFrame(idx),
-                    is_transparent: false,
+                    is_transparent: true,
                     delay_cs,
                 });
             }
-        } else {
-            prev_opaque = None;
-            jobs.push(QuantJob {
-                left: 0,
-                top: 0,
-                width: nw_usize,
-                height: nh_usize,
-                source: CropSource::FullFrame(idx),
-                is_transparent: true,
-                delay_cs,
-            });
         }
     }
 
@@ -1142,30 +2198,29 @@ pub fn encode_animated_gif_with_options(
         return Err("GIF 转换失败：无有效输出帧".into());
     }
 
-    // Step 2: Parallel per-frame quantization across available CPU cores with reusable scratch buffers.
+    // Step 2: Dynamic work-stealing parallel quantization + parallel LZW pre-encoding (`Frame::make_lzw_pre_encoded`).
     let palette_limit = max_colors.clamp(16, 256);
     let num_jobs = jobs.len();
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(1, 8)
-        .min(num_jobs);
-    let chunk_len = num_jobs.div_ceil(workers);
+    let workers = max_threads.min(num_jobs);
 
-    let quantize_job = |job: &QuantJob, scratch: &mut QuantScratch| -> PendingGifFrame {
-        let crop_rgba: &[u8] = match &job.source {
-            CropSource::FullFrame(idx) => frame_rgba(*idx),
-            CropSource::Cropped(buf) => buf.as_slice(),
-        };
+    let quantize_and_lzw_job = |job: &QuantJob, scratch: &mut QuantScratch| -> (gif::Frame<'static>, u32) {
+        let full_rgba = frame_rgba(job.frame_idx);
+        let pixel_total = job.width * job.height;
 
-        // GifNom dark-scene Bayer ordered dithering heuristic (only on 256-color frames)
+        // GifNom dark-scene Bayer ordered dithering heuristic (exact step-by-97 order across sub-rect).
         let mut dither_strength = 0.0f32;
-        if palette_limit >= 256 && !job.is_transparent {
+        if palette_limit >= 256 && !job.is_transparent && pixel_total > 0 {
             let mut luma: u64 = 0;
             let mut sample_n: u64 = 0;
-            for px in crop_rgba.chunks_exact(4).step_by(97) {
+            let mut p_idx = 0usize;
+            while p_idx < pixel_total {
+                let ry = job.top + (p_idx / job.width);
+                let rx = job.left + (p_idx % job.width);
+                let off = (ry * nw_usize + rx) * 4;
+                let px = &full_rgba[off..off + 4];
                 luma += px[0] as u64 + 2 * (px[1] as u64) + px[2] as u64;
                 sample_n += 1;
+                p_idx += 97;
             }
             if sample_n > 0 && luma < 4 * 85 * sample_n {
                 dither_strength = 0.25;
@@ -1177,9 +2232,13 @@ pub fn encode_animated_gif_with_options(
         } else {
             palette_limit
         };
-        let (mut indexed, mut palette) = quantize_adaptive_gifnom_with_scratch(
-            crop_rgba,
+        let (mut indexed, mut palette) = quantize_adaptive_gifnom_strided(
+            full_rgba,
+            nw_usize,
+            job.left,
+            job.top,
             job.width,
+            job.height,
             color_cap,
             dither_strength,
             scratch,
@@ -1190,11 +2249,16 @@ pub fn encode_animated_gif_with_options(
             shifted_pal.extend_from_slice(&[0, 0, 0]);
             shifted_pal.extend_from_slice(&palette);
             palette = shifted_pal;
-            for (p_i, px) in crop_rgba.chunks_exact(4).enumerate() {
-                if px[3] < 128 {
-                    indexed[p_i] = 0;
-                } else {
-                    indexed[p_i] = indexed[p_i].saturating_add(1);
+            for y in 0..job.height {
+                let row_start = ((job.top + y) * nw_usize + job.left) * 4;
+                let row_slice = &full_rgba[row_start..row_start + job.width * 4];
+                let idx_row = &mut indexed[y * job.width..(y + 1) * job.width];
+                for (px, dst_i) in row_slice.chunks_exact(4).zip(idx_row.iter_mut()) {
+                    if px[3] < 128 {
+                        *dst_i = 0;
+                    } else {
+                        *dst_i = dst_i.saturating_add(1);
+                    }
                 }
             }
             Some(0u8)
@@ -1202,63 +2266,75 @@ pub fn encode_animated_gif_with_options(
             None
         };
 
-        PendingGifFrame {
-            left: job.left,
-            top: job.top,
-            width: job.width as u16,
-            height: job.height as u16,
-            palette,
+        let mut gif_frame = gif::Frame::from_indexed_pixels(
+            job.width as u16,
+            job.height as u16,
             indexed,
-            transparent: transparent_idx,
-            dispose: if job.is_transparent {
-                gif::DisposalMethod::Background
-            } else {
-                gif::DisposalMethod::Keep
-            },
-            delay_cs: job.delay_cs,
-        }
+            transparent_idx,
+        );
+        gif_frame.left = job.left as u16;
+        gif_frame.top = job.top as u16;
+        gif_frame.palette = Some(palette);
+        gif_frame.delay = job.delay_cs.clamp(2, u16::MAX as u32) as u16;
+        gif_frame.dispose = if job.is_transparent {
+            gif::DisposalMethod::Background
+        } else {
+            gif::DisposalMethod::Keep
+        };
+        // Pre-compress LZW sub-blocks inside the parallel worker thread!
+        gif_frame.make_lzw_pre_encoded();
+
+        (gif_frame, job.delay_cs)
     };
 
-    let pending_frames: Vec<PendingGifFrame> = if workers <= 1 {
+    let encoded_frames: Vec<(gif::Frame<'static>, u32)> = if workers <= 1 {
         let mut scratch = QuantScratch::new();
-        jobs.iter().map(|j| quantize_job(j, &mut scratch)).collect()
+        jobs.iter()
+            .map(|j| quantize_and_lzw_job(j, &mut scratch))
+            .collect()
     } else {
-        let mut chunk_outputs: Vec<Vec<PendingGifFrame>> = (0..workers).map(|_| Vec::new()).collect();
+        let mut slots: Vec<Option<(gif::Frame<'static>, u32)>> =
+            (0..num_jobs).map(|_| None).collect();
+        let cursor = std::sync::atomic::AtomicUsize::new(0);
+        let slots_ptr_addr = slots.as_mut_ptr() as usize;
+
         std::thread::scope(|s| {
             let jobs_ref = &jobs;
-            let quantize_ref = &quantize_job;
-            for (w_idx, out_slot) in chunk_outputs.iter_mut().enumerate() {
-                let start = w_idx * chunk_len;
-                let end = (start + chunk_len).min(num_jobs);
-                if start >= end {
-                    continue;
-                }
+            let cursor_ref = &cursor;
+            let quantize_ref = &quantize_and_lzw_job;
+            for _ in 0..workers {
                 s.spawn(move || {
                     let mut scratch = QuantScratch::new();
-                    let mut local = Vec::with_capacity(end - start);
-                    for job in &jobs_ref[start..end] {
-                        local.push(quantize_ref(job, &mut scratch));
+                    loop {
+                        let j_idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if j_idx >= num_jobs {
+                            break;
+                        }
+                        let res = quantize_ref(&jobs_ref[j_idx], &mut scratch);
+                        // SAFETY: each `j_idx < num_jobs` is claimed uniquely via `fetch_add(1)`.
+                        unsafe {
+                            let slot = &mut *(slots_ptr_addr as *mut Option<(gif::Frame<'static>, u32)>).add(j_idx);
+                            *slot = Some(res);
+                        }
                     }
-                    *out_slot = local;
                 });
             }
         });
-        let mut flat = Vec::with_capacity(num_jobs);
-        for mut part in chunk_outputs {
-            flat.append(&mut part);
-        }
-        flat
+
+        slots.into_iter().flatten().collect()
     };
 
-    // Step 3: Zero-copy LZW GIF assembly.
-    let frame_count = pending_frames.len();
-    let total_out_ms: u32 = pending_frames
-        .iter()
-        .map(|f| f.delay_cs.saturating_mul(10))
-        .sum::<u32>()
-        .max(100);
+    // Step 3: Fast linear mux of pre-compressed LZW blocks (< 1 ms, zero single-thread LZW bottleneck).
+    let frame_count = encoded_frames.len();
+    let mut total_out_ms: u32 = 0;
+    let mut approx_bytes: usize = 64;
+    for (gf, delay_cs) in &encoded_frames {
+        total_out_ms = total_out_ms.saturating_add(delay_cs.saturating_mul(10));
+        approx_bytes += gf.buffer.len() + gf.palette.as_ref().map_or(0, Vec::len) + 48;
+    }
+    total_out_ms = total_out_ms.max(100);
 
-    let mut out = Vec::with_capacity(frame_count * 4096);
+    let mut out = Vec::with_capacity(approx_bytes);
     {
         let mut encoder = gif::Encoder::new(&mut out, nw as u16, nh as u16, &[])
             .map_err(|e| format!("GIF 编码器初始化失败: {e}"))?;
@@ -1266,20 +2342,9 @@ pub fn encode_animated_gif_with_options(
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| format!("GIF 循环属性写入失败: {e}"))?;
 
-        for pf in pending_frames {
-            let mut gif_frame = gif::Frame::from_indexed_pixels(
-                pf.width,
-                pf.height,
-                pf.indexed,
-                pf.transparent,
-            );
-            gif_frame.left = pf.left;
-            gif_frame.top = pf.top;
-            gif_frame.palette = Some(pf.palette);
-            gif_frame.delay = pf.delay_cs.clamp(2, u16::MAX as u32) as u16;
-            gif_frame.dispose = pf.dispose;
+        for (gif_frame, _) in &encoded_frames {
             encoder
-                .write_frame(&gif_frame)
+                .write_lzw_pre_encoded_frame(gif_frame)
                 .map_err(|e| format!("GIF 帧写入失败: {e}"))?;
         }
     }
@@ -1339,6 +2404,96 @@ pub fn decode_rgba_chunk_files(
         return Err("未能从视频中提取到有效帧".into());
     }
     Ok((width, height, frames))
+}
+
+/// Reads an uncompressed `ffmpeg -f image2pipe -c:v pam -pix_fmt rgba pipe:1` stream
+/// directly from memory/pipe into `AnimFrame`s (zero temporary disk files, zero PNG zlib overhead).
+pub fn decode_pam_rgba_stream<R: std::io::BufRead>(
+    mut reader: R,
+    frame_delay_ms: u32,
+) -> Result<(u32, u32, Vec<AnimFrame>), String> {
+    let delay = frame_delay_ms.clamp(20, 1000);
+    let mut frames: Vec<AnimFrame> = Vec::new();
+    let mut base_w: u32 = 0;
+    let mut base_h: u32 = 0;
+    let mut line = String::with_capacity(64);
+
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("读取视频帧流失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed != "P7" {
+            return Err(format!("无效的 PAM 帧头: {trimmed}"));
+        }
+
+        let mut w: u32 = 0;
+        let mut h: u32 = 0;
+        let mut depth: u32 = 0;
+        let mut saw_endhdr = false;
+        while !saw_endhdr {
+            line.clear();
+            let hn = reader
+                .read_line(&mut line)
+                .map_err(|e| format!("读取 PAM 元数据失败: {e}"))?;
+            if hn == 0 {
+                return Err("PAM 帧头意外截断".into());
+            }
+            let htrim = line.trim();
+            if htrim.is_empty() || htrim.starts_with('#') {
+                continue;
+            }
+            if htrim == "ENDHDR" {
+                saw_endhdr = true;
+            } else if let Some(rest) = htrim.strip_prefix("WIDTH ") {
+                w = rest.trim().parse::<u32>().unwrap_or(0);
+            } else if let Some(rest) = htrim.strip_prefix("HEIGHT ") {
+                h = rest.trim().parse::<u32>().unwrap_or(0);
+            } else if let Some(rest) = htrim.strip_prefix("DEPTH ") {
+                depth = rest.trim().parse::<u32>().unwrap_or(0);
+            }
+        }
+
+        if w == 0 || h == 0 || depth != 4 {
+            return Err(format!("PAM 帧格式不支持 ({w}x{h}, depth={depth})"));
+        }
+        let byte_len = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| "PAM 帧尺寸溢出".to_owned())?;
+        let mut buf = vec![0u8; byte_len];
+        reader
+            .read_exact(&mut buf)
+            .map_err(|e| format!("读取 PAM 像素数据失败: {e}"))?;
+
+        if base_w == 0 || base_h == 0 {
+            base_w = w;
+            base_h = h;
+        }
+        let rgba = if w == base_w && h == base_h {
+            buf
+        } else {
+            let img = RgbaImage::from_raw(w, h, buf)
+                .ok_or_else(|| "PAM 像素缓冲区尺寸不匹配".to_owned())?;
+            resize_image(&img, base_w.max(base_h)).into_raw()
+        };
+        frames.push(AnimFrame {
+            rgba,
+            duration_ms: delay,
+        });
+    }
+
+    if frames.is_empty() || base_w == 0 || base_h == 0 {
+        return Err("未能从视频流中提取到有效帧".into());
+    }
+    Ok((base_w, base_h, frames))
 }
 
 /// Decodes a sequence of extracted PNG frame files into reusable RGBA `AnimFrame`s.
@@ -1505,6 +2660,7 @@ fn convert_and_write_media(
     format: MediaFormat,
     sha: String,
     created_at: i64,
+    parallel_inner: bool,
 ) -> Result<PreparedSticker, String> {
     let decoded = decode_media(bytes, format)?;
     let original_rel = content_rel_path("originals", &sha, format.ext());
@@ -1528,15 +2684,49 @@ fn convert_and_write_media(
             // Fast path: if original is already a static WebP <= 960px, reuse original bytes directly!
             if format == MediaFormat::Webp && width.max(height) <= TIER_L_MAX_SIDE {
                 write_media_atomic(store, &webp_l_rel, bytes)?;
+                let (wm, ws, wxs) = encode_thumb_pyramid(&img_l)?;
+                write_media_atomic(store, &webp_m_rel, &wm)?;
+                write_media_atomic(store, &webp_s_rel, &ws)?;
+                write_media_atomic(store, &webp_xs_rel, &wxs)?;
+            } else if parallel_inner {
+                let mut res_wl: Result<(), String> = Ok(());
+                let mut res_thumbs: Result<(), String> = Ok(());
+                std::thread::scope(|s| {
+                    let img_l_ref = &img_l;
+                    let wl_rel_ref = &webp_l_rel;
+                    let wm_rel_ref = &webp_m_rel;
+                    let ws_rel_ref = &webp_s_rel;
+                    let wxs_rel_ref = &webp_xs_rel;
+                    let out_wl = &mut res_wl;
+                    let out_thumbs = &mut res_thumbs;
+                    s.spawn(move || {
+                        *out_wl = encode_webp_raw(
+                            img_l_ref.as_raw(),
+                            img_l_ref.width(),
+                            img_l_ref.height(),
+                            84.0,
+                            1,
+                        )
+                        .and_then(|wl| write_media_atomic(store, wl_rel_ref, &wl));
+                    });
+                    s.spawn(move || {
+                        *out_thumbs = encode_thumb_pyramid(img_l_ref).and_then(|(wm, ws, wxs)| {
+                            write_media_atomic(store, wm_rel_ref, &wm)?;
+                            write_media_atomic(store, ws_rel_ref, &ws)?;
+                            write_media_atomic(store, wxs_rel_ref, &wxs)
+                        });
+                    });
+                });
+                res_wl?;
+                res_thumbs?;
             } else {
                 let wl = encode_webp_raw(img_l.as_raw(), img_l.width(), img_l.height(), 84.0, 1)?;
                 write_media_atomic(store, &webp_l_rel, &wl)?;
+                let (wm, ws, wxs) = encode_thumb_pyramid(&img_l)?;
+                write_media_atomic(store, &webp_m_rel, &wm)?;
+                write_media_atomic(store, &webp_s_rel, &ws)?;
+                write_media_atomic(store, &webp_xs_rel, &wxs)?;
             }
-
-            let (wm, ws, wxs) = encode_thumb_pyramid(&img_l)?;
-            write_media_atomic(store, &webp_m_rel, &wm)?;
-            write_media_atomic(store, &webp_s_rel, &ws)?;
-            write_media_atomic(store, &webp_xs_rel, &wxs)?;
 
             let gif_opt = if format == MediaFormat::Gif {
                 Some(original_rel.clone())
@@ -1552,67 +2742,177 @@ fn convert_and_write_media(
         } => {
             let total_dur: i64 = frames.iter().map(|f| i64::from(f.duration_ms)).sum();
             let fcount = frames.len() as i64;
-
-            // Fast path: if original is already a valid VP8X animated WebP, reuse original bytes
-            // (patching ANIM.loop_count to 0 so one-shot WebPs loop infinitely in the grid).
-            if format == MediaFormat::Webp
-                && let Some(maybe_patched) = ensure_webp_infinite_loop(bytes)
-            {
-                match maybe_patched {
-                    Some(patched) => write_media_atomic(store, &webp_l_rel, &patched)?,
-                    None => write_media_atomic(store, &webp_l_rel, bytes)?,
-                }
-            } else {
-                let wl = encode_animated_webp(&frames, width, height, ANIM_L_MAX_SIDE, 80.0)?;
-                write_media_atomic(store, &webp_l_rel, &wl)?;
-            }
-
-            // Lightweight animated WebP tiers for smooth always-playing grid & pinch-to-zoom.
             let am_rel = content_rel_path("anim_m", &sha, "webp");
             let axs_rel = content_rel_path("anim_xs", &sha, "webp");
-            let am = encode_animated_webp_with_limits(
-                &frames,
-                width,
-                height,
-                ANIM_M_MAX_SIDE,
-                ANIM_M_MAX_FRAMES,
-                74.0,
-            )?;
-            write_media_atomic(store, &am_rel, &am)?;
-            let axs = encode_animated_webp_with_limits(
-                &frames,
-                width,
-                height,
-                ANIM_XS_MAX_SIDE,
-                ANIM_XS_MAX_FRAMES,
-                62.0,
-            )?;
-            write_media_atomic(store, &axs_rel, &axs)?;
 
-            // Static first-frame WebP pyramid for placeholders / offscreen / FocalView.
-            let first_img = RgbaImage::from_raw(width, height, frames[0].rgba.clone())
-                .ok_or_else(|| "动图首帧缓冲区尺寸不匹配".to_owned())?;
-            let (wm, ws, wxs) = encode_thumb_pyramid(&first_img)?;
-            write_media_atomic(store, &webp_m_rel, &wm)?;
-            write_media_atomic(store, &webp_s_rel, &ws)?;
-            write_media_atomic(store, &webp_xs_rel, &wxs)?;
+            if parallel_inner {
+                let mut res_wl: Result<(), String> = Ok(());
+                let mut res_am: Result<(), String> = Ok(());
+                let mut res_axs: Result<(), String> = Ok(());
+                let mut res_misc: Result<Option<String>, String> = Ok(None);
 
-            // Animated webm, webp, and avif must also store a converted GIF companion file alongside the original.
-            let gif_opt = if matches!(
-                format,
-                MediaFormat::Webm | MediaFormat::Webp | MediaFormat::Avif
-            ) {
-                let gif_bytes = encode_animated_gif(&frames, width, height)?;
-                let g_rel = content_rel_path("gifs", &sha, "gif");
-                write_media_atomic(store, &g_rel, &gif_bytes)?;
-                Some(g_rel)
-            } else if format == MediaFormat::Gif {
-                Some(original_rel.clone())
+                std::thread::scope(|s| {
+                    let frames_ref = &frames;
+                    let wl_rel_ref = &webp_l_rel;
+                    let am_rel_ref = &am_rel;
+                    let axs_rel_ref = &axs_rel;
+                    let wm_rel_ref = &webp_m_rel;
+                    let ws_rel_ref = &webp_s_rel;
+                    let wxs_rel_ref = &webp_xs_rel;
+                    let orig_rel_ref = &original_rel;
+                    let sha_ref = &sha;
+
+                    let out_wl = &mut res_wl;
+                    let out_am = &mut res_am;
+                    let out_axs = &mut res_axs;
+                    let out_misc = &mut res_misc;
+
+                    s.spawn(move || {
+                        *out_wl = (|| {
+                            if format == MediaFormat::Webp
+                                && let Some(maybe_patched) = ensure_webp_infinite_loop(bytes)
+                            {
+                                match maybe_patched {
+                                    Some(patched) => write_media_atomic(store, wl_rel_ref, &patched),
+                                    None => write_media_atomic(store, wl_rel_ref, bytes),
+                                }
+                            } else {
+                                let wl = encode_animated_webp_internal(
+                                    frames_ref,
+                                    width,
+                                    height,
+                                    ANIM_L_MAX_SIDE,
+                                    ANIM_WEBP_MAX_FRAMES,
+                                    80.0,
+                                    true,
+                                )?;
+                                write_media_atomic(store, wl_rel_ref, &wl)
+                            }
+                        })();
+                    });
+
+                    s.spawn(move || {
+                        *out_am = encode_animated_webp_internal(
+                            frames_ref,
+                            width,
+                            height,
+                            ANIM_M_MAX_SIDE,
+                            ANIM_M_MAX_FRAMES,
+                            74.0,
+                            true,
+                        )
+                        .and_then(|am| write_media_atomic(store, am_rel_ref, &am));
+                    });
+
+                    s.spawn(move || {
+                        *out_axs = encode_animated_webp_internal(
+                            frames_ref,
+                            width,
+                            height,
+                            ANIM_XS_MAX_SIDE,
+                            ANIM_XS_MAX_FRAMES,
+                            62.0,
+                            false,
+                        )
+                        .and_then(|axs| write_media_atomic(store, axs_rel_ref, &axs));
+                    });
+
+                    s.spawn(move || {
+                        *out_misc = (|| {
+                            let first_img = RgbaImage::from_raw(width, height, frames_ref[0].rgba.clone())
+                                .ok_or_else(|| "动图首帧缓冲区尺寸不匹配".to_owned())?;
+                            let (wm, ws, wxs) = encode_thumb_pyramid(&first_img)?;
+                            write_media_atomic(store, wm_rel_ref, &wm)?;
+                            write_media_atomic(store, ws_rel_ref, &ws)?;
+                            write_media_atomic(store, wxs_rel_ref, &wxs)?;
+
+                            if matches!(
+                                format,
+                                MediaFormat::Webm | MediaFormat::Webp | MediaFormat::Avif
+                            ) {
+                                let gif_bytes = encode_animated_gif(frames_ref, width, height)?;
+                                let g_rel = content_rel_path("gifs", sha_ref, "gif");
+                                write_media_atomic(store, &g_rel, &gif_bytes)?;
+                                Ok(Some(g_rel))
+                            } else if format == MediaFormat::Gif {
+                                Ok(Some(orig_rel_ref.clone()))
+                            } else {
+                                Ok(None)
+                            }
+                        })();
+                    });
+                });
+
+                res_wl?;
+                res_am?;
+                res_axs?;
+                let gif_opt = res_misc?;
+                (width, height, true, fcount, total_dur, gif_opt, Some(am_rel), Some(axs_rel))
             } else {
-                None
-            };
+                if format == MediaFormat::Webp
+                    && let Some(maybe_patched) = ensure_webp_infinite_loop(bytes)
+                {
+                    match maybe_patched {
+                        Some(patched) => write_media_atomic(store, &webp_l_rel, &patched)?,
+                        None => write_media_atomic(store, &webp_l_rel, bytes)?,
+                    }
+                } else {
+                    let wl = encode_animated_webp_internal(
+                        &frames,
+                        width,
+                        height,
+                        ANIM_L_MAX_SIDE,
+                        ANIM_WEBP_MAX_FRAMES,
+                        80.0,
+                        false,
+                    )?;
+                    write_media_atomic(store, &webp_l_rel, &wl)?;
+                }
 
-            (width, height, true, fcount, total_dur, gif_opt, Some(am_rel), Some(axs_rel))
+                let am = encode_animated_webp_internal(
+                    &frames,
+                    width,
+                    height,
+                    ANIM_M_MAX_SIDE,
+                    ANIM_M_MAX_FRAMES,
+                    74.0,
+                    false,
+                )?;
+                write_media_atomic(store, &am_rel, &am)?;
+                let axs = encode_animated_webp_internal(
+                    &frames,
+                    width,
+                    height,
+                    ANIM_XS_MAX_SIDE,
+                    ANIM_XS_MAX_FRAMES,
+                    62.0,
+                    false,
+                )?;
+                write_media_atomic(store, &axs_rel, &axs)?;
+
+                let first_img = RgbaImage::from_raw(width, height, frames[0].rgba.clone())
+                    .ok_or_else(|| "动图首帧缓冲区尺寸不匹配".to_owned())?;
+                let (wm, ws, wxs) = encode_thumb_pyramid(&first_img)?;
+                write_media_atomic(store, &webp_m_rel, &wm)?;
+                write_media_atomic(store, &webp_s_rel, &ws)?;
+                write_media_atomic(store, &webp_xs_rel, &wxs)?;
+
+                let gif_opt = if matches!(
+                    format,
+                    MediaFormat::Webm | MediaFormat::Webp | MediaFormat::Avif
+                ) {
+                    let gif_bytes = encode_animated_gif(&frames, width, height)?;
+                    let g_rel = content_rel_path("gifs", &sha, "gif");
+                    write_media_atomic(store, &g_rel, &gif_bytes)?;
+                    Some(g_rel)
+                } else if format == MediaFormat::Gif {
+                    Some(original_rel.clone())
+                } else {
+                    None
+                };
+
+                (width, height, true, fcount, total_dur, gif_opt, Some(am_rel), Some(axs_rel))
+            }
         }
     };
 
@@ -1740,12 +3040,14 @@ pub fn ingest_batch_parallel(
                 w.format,
                 w.sha,
                 w.created_at,
+                true,
             ) {
                 Ok(p) => prepared.push(p),
                 Err(e) => outcome.errors.push(format!("{}: {e}", w.filename)),
             }
         }
     } else {
+        let parallel_inner = work.len() <= 2;
         let worker_count = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -1776,6 +3078,7 @@ pub fn ingest_batch_parallel(
                         w.format,
                         w.sha,
                         w.created_at,
+                        parallel_inner,
                     )
                     .map_err(|e| format!("{}: {e}", w.filename));
                     if let Ok(mut out) = results_ref.lock() {
@@ -1923,7 +3226,7 @@ pub fn ingest_media_bytes(
         }
     }
 
-    let p = convert_and_write_media(store, bytes, filename, format, sha, created_at)?;
+    let p = convert_and_write_media(store, bytes, filename, format, sha, created_at, true)?;
 
     let conn = store.conn.lock().map_err(|e| e.to_string())?;
     let changed = conn.execute(
@@ -2346,5 +3649,145 @@ mod tests {
         // Verify companion GIF also encodes cleanly with global palette.
         let gif = encode_animated_gif(&[f1, f2], 32, 32).unwrap();
         assert!(gif.starts_with(b"GIF8"));
+    }
+
+    #[test]
+    fn fast_separable_triangle_resizer_matches_image_crate_within_one_lsb() {
+        let (w, h) = (317u32, 211u32);
+        let mut src = RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let r = ((x * 251 + y * 13) % 256) as u8;
+                let g = ((y * 197 + x * 29) % 256) as u8;
+                let b = (((x ^ y) * 73) % 256) as u8;
+                src.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+            }
+        }
+        let (nw, nh) = scaled_dims(w, h, 128);
+        let expected = image::imageops::resize(&src, nw, nh, FilterType::Triangle);
+        let actual = resize_image(&src, 128);
+        assert_eq!(actual.dimensions(), expected.dimensions());
+
+        let mut max_diff = 0u8;
+        for (&a, &e) in actual.as_raw().iter().zip(expected.as_raw().iter()) {
+            max_diff = max_diff.max(a.abs_diff(e));
+        }
+        assert!(
+            max_diff <= 1,
+            "separable Q14 Triangle resizer drifted by {max_diff} LSB (expected <= 1)"
+        );
+    }
+
+    #[test]
+    fn strided_parallel_lzw_gif_encoder_preserves_dirty_rect_merge_and_colors() {
+        let (w, h) = (96u32, 64u32);
+        let mut base = vec![0u8; (w * h * 4) as usize];
+        for i in 0..(w * h) as usize {
+            base[i * 4] = ((i * 17) % 256) as u8;
+            base[i * 4 + 1] = ((i * 31) % 256) as u8;
+            base[i * 4 + 2] = ((i * 47) % 256) as u8;
+            base[i * 4 + 3] = 255;
+        }
+        // Frame 1: identical to frame 0 (must merge delays!)
+        let f0 = AnimFrame { rgba: base.clone(), duration_ms: 80 };
+        let f1 = AnimFrame { rgba: base.clone(), duration_ms: 80 };
+        // Frame 2: small dirty rect in center (10x10)
+        let mut delta = base.clone();
+        for y in 20..30usize {
+            for x in 30..40usize {
+                let off = (y * (w as usize) + x) * 4;
+                delta[off] = 250;
+                delta[off + 1] = 40;
+                delta[off + 2] = 120;
+            }
+        }
+        let f2 = AnimFrame { rgba: delta, duration_ms: 80 };
+
+        let detail = encode_animated_gif_with_options(
+            &[f0, f1, f2],
+            w,
+            h,
+            0,
+            300,
+            0,
+            256,
+            true,
+        )
+        .unwrap();
+        assert_eq!(detail.width, w);
+        assert_eq!(detail.height, h);
+        // f0 + f1 merged into 1 frame (160ms), plus f2 (80ms) => 2 output frames!
+        assert_eq!(detail.frame_count, 2);
+
+        let decoded = decode_media(&detail.bytes, MediaFormat::Gif).unwrap();
+        match decoded {
+            DecodedMedia::Animated { width, height, frames } => {
+                assert_eq!((width, height), (w, h));
+                assert_eq!(frames.len(), 2);
+                assert_eq!(frames[0].duration_ms, 160);
+                assert_eq!(frames[1].duration_ms, 80);
+            }
+            DecodedMedia::Static { .. } => panic!("expected animated GIF"),
+        }
+    }
+
+    #[test]
+    fn pam_rgba_stream_decodes_multi_frame_sequence() {
+        let mut stream = Vec::new();
+        for val in [64u8, 192u8] {
+            stream.extend_from_slice(
+                b"P7\nWIDTH 4\nHEIGHT 3\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
+            );
+            stream.extend_from_slice(&[val, 10, 20, 255].repeat(4 * 3));
+        }
+        let (w, h, frames) =
+            decode_pam_rgba_stream(std::io::BufReader::new(stream.as_slice()), 100).unwrap();
+        assert_eq!((w, h), (4, 3));
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].rgba[0], 64);
+        assert_eq!(frames[1].rgba[0], 192);
+        assert_eq!(frames[0].duration_ms, 100);
+    }
+
+    #[test]
+    fn parallel_opaque_anmf_webp_decodes_cleanly_with_libwebp_demux() {
+        let (w, h) = (64u32, 48u32);
+        let f0 = AnimFrame {
+            rgba: [40u8, 120, 220, 255].repeat((w * h) as usize),
+            duration_ms: 90,
+        };
+        // Duplicate frame 1 merges duration into frame 0 (90 + 90 = 180 ms)
+        let f1 = f0.clone();
+        let mut f2_rgba = f0.rgba.clone();
+        // Odd-offset dirty rect (13..29, 9..25) exercises even-coordinate snapping
+        for y in 9..25usize {
+            for x in 13..29usize {
+                let off = (y * (w as usize) + x) * 4;
+                f2_rgba[off..off + 4].copy_from_slice(&[240, 80, 40, 255]);
+            }
+        }
+        let f2 = AnimFrame {
+            rgba: f2_rgba,
+            duration_ms: 70,
+        };
+
+        let webp_bytes =
+            encode_animated_webp_with_limits(&[f0, f1, f2], w, h, 128, 48, 80.0).unwrap();
+        assert_eq!(ensure_webp_infinite_loop(&webp_bytes), Some(None));
+
+        let decoded = decode_media(&webp_bytes, MediaFormat::Webp).unwrap();
+        match decoded {
+            DecodedMedia::Animated {
+                width,
+                height,
+                frames,
+            } => {
+                assert_eq!((width, height), (w, h));
+                assert_eq!(frames.len(), 2);
+                assert_eq!(frames[0].duration_ms, 180);
+                assert_eq!(frames[1].duration_ms, 70);
+            }
+            DecodedMedia::Static { .. } => panic!("expected animated WebP"),
+        }
     }
 }

@@ -564,41 +564,42 @@ export async function scanXPost(rawInput: string): Promise<ScannedXPost> {
 }
 
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_PAIR: string[] = (() => {
+  const table = new Array<string>(4096);
+  for (let i = 0; i < 64; i++) {
+    const ci = B64_CHARS[i];
+    const base = i << 6;
+    for (let j = 0; j < 64; j++) {
+      table[base | j] = ci + B64_CHARS[j];
+    }
+  }
+  return table;
+})();
 
-/** Encodes a `Uint8Array` to standard Base64 without hitting JS call-stack limits on multi-MB media. */
+/** Encodes a `Uint8Array` to standard Base64 rapidly in QuickJS using a 12-bit 2-char lookup table. */
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
   const len = bytes.length;
-  const parts: string[] = [];
+  if (len === 0) return "";
+  const fullTriplets = (len / 3) | 0;
+  const rem = len - fullTriplets * 3;
+  const out = new Array<string>(fullTriplets * 2 + (rem > 0 ? 1 : 0));
   let i = 0;
-  while (i < len) {
-    const chunkEnd = Math.min(i + 15360, len);
-    let chunk = "";
-    while (i + 2 < chunkEnd) {
-      const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-      chunk +=
-        B64_CHARS[(n >>> 18) & 63]
-        + B64_CHARS[(n >>> 12) & 63]
-        + B64_CHARS[(n >>> 6) & 63]
-        + B64_CHARS[n & 63];
-      i += 3;
-    }
-    parts.push(chunk);
-    if (chunkEnd === len) break;
+  let o = 0;
+  const end = fullTriplets * 3;
+  while (i < end) {
+    const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+    out[o++] = B64_PAIR[(n >>> 12) & 4095];
+    out[o++] = B64_PAIR[n & 4095];
+    i += 3;
   }
-  const rem = len - i;
   if (rem === 1) {
-    const n = bytes[i] << 16;
-    parts.push(B64_CHARS[(n >>> 18) & 63] + B64_CHARS[(n >>> 12) & 63] + "==");
+    const n = bytes[i] << 4;
+    out[o] = B64_PAIR[n & 4095] + "==";
   } else if (rem === 2) {
-    const n = (bytes[i] << 16) | (bytes[i + 1] << 8);
-    parts.push(
-      B64_CHARS[(n >>> 18) & 63]
-        + B64_CHARS[(n >>> 12) & 63]
-        + B64_CHARS[(n >>> 6) & 63]
-        + "=",
-    );
+    const n = (bytes[i] << 10) | (bytes[i + 1] << 2);
+    out[o] = B64_PAIR[(n >>> 6) & 4095] + B64_CHARS[n & 63] + "=";
   }
-  return parts.join("");
+  return out.join("");
 }
 
 /** Downloads a remote media URL and returns Base64 bytes ready for native Rust import/save. */

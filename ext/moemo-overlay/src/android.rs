@@ -456,3 +456,40 @@ pub fn share_files(paths_json: &str) -> Result<String, String> {
         Ok(text)
     })
 }
+
+/// Downloads a remote `http(s)://` URL directly to `dest_path` via Android `HttpURLConnection`.
+pub fn download_url_to_file(url: &str, dest_path: &str) -> Result<u64, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let jurl = env
+            .new_string(url)
+            .map_err(|e| format!("overlay: downloadUrlToFile url: {e}"))?;
+        let jdest = env
+            .new_string(dest_path)
+            .map_err(|e| format!("overlay: downloadUrlToFile destPath: {e}"))?;
+        let res = env.call_static_method(
+            class,
+            "downloadUrlToFile",
+            "(Ljava/lang/String;Ljava/lang/String;)J",
+            &[JValue::Object(&jurl), JValue::Object(&jdest)],
+        );
+        match res {
+            Ok(val) => {
+                let n = val
+                    .j()
+                    .map_err(|e| format!("overlay: downloadUrlToFile returned no long: {e}"))?;
+                if n <= 0 {
+                    Err("下载的媒体数据为空".into())
+                } else {
+                    Ok(n as u64)
+                }
+            }
+            Err(e) => {
+                let _ = env.exception_clear();
+                Err(format!("下载媒体失败: {e}"))
+            }
+        }
+    })
+}

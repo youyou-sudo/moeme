@@ -1456,6 +1456,121 @@ impl MediaLibrary {
         .await
     }
 
+    /// Downloads, sanitizes, and caches an MP4 video directly from `url` in native code
+    /// under `<dataDir>/xdl_cache/` (reusing any non-empty cached file immediately and
+    /// eliminating QuickJS Base64 string encoding + multi-MB JSON IPC transfer).
+    pub async fn cache_mp4_url(
+        cache_key: String,
+        url: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let safe_key = sanitize_slot_key(&cache_key);
+            let cache_dir = store.root.join("xdl_cache");
+            std::fs::create_dir_all(&cache_dir)
+                .map_err(|e| format!("无法创建视频缓存目录: {e}"))?;
+            let mp4_cache_path = cache_dir.join(format!("{safe_key}.mp4"));
+
+            if let Ok(meta) = std::fs::metadata(&mp4_cache_path)
+                && meta.is_file()
+                && meta.len() > 0
+            {
+                let _ = touch_file_now(&mp4_cache_path);
+                return serde_json::to_string(&serde_json::json!({
+                    "status": "ok",
+                    "mp4Bytes": meta.len(),
+                    "mp4Path": mp4_cache_path.to_string_lossy().into_owned(),
+                    "mp4Sanitized": false,
+                }))
+                .map_err(|e| e.to_string());
+            }
+
+            let tmp_path = cache_dir.join(format!(".tmp_dl_{safe_key}_{}.mp4", db::now_ms()));
+            download_remote_url_to_file(&url, &tmp_path)?;
+            let mut mp4_bytes = std::fs::read(&tmp_path)
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    format!("读取下载视频失败: {e}")
+                })?;
+            if mp4_bytes.is_empty() {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err("下载的视频数据为空".into());
+            }
+            let patched_ctts = sanitize_mp4_for_android(&mut mp4_bytes);
+            if patched_ctts > 0 {
+                std::fs::write(&tmp_path, &mp4_bytes)
+                    .map_err(|e| format!("写入修复视频缓存失败: {e}"))?;
+            }
+            if std::fs::rename(&tmp_path, &mp4_cache_path).is_err() {
+                let _ = std::fs::remove_file(&mp4_cache_path);
+                std::fs::rename(&tmp_path, &mp4_cache_path)
+                    .map_err(|e| format!("保存视频缓存失败: {e}"))?;
+            }
+            prune_slot_cache(&cache_dir, 96);
+            serde_json::to_string(&serde_json::json!({
+                "status": "ok",
+                "mp4Bytes": mp4_bytes.len(),
+                "mp4Path": mp4_cache_path.to_string_lossy().into_owned(),
+                "mp4Sanitized": patched_ctts > 0,
+            }))
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Downloads a remote image/sticker URL directly in native code and imports it into
+    /// the media library (bypassing QuickJS Base64 encoding + JSON IPC).
+    pub async fn import_media_url(
+        filename: String,
+        url: String,
+        target_category_id: String,
+        target_category_name: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let bytes = download_remote_url_bytes(&url)?;
+            let target_cat =
+                resolve_commit_target(&store, &target_category_id, &target_category_name)?;
+            let mut outcome = ImportOutcome::ok();
+            if let Some((ref cid, ref cname)) = target_cat {
+                outcome.category_id = Some(cid.clone());
+                outcome.category_name = Some(cname.clone());
+            }
+            let safe_name = sanitize_download_filename(&filename, "media.png");
+            ingest_batch_parallel(
+                &store,
+                vec![BatchMediaInput {
+                    filename: safe_name,
+                    bytes,
+                }],
+                target_cat.as_ref().map(|(id, _)| id.as_str()),
+                target_cat.is_some(),
+                &mut outcome,
+            )?;
+            if outcome.imported > 0 || outcome.updated > 0 || target_cat.is_some() {
+                notify_library_changed(&store);
+            }
+            Ok(outcome.to_json())
+        })
+        .await
+    }
+
+    /// Downloads a remote photo/video URL directly in native code and saves it to Downloads/moemo.
+    pub async fn save_media_url(
+        filename: String,
+        url: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let mut bytes = download_remote_url_bytes(&url)?;
+            if is_mp4_bytes(&bytes) {
+                sanitize_mp4_for_android(&mut bytes);
+            }
+            save_bytes_to_downloads(&store, &filename, &bytes, "moemo_media.bin")
+        })
+        .await
+    }
+
     /// Sanitizes and caches an MP4 video (base64-encoded) once under `<dataDir>/xdl_cache/`
     /// so `<Video>` preview, GIF preset conversion, and "Save MP4" all reuse the exact same local file.
     pub async fn cache_mp4_bytes(
@@ -1525,6 +1640,39 @@ impl MediaLibrary {
             let safe_key = sanitize_slot_key(&cache_key);
             let cache_dir = store.root.join("xdl_cache");
             let _ = std::fs::create_dir_all(&cache_dir);
+            let out_path = cache_dir.join(format!("{safe_key}_{norm_quality}.gif"));
+            let meta_path = cache_dir.join(format!("{safe_key}_{norm_quality}.json"));
+
+            // Instant persistent disk cache hit (< 0.5 ms) when revisiting an already-converted post/preset.
+            if let Ok(gif_meta) = std::fs::metadata(&out_path)
+                && gif_meta.is_file()
+                && gif_meta.len() > 0
+                && let Ok(raw_meta) = std::fs::read_to_string(&meta_path)
+                && let Ok(cached_json) = serde_json::from_str::<serde_json::Value>(&raw_meta)
+                && cached_json.get("mp4Bytes").and_then(|v| v.as_u64()) == Some(mp4_len)
+                && let Some(w) = cached_json.get("width").and_then(|v| v.as_u64())
+                && let Some(h) = cached_json.get("height").and_then(|v| v.as_u64())
+                && let Some(fps) = cached_json.get("fps").and_then(|v| v.as_u64())
+                && let Some(fc) = cached_json.get("frameCount").and_then(|v| v.as_u64())
+            {
+                let _ = touch_file_now(&out_path);
+                let _ = touch_file_now(&meta_path);
+                return serde_json::to_string(&serde_json::json!({
+                    "status": "ok",
+                    "quality": norm_quality,
+                    "mp4Bytes": mp4_len,
+                    "mp4Path": src_path.to_string_lossy().into_owned(),
+                    "preset": {
+                        "width": w,
+                        "height": h,
+                        "fps": fps,
+                        "frameCount": fc,
+                        "bytes": gif_meta.len(),
+                        "path": out_path.to_string_lossy().into_owned(),
+                    },
+                }))
+                .map_err(|e| e.to_string());
+            }
 
             let (base_w, base_h, frames) = extract_mp4_frames_from_path(
                 &src_path,
@@ -1542,10 +1690,26 @@ impl MediaLibrary {
                 preset_cfg.colors,
                 true,
             )?;
-            let out_path = cache_dir.join(format!("{safe_key}_{norm_quality}.gif"));
-            std::fs::write(&out_path, &detail.bytes)
+            let tmp_gif = cache_dir.join(format!(".tmp_{safe_key}_{norm_quality}_{}.gif", db::now_ms()));
+            std::fs::write(&tmp_gif, &detail.bytes)
                 .map_err(|e| format!("写入 GIF 缓存失败: {e}"))?;
-            prune_slot_cache(&cache_dir, 40);
+            if std::fs::rename(&tmp_gif, &out_path).is_err() {
+                let _ = std::fs::remove_file(&out_path);
+                std::fs::rename(&tmp_gif, &out_path)
+                    .map_err(|e| format!("保存 GIF 缓存失败: {e}"))?;
+            }
+            let sidecar = serde_json::json!({
+                "mp4Bytes": mp4_len,
+                "width": detail.width,
+                "height": detail.height,
+                "fps": detail.fps,
+                "frameCount": detail.frame_count,
+                "bytes": detail.bytes.len(),
+            });
+            if let Ok(sidecar_str) = serde_json::to_string(&sidecar) {
+                let _ = std::fs::write(&meta_path, sidecar_str);
+            }
+            prune_slot_cache(&cache_dir, 96);
 
             serde_json::to_string(&serde_json::json!({
                 "status": "ok",
@@ -1847,6 +2011,69 @@ fn save_bytes_to_downloads(
     .map_err(|e| e.to_string())
 }
 
+fn download_remote_url_to_file(url: &str, dest_path: &Path) -> Result<u64, String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("不支持的媒体下载协议".into());
+    }
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建临时下载目录失败: {e}"))?;
+    }
+    #[cfg(target_os = "android")]
+    {
+        crate::android::download_url_to_file(trimmed, &dest_path.to_string_lossy())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
+        let status = std::process::Command::new(curl_bin)
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "60",
+                "-A",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "-o",
+                &dest_path.to_string_lossy(),
+                trimmed,
+            ])
+            .status()
+            .map_err(|e| format!("启动原生下载失败: {e}"))?;
+        if !status.success() {
+            let _ = std::fs::remove_file(dest_path);
+            return Err("原生下载媒体失败".into());
+        }
+        let len = std::fs::metadata(dest_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if len == 0 {
+            let _ = std::fs::remove_file(dest_path);
+            return Err("下载的媒体数据为空".into());
+        }
+        Ok(len)
+    }
+}
+
+fn download_remote_url_bytes(url: &str) -> Result<Vec<u8>, String> {
+    static DL_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = DL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = std::env::temp_dir().join(format!("moemo_dl_{}_{}.bin", db::now_ms(), seq));
+    let dl_res = download_remote_url_to_file(url, &tmp_path);
+    if let Err(e) = dl_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    let read_res = std::fs::read(&tmp_path).map_err(|e| format!("读取下载媒体失败: {e}"));
+    let _ = std::fs::remove_file(&tmp_path);
+    let bytes = read_res?;
+    if bytes.is_empty() {
+        return Err("下载的媒体数据为空".into());
+    }
+    Ok(bytes)
+}
+
 fn decode_base64_str(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
@@ -2056,20 +2283,20 @@ fn extract_mp4_frames_once(mp4_bytes: &[u8]) -> Result<(u32, u32, Vec<convert::A
     extract_mp4_frames_with_limits(mp4_bytes, 640, 300, 15)
 }
 
-fn extract_mp4_frames_from_path(
+pub fn extract_mp4_frames_from_path(
     mp4_path: &Path,
     max_side: u32,
     max_frames: usize,
     target_fps: u32,
 ) -> Result<(u32, u32, Vec<convert::AnimFrame>), String> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let frames_dir = std::env::temp_dir().join(format!("moemo_frames_{}_{}", db::now_ms(), seq));
-    std::fs::create_dir_all(&frames_dir).map_err(|e| format!("无法创建临时帧目录: {e}"))?;
+    #[cfg(target_os = "android")]
+    {
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let frames_dir = std::env::temp_dir().join(format!("moemo_frames_{}_{}", db::now_ms(), seq));
+        std::fs::create_dir_all(&frames_dir).map_err(|e| format!("无法创建临时帧目录: {e}"))?;
 
-    let result = (|| -> Result<(u32, u32, Vec<convert::AnimFrame>), String> {
-        #[cfg(target_os = "android")]
-        {
+        let result = (|| -> Result<(u32, u32, Vec<convert::AnimFrame>), String> {
             let meta_json = crate::android::extract_video_frames(
                 &mp4_path.to_string_lossy(),
                 &frames_dir.to_string_lossy(),
@@ -2127,20 +2354,75 @@ fn extract_mp4_frames_from_path(
                 .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("png"))
                 .collect();
             frame_paths.sort();
-            return convert::decode_png_frame_files_with_delays(&frame_paths, &per_frame, avg_delay);
+            convert::decode_png_frame_files_with_delays(&frame_paths, &per_frame, avg_delay)
+        })();
+
+        let _ = std::fs::remove_dir_all(&frames_dir);
+        result
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let eff_fps = if target_fps == 0 { 24 } else { target_fps };
+        let delay_ms = (1000 / eff_fps.max(1)).max(20);
+        let vf = if max_side == 0 {
+            format!("fps={eff_fps}")
+        } else {
+            format!(
+                "fps={eff_fps},scale='min({max_side},iw)':'min({max_side},ih)':force_original_aspect_ratio=decrease"
+            )
+        };
+
+        // Fast path: stream raw uncompressed PAM RGBA frames directly over stdout pipe
+        // (zero temporary directory, zero PNG zlib compression in ffmpeg, zero PNG decode in Rust).
+        let mut child = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-threads",
+                "0",
+                "-i",
+                &mp4_path.to_string_lossy(),
+                "-vf",
+                &vf,
+                "-frames:v",
+                &max_frames.to_string(),
+                "-f",
+                "image2pipe",
+                "-c:v",
+                "pam",
+                "-pix_fmt",
+                "rgba",
+                "pipe:1",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| {
+                "桌面端转换 MP4 为 GIF 需要安装 ffmpeg（可直接保存原 MP4 文件）".to_owned()
+            })?;
+
+        let stream_res = if let Some(stdout) = child.stdout.take() {
+            let reader = std::io::BufReader::with_capacity(512 * 1024, stdout);
+            convert::decode_pam_rgba_stream(reader, delay_ms)
+        } else {
+            Err("无法打开 ffmpeg 输出流".into())
+        };
+        let status_ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        if let Ok(decoded) = stream_res
+            && status_ok
+        {
+            return Ok(decoded);
         }
 
-        #[cfg(not(target_os = "android"))]
-        {
-            let out_pattern = frames_dir.join("frame_%04d.png");
-            let eff_fps = if target_fps == 0 { 24 } else { target_fps };
-            let vf = if max_side == 0 {
-                format!("fps={eff_fps}")
-            } else {
-                format!(
-                    "fps={eff_fps},scale='min({max_side},iw)':'min({max_side},ih)':force_original_aspect_ratio=decrease"
-                )
-            };
+        // Fallback to disk PNG frames if `pam` muxer is unavailable in a custom stripped ffmpeg build.
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let frames_dir = std::env::temp_dir().join(format!("moemo_frames_{}_{}", db::now_ms(), seq));
+        std::fs::create_dir_all(&frames_dir).map_err(|e| format!("无法创建临时帧目录: {e}"))?;
+        let out_pattern = frames_dir.join("frame_%04d.png");
+        let fallback_res = (|| -> Result<(u32, u32, Vec<convert::AnimFrame>), String> {
             let output = std::process::Command::new("ffmpeg")
                 .args([
                     "-y",
@@ -2159,7 +2441,6 @@ fn extract_mp4_frames_from_path(
             if !output.status.success() {
                 return Err("ffmpeg 提取视频帧失败，请尝试保存原 MP4 文件".into());
             }
-            let delay_ms = (1000 / eff_fps.max(1)).max(20);
             let mut frame_paths: Vec<PathBuf> = std::fs::read_dir(&frames_dir)
                 .map_err(|e| format!("读取提取帧目录失败: {e}"))?
                 .filter_map(|e| e.ok().map(|e| e.path()))
@@ -2167,11 +2448,10 @@ fn extract_mp4_frames_from_path(
                 .collect();
             frame_paths.sort();
             convert::decode_png_frame_files_with_delays(&frame_paths, &[], delay_ms)
-        }
-    })();
-
-    let _ = std::fs::remove_dir_all(&frames_dir);
-    result
+        })();
+        let _ = std::fs::remove_dir_all(&frames_dir);
+        fallback_res
+    }
 }
 
 fn extract_mp4_frames_with_limits(

@@ -47,6 +47,10 @@ test("extracts X / Twitter status and short URLs from links and share text", () 
 });
 
 test("encodes Uint8Array bytes to Base64 accurately", () => {
+  expect(uint8ArrayToBase64(new Uint8Array([]))).toBe("");
+  expect(uint8ArrayToBase64(new Uint8Array([77]))).toBe("TQ==");
+  expect(uint8ArrayToBase64(new Uint8Array([77, 111]))).toBe("TW8=");
+  expect(uint8ArrayToBase64(new Uint8Array([77, 111, 101]))).toBe("TW9l");
   const bytes = new Uint8Array([77, 111, 101, 109, 111]); // "Moemo"
   expect(uint8ArrayToBase64(bytes)).toBe("TW9lbW8=");
 });

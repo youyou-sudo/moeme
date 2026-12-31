@@ -189,6 +189,74 @@ object MoemoFloating {
         return MoemoShareProvider.shareFiles(context, pathsJson)
     }
 
+    /**
+     * Streams a remote `http(s)://` media URL directly to `destPath` on disk in native Kotlin
+     * (bypassing JS `ArrayBuffer` + QuickJS Base64 string encoding + multi-MB JSON IPC).
+     * Returns total bytes written, or throws an exception on HTTP/network failure.
+     */
+    @JvmStatic
+    fun downloadUrlToFile(urlStr: String, destPath: String): Long {
+        var currentUrl = urlStr.trim()
+        if (!currentUrl.startsWith("https://", ignoreCase = true) &&
+            !currentUrl.startsWith("http://", ignoreCase = true)
+        ) {
+            throw IllegalArgumentException("Unsupported URL scheme")
+        }
+
+        var redirects = 0
+        while (redirects <= 5) {
+            val conn = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 45_000
+                requestMethod = "GET"
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+                )
+                setRequestProperty("Accept", "*/*")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")
+                        ?: throw java.io.IOException("HTTP $code without Location")
+                    currentUrl = java.net.URL(java.net.URL(currentUrl), loc).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw java.io.IOException("HTTP $code")
+                }
+
+                val dstFile = java.io.File(destPath)
+                dstFile.parentFile?.mkdirs()
+                var total = 0L
+                conn.inputStream.use { input ->
+                    java.io.BufferedOutputStream(java.io.FileOutputStream(dstFile), 131_072).use { out ->
+                        val buf = ByteArray(65_536)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n > 0) {
+                                out.write(buf, 0, n)
+                                total += n
+                            }
+                        }
+                    }
+                }
+                if (total <= 0L) {
+                    runCatching { dstFile.delete() }
+                    throw java.io.IOException("Empty HTTP response body")
+                }
+                return total
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }
+        throw java.io.IOException("Too many redirects")
+    }
+
     internal fun markRunning(value: Boolean) {
         running = value
     }
