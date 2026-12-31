@@ -48,6 +48,7 @@ import {
   refreshMediaLibrary,
   type ImportOutcome,
 } from "../../library/store";
+import { KEY_LIBRARY_REV, persistSetting } from "../../settings/store";
 import { DragScroll } from "../../ui/components/DragScroll";
 import { categoriesSignal, categoryLabel } from "../../ui/state";
 import type { PluginSubPageProps } from "../types";
@@ -157,11 +158,14 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
   const errorText = signal<string | null>(null);
   const scannedPost = signal<ScannedXPost | null>(null);
   const selectedIndex = signal(0);
-  const gifQuality = signal<GifQuality>("high");
+  const gifQuality = signal<GifQuality>("balanced");
   const selectedVariantMap = signal<Record<string, number>>({});
   const busyAction = signal<string | null>(null);
   const importedIds = signal<Record<string, boolean>>({});
   const batchImporting = signal(false);
+  const batchImportProgress = signal<{ current: number; total: number } | null>(null);
+  const batchSaving = signal(false);
+  const batchSaveProgress = signal<{ current: number; total: number } | null>(null);
   const fromShareBanner = signal(props.payload?.source === "share");
   const previewPaused = signal(false);
   const previewMuted = signal(true);
@@ -519,9 +523,7 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
       scannedPost.set(post);
       selectedIndex.set(0);
       selectedVariantMap.set({});
-      const firstDur = post.media[0]?.durationSec;
-      // GifNom default: High (15 FPS) for clips <= 6s, Balanced (10 FPS) for longer videos
-      gifQuality.set(typeof firstDur === "number" && firstDur > 6 ? "balanced" : "high");
+      gifQuality.set("balanced");
       previewPaused.set(false);
       previewMuted.set(true);
       if (post.media.length === 0) {
@@ -659,7 +661,7 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     targetCategoryName: string,
   ): Promise<boolean> => {
     const s = strings(langSignal());
-    if (busyAction() || batchImporting()) return false;
+    if (busyAction() || batchImporting() || batchSaving()) return false;
     busyAction.set("import");
     try {
       const result = await importSingleItemToCategory(item, targetCategoryId, targetCategoryName);
@@ -668,6 +670,7 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
         return false;
       }
       await refreshMediaLibrary();
+      void persistSetting(KEY_LIBRARY_REV, String(Date.now()));
       showToast(formatImportDoneToast(result.count, targetCategoryId, targetCategoryName));
       return true;
     } finally {
@@ -676,7 +679,7 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
   };
 
   const handleImportItem = (item: XMediaItem) => {
-    if (busyAction() || batchImporting()) return;
+    if (busyAction() || batchImporting() || batchSaving()) return;
     openImportCategoryPicker({
       count: 1,
       onConfirm: async (targetCategoryId, targetCategoryName) => {
@@ -685,12 +688,17 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     });
   };
 
-  const handleSaveGif = async (item: XMediaItem) => {
-    const s = strings(langSignal());
-    if (busyAction()) return;
-    busyAction.set("saveGif");
+  const saveSingleItemToAlbum = async (
+    item: XMediaItem,
+  ): Promise<{ ok: boolean; filename?: string; error?: string }> => {
     try {
       const vIdx = selectedVariantMap()[item.id] ?? 0;
+      if (item.kind === "photo") {
+        const { base64 } = await fetchMediaAsBase64(resolveMediaUrlFor(item, vIdx));
+        const raw = await MediaLibrary.saveMediaBytes(item.suggestedFilename, base64);
+        const parsed = JSON.parse(raw) as { filename?: string };
+        return { ok: true, filename: parsed.filename || item.suggestedFilename };
+      }
       const vKey = variantKeyFor(item, vIdx);
       const q = gifQuality();
       const gifName = `${stemFromFilename(item.suggestedFilename)}.gif`;
@@ -704,9 +712,23 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
       }
       const raw = await MediaLibrary.saveCachedFile(gifName, cachedPath);
       const parsed = JSON.parse(raw) as { filename?: string };
-      showToast(s.xDlSavedTo(parsed.filename || gifName));
+      return { ok: true, filename: parsed.filename || gifName };
     } catch (err) {
-      showToast(s.xDlActionFailed(err instanceof Error ? err.message : String(err)), "error");
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
+  const handleSaveGif = async (item: XMediaItem) => {
+    const s = strings(langSignal());
+    if (busyAction() || batchImporting() || batchSaving()) return;
+    busyAction.set("saveGif");
+    try {
+      const res = await saveSingleItemToAlbum(item);
+      if (!res.ok) {
+        showToast(s.xDlActionFailed(res.error ?? "Unknown error"), "error");
+        return;
+      }
+      showToast(s.xDlSavedTo(res.filename || `${stemFromFilename(item.suggestedFilename)}.gif`));
     } finally {
       busyAction.set(null);
     }
@@ -714,7 +736,7 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
 
   const handleSaveOriginal = async (item: XMediaItem) => {
     const s = strings(langSignal());
-    if (busyAction()) return;
+    if (busyAction() || batchImporting() || batchSaving()) return;
     busyAction.set("saveOrig");
     try {
       const vIdx = selectedVariantMap()[item.id] ?? 0;
@@ -741,33 +763,38 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
     targetCategoryId: string,
     targetCategoryName: string,
   ) => {
-    if (items.length === 0 || batchImporting() || busyAction()) return;
+    if (items.length === 0 || batchImporting() || batchSaving() || busyAction()) return;
     batchImporting.set(true);
+    batchImportProgress.set({ current: 0, total: items.length });
     let okCount = 0;
     let firstError: string | undefined;
     try {
-      for (const item of items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
         const res = await importSingleItemToCategory(item, targetCategoryId, targetCategoryName);
         if (res.ok) {
           okCount += 1;
         } else if (!firstError && res.error) {
           firstError = res.error;
         }
+        batchImportProgress.set({ current: i + 1, total: items.length });
       }
       if (okCount > 0) {
         await refreshMediaLibrary();
+        void persistSetting(KEY_LIBRARY_REV, String(Date.now()));
         showToast(formatImportDoneToast(okCount, targetCategoryId, targetCategoryName));
       } else if (firstError) {
         showToast(strings(langSignal()).xDlActionFailed(firstError), "error");
       }
     } finally {
       batchImporting.set(false);
+      batchImportProgress.set(null);
     }
   };
 
   const handleImportAll = () => {
     const post = scannedPost();
-    if (!post || post.media.length === 0 || batchImporting() || busyAction()) return;
+    if (!post || post.media.length === 0 || batchImporting() || batchSaving() || busyAction()) return;
     const items = [...post.media];
     openImportCategoryPicker({
       count: items.length,
@@ -775,6 +802,35 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
         await executeImportAll(items, targetCategoryId, targetCategoryName);
       },
     });
+  };
+
+  const handleSaveAllToAlbum = async () => {
+    const post = scannedPost();
+    if (!post || post.media.length === 0 || batchSaving() || batchImporting() || busyAction()) return;
+    const items = [...post.media];
+    batchSaving.set(true);
+    batchSaveProgress.set({ current: 0, total: items.length });
+    let okCount = 0;
+    let firstError: string | undefined;
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const res = await saveSingleItemToAlbum(items[i]);
+        if (res.ok) {
+          okCount += 1;
+        } else if (!firstError && res.error) {
+          firstError = res.error;
+        }
+        batchSaveProgress.set({ current: i + 1, total: items.length });
+      }
+      if (okCount > 0) {
+        showToast(strings(langSignal()).xDlBatchSavedDone(okCount));
+      } else if (firstError) {
+        showToast(strings(langSignal()).xDlActionFailed(firstError), "error");
+      }
+    } finally {
+      batchSaving.set(false);
+      batchSaveProgress.set(null);
+    }
   };
 
   const handleCopyLink = async (item: XMediaItem) => {
@@ -789,25 +845,29 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
 
   return (
     <View testID="plugin-x-media-downloader" style={{ flex: 1, backgroundColor: token("m3-surface") }}>
-      <AppBar
-        testID="xdl-appbar"
-        variant="small"
-        containerColor="surfaceContainerLow"
-        title={strings(langSignal()).xDlName}
-        navigation={
-          <IconButton
-            testID="xdl-back"
-            variant="text"
-            accessibilityLabel={strings(langSignal()).backToPlugins}
-            onPress={props.onBack}
+      {!props.floating ? (
+        <>
+          <AppBar
+            testID="xdl-appbar"
+            variant="small"
+            containerColor="surfaceContainerLow"
+            title={strings(langSignal()).xDlName}
+            navigation={
+              <IconButton
+                testID="xdl-back"
+                variant="text"
+                accessibilityLabel={strings(langSignal()).backToPlugins}
+                onPress={props.onBack}
+              >
+                <Icon source={ARROW_BACK} size={22} />
+              </IconButton>
+            }
           >
-            <Icon source={ARROW_BACK} size={22} />
-          </IconButton>
-        }
-      >
-        <ThemeToggleButton variant="text" size="small" />
-      </AppBar>
-      <Divider />
+            <ThemeToggleButton variant="text" size="small" />
+          </AppBar>
+          <Divider />
+        </>
+      ) : null}
 
       <DragScroll
         style={{ flex: 1, backgroundColor: token("m3-surface") }}
@@ -1608,26 +1668,109 @@ export function XMediaDownloaderPage(props: PluginSubPageProps) {
               </View>
             </If>
 
-            {/* Batch import button when post has multiple media */}
+            {/* Batch actions when post has multiple media */}
             <If when={activeMediaList().length > 1}>
-              <Button
-                testID="xdl-import-all-btn"
-                variant="tonal"
-                disabled={batchImporting() || Boolean(busyAction())}
-                style={{ width: "100%" }}
-                onPress={() => {
-                  handleImportAll();
-                }}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <Icon source={ADD_PHOTO_ALTERNATE} size={18} />
-                  <Text style={M3.typography("labelLarge")}>
-                    {batchImporting()
-                      ? strings(langSignal()).xDlImporting
-                      : `${strings(langSignal()).xDlImportAll} (${activeMediaList().length})`}
-                  </Text>
-                </View>
-              </Button>
+              <View style={{ gap: 8 }}>
+                <Button
+                  testID="xdl-import-all-btn"
+                  variant="tonal"
+                  disabled={batchImporting() || batchSaving() || Boolean(busyAction())}
+                  style={{ width: "100%" }}
+                  onPress={() => {
+                    handleImportAll();
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Icon source={ADD_PHOTO_ALTERNATE} size={18} />
+                    <Text style={M3.typography("labelLarge")}>
+                      {batchImporting()
+                        ? strings(langSignal()).xDlImporting
+                        : `${strings(langSignal()).xDlImportAll} (${activeMediaList().length})`}
+                    </Text>
+                  </View>
+                </Button>
+
+                <If when={batchImporting() && batchImportProgress() !== null}>
+                  <Card
+                    testID="xdl-import-all-progress-card"
+                    variant="filled"
+                    shape="large"
+                    containerColor="surfaceContainerLow"
+                    style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}
+                  >
+                    <Text
+                      testID="xdl-import-all-progress-text"
+                      style={{ ...M3.typography("labelMedium"), color: token("m3-on-surface-variant") }}
+                    >
+                      {(() => {
+                        const p = batchImportProgress();
+                        return p
+                          ? strings(langSignal()).xDlBatchImportProgress(p.current, p.total)
+                          : strings(langSignal()).xDlImporting;
+                      })()}
+                    </Text>
+                    <LinearProgressIndicator
+                      testID="xdl-import-all-progress"
+                      value={(() => {
+                        const p = batchImportProgress();
+                        return p && p.total > 0 ? p.current / p.total : 0;
+                      })()}
+                      wavy
+                      accessibilityLabel={strings(langSignal()).xDlImporting}
+                    />
+                  </Card>
+                </If>
+
+                <Button
+                  testID="xdl-save-all-btn"
+                  variant="outlined"
+                  disabled={batchSaving() || batchImporting() || Boolean(busyAction())}
+                  style={{ width: "100%" }}
+                  onPress={() => {
+                    void handleSaveAllToAlbum();
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Icon source={DOWNLOAD} size={18} />
+                    <Text style={M3.typography("labelLarge")}>
+                      {batchSaving()
+                        ? strings(langSignal()).xDlSaving
+                        : `${strings(langSignal()).xDlSaveAllToAlbum} (${activeMediaList().length})`}
+                    </Text>
+                  </View>
+                </Button>
+
+                <If when={batchSaving() && batchSaveProgress() !== null}>
+                  <Card
+                    testID="xdl-save-all-progress-card"
+                    variant="filled"
+                    shape="large"
+                    containerColor="surfaceContainerLow"
+                    style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}
+                  >
+                    <Text
+                      testID="xdl-save-all-progress-text"
+                      style={{ ...M3.typography("labelMedium"), color: token("m3-on-surface-variant") }}
+                    >
+                      {(() => {
+                        const p = batchSaveProgress();
+                        return p
+                          ? strings(langSignal()).xDlBatchSaveProgress(p.current, p.total)
+                          : strings(langSignal()).xDlSaving;
+                      })()}
+                    </Text>
+                    <LinearProgressIndicator
+                      testID="xdl-save-all-progress"
+                      value={(() => {
+                        const p = batchSaveProgress();
+                        return p && p.total > 0 ? p.current / p.total : 0;
+                      })()}
+                      wavy
+                      accessibilityLabel={strings(langSignal()).xDlSaving}
+                    />
+                  </Card>
+                </If>
+              </View>
             </If>
           </View>
         </If>

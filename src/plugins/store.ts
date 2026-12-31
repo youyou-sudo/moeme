@@ -133,14 +133,18 @@ export function launchPluginManual(id: string): void {
   });
 }
 
+export interface MatchedSharedPlugin {
+  plugin: MoemoPlugin;
+  matchedUrl: string;
+  rawText: string;
+}
+
 /**
- * Checks whether any installed & enabled plugin recognizes a non-media shared text/link payload.
- * If a plugin matches (e.g., an X/Twitter post URL), switches to the Plugins tab, opens that
- * plugin's sub-page, and triggers its media-scanning logic automatically.
+ * Finds the first installed & enabled plugin that recognizes a shared text/link payload.
  */
-export function routeSharedTextToPlugin(rawText: string): boolean {
+export function matchSharedTextPlugin(rawText: string): MatchedSharedPlugin | null {
   const trimmed = rawText.trim();
-  if (!trimmed) return false;
+  if (!trimmed) return null;
   const states = pluginStatesSignal();
   for (const plugin of pluginCatalog) {
     const st = states[plugin.id];
@@ -148,18 +152,33 @@ export function routeSharedTextToPlugin(rawText: string): boolean {
     if (!plugin.matchSharedText) continue;
     const match = plugin.matchSharedText(trimmed);
     if (match) {
-      activeTabSignal.set("plugins");
-      openPluginSubPage(plugin.id, {
-        source: "share",
-        rawText: trimmed,
+      return {
+        plugin,
         matchedUrl: match.matchedUrl,
-        autoScan: true,
-        nonce: ++shareNonce,
-      });
-      return true;
+        rawText: trimmed,
+      };
     }
   }
-  return false;
+  return null;
+}
+
+/**
+ * Checks whether any installed & enabled plugin recognizes a non-media shared text/link payload.
+ * If a plugin matches (e.g., an X/Twitter post URL), switches to the Plugins tab, opens that
+ * plugin's sub-page, and triggers its media-scanning logic automatically.
+ */
+export function routeSharedTextToPlugin(rawText: string): boolean {
+  const matched = matchSharedTextPlugin(rawText);
+  if (!matched) return false;
+  activeTabSignal.set("plugins");
+  openPluginSubPage(matched.plugin.id, {
+    source: "share",
+    rawText: matched.rawText,
+    matchedUrl: matched.matchedUrl,
+    autoScan: true,
+    nonce: ++shareNonce,
+  });
+  return true;
 }
 
 /**

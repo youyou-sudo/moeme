@@ -134,6 +134,7 @@ export interface Strings {
   floatingCloseOnOutside: string;
   floatingCloseOnOutsideDesc: string;
   floatingOpenMain: string;
+  floatingClose: string;
   floatingClosePanel: string;
   floatingAndroidNote: string;
   floatingDesktopNote: string;
@@ -212,6 +213,9 @@ export interface Strings {
   pluginReinstall: string;
   pluginVersionLabel: (v: string) => string;
   pluginShareHint: string;
+  pluginShareNoMatchTitle: string;
+  pluginShareNoMatchDesc: string;
+  pluginShareOpenApp: string;
   // X / Twitter Media Downloader plugin
   xDlName: string;
   xDlSummary: string;
@@ -239,6 +243,10 @@ export interface Strings {
   xDlImportSticker: string;
   xDlImportAsGif: string;
   xDlImportAll: string;
+  xDlSaveAllToAlbum: string;
+  xDlBatchImportProgress: (done: number, total: number) => string;
+  xDlBatchSaveProgress: (done: number, total: number) => string;
+  xDlBatchSavedDone: (count: number) => string;
   xDlImporting: string;
   xDlSaveOriginal: string;
   xDlSaveGif: string;
@@ -275,6 +283,24 @@ export interface Strings {
   xDlHowToStep1: string;
   xDlHowToStep2: string;
   xDlHowToStep3: string;
+  selCount: (count: number) => string;
+  selSelectAll: string;
+  selClearAll: string;
+  selExit: string;
+  selShare: string;
+  selLoadSlot: string;
+  selSave: string;
+  selMore: string;
+  selDelete: string;
+  selMoveToCategory: string;
+  selShareFailed: (msg: string) => string;
+  selShareUnsupported: string;
+  selSlotNoFolder: string;
+  selSlotLoadedCount: (count: number) => string;
+  selSavedCount: (count: number) => string;
+  selDeletedCount: (count: number) => string;
+  selMovedCount: (count: number, categoryName: string) => string;
+  selActionFailed: (msg: string) => string;
 }
 
 export const zh: Strings = {
@@ -406,6 +432,7 @@ export const zh: Strings = {
   floatingCloseOnOutside: "点击外部自动关闭",
   floatingCloseOnOutsideDesc: "开启后点击悬浮窗以外区域会自动收起；关闭后仅通过 X 或悬浮球关闭",
   floatingOpenMain: "打开主应用",
+  floatingClose: "关闭悬浮窗",
   floatingClosePanel: "关闭悬浮窗",
   floatingAndroidNote: "需要「显示在其他应用上层」权限；未授权时会先打开系统设置",
   floatingDesktopNote: "悬浮窗仅在 Android 上显示；这里的设置会保存并在手机上生效",
@@ -484,7 +511,10 @@ export const zh: Strings = {
   pluginUninstall: "卸载",
   pluginReinstall: "安装",
   pluginVersionLabel: (v: string) => "v" + v,
-  pluginShareHint: "在 X / 推特中点击帖子分享并选择 moemo，已启用的插件会自动识别链接并进入扫描页。",
+  pluginShareHint: "在 X / 推特中点击帖子分享并选择 moemo，已启用的插件会自动在悬浮窗中识别链接并进入扫描页。",
+  pluginShareNoMatchTitle: "没有启用的插件可处理该链接",
+  pluginShareNoMatchDesc: "请确认已在插件页安装并启用对应插件，或在主应用中查看。",
+  pluginShareOpenApp: "打开 moemo",
   xDlName: "X / 推特媒体下载",
   xDlSummary: "解析 X / Twitter 帖子中的图片、GIF 与视频，一键导入表情库或保存原文件",
   xDlDesc: "支持粘贴帖子链接或从 X / 推特直接分享到 moemo，自动识别并扫描媒体文件。",
@@ -511,6 +541,10 @@ export const zh: Strings = {
   xDlImportSticker: "导入表情库",
   xDlImportAsGif: "导入 GIF",
   xDlImportAll: "批量导入表情库",
+  xDlSaveAllToAlbum: "批量保存到相册",
+  xDlBatchImportProgress: (done: number, total: number) => `正在导入表情库 (${done}/${total})…`,
+  xDlBatchSaveProgress: (done: number, total: number) => `正在保存到相册 (${done}/${total})…`,
+  xDlBatchSavedDone: (count: number) => `已保存 ${count} 个文件到相册`,
   xDlImporting: "导入中…",
   xDlSaveOriginal: "保存原文件",
   xDlSaveGif: "保存 GIF",
@@ -547,6 +581,26 @@ export const zh: Strings = {
   xDlHowToStep1: "1. 复制任意 X / 推特帖子链接粘贴到上方输入框，点击「扫描媒体」。",
   xDlHowToStep2: "2. 或在 X / 推特中点击帖子「分享」→ 选择 moemo，将自动跳转本页并开始扫描。",
   xDlHowToStep3: "3. 扫描完成后可一键转 GIF / 导入表情库，或直接保存原图与 MP4 到下载目录。",
+  selCount: (count: number) => "已选 " + count + " 项",
+  selSelectAll: "全选",
+  selClearAll: "取消全选",
+  selExit: "退出多选",
+  selShare: "分享",
+  selLoadSlot: "装填",
+  selSave: "保存",
+  selMore: "更多",
+  selDelete: "删除",
+  selMoveToCategory: "移动到分类",
+  selShareFailed: (msg: string) => "分享失败：" + msg,
+  selShareUnsupported: "当前平台暂不支持系统分享",
+  selSlotNoFolder: "请先在设置中选择装填目录",
+  selSlotLoadedCount: (count: number) =>
+    count > 1 ? "已装填 " + count + " 张图片到槽位" : "已装填到槽位",
+  selSavedCount: (count: number) => "已保存 " + count + " 张图片到相册",
+  selDeletedCount: (count: number) => "已删除 " + count + " 张图片",
+  selMovedCount: (count: number, categoryName: string) =>
+    "已将 " + count + " 张图片移动到「" + categoryName + "」",
+  selActionFailed: (msg: string) => "操作失败：" + msg,
 };
 
 export const en: Strings = {
@@ -678,6 +732,7 @@ export const en: Strings = {
   floatingCloseOnOutside: "Close when tapping outside",
   floatingCloseOnOutsideDesc: "Dismiss the floating panel when tapping outside it, or keep it open until closed",
   floatingOpenMain: "Open main app",
+  floatingClose: "Close floating window",
   floatingClosePanel: "Close panel",
   floatingAndroidNote: "Requires Display over other apps permission; opens system settings if needed",
   floatingDesktopNote: "Floating window runs on Android; settings saved here take effect on Android",
@@ -756,7 +811,10 @@ export const en: Strings = {
   pluginUninstall: "Uninstall",
   pluginReinstall: "Install",
   pluginVersionLabel: (v: string) => "v" + v,
-  pluginShareHint: "Share a post from X / Twitter to moemo and enabled plugins will automatically recognize the link and scan its media.",
+  pluginShareHint: "Share a post from X / Twitter to moemo and enabled plugins will open in a floating window to scan its media.",
+  pluginShareNoMatchTitle: "No enabled plugin matches this link",
+  pluginShareNoMatchDesc: "Make sure the matching plugin is installed and enabled in Plugins, or open the main app.",
+  pluginShareOpenApp: "Open moemo",
   xDlName: "X / Twitter Media Downloader",
   xDlSummary: "Scan photos, GIFs & videos from X / Twitter posts, import to library or save originals",
   xDlDesc: "Paste a post link or share directly from X / Twitter to moemo for automatic media scanning.",
@@ -783,6 +841,10 @@ export const en: Strings = {
   xDlImportSticker: "Import sticker",
   xDlImportAsGif: "Import GIF",
   xDlImportAll: "Batch import",
+  xDlSaveAllToAlbum: "Batch save to album",
+  xDlBatchImportProgress: (done: number, total: number) => `Importing to library (${done}/${total})…`,
+  xDlBatchSaveProgress: (done: number, total: number) => `Saving to album (${done}/${total})…`,
+  xDlBatchSavedDone: (count: number) => `Saved ${count} item(s) to album`,
   xDlImporting: "Importing…",
   xDlSaveOriginal: "Save file",
   xDlSaveGif: "Save GIF",
@@ -819,6 +881,26 @@ export const en: Strings = {
   xDlHowToStep1: "1. Paste any X / Twitter post link above and tap Scan media.",
   xDlHowToStep2: "2. Or tap Share on a post in X / Twitter → pick moemo to open this page and scan automatically.",
   xDlHowToStep3: "3. Import directly to your sticker library (GIFs auto-convert) or save the original file to Downloads.",
+  selCount: (count: number) => count + " selected",
+  selSelectAll: "Select all",
+  selClearAll: "Clear",
+  selExit: "Exit selection",
+  selShare: "Share",
+  selLoadSlot: "Load",
+  selSave: "Save",
+  selMore: "More",
+  selDelete: "Delete",
+  selMoveToCategory: "Move to category",
+  selShareFailed: (msg: string) => "Share failed: " + msg,
+  selShareUnsupported: "System sharing is not supported on this platform",
+  selSlotNoFolder: "Please choose a slot folder in Settings first",
+  selSlotLoadedCount: (count: number) =>
+    count > 1 ? "Loaded " + count + " stickers into slot" : "Loaded into slot",
+  selSavedCount: (count: number) => "Saved " + count + " images to gallery",
+  selDeletedCount: (count: number) => "Deleted " + count + " images",
+  selMovedCount: (count: number, categoryName: string) =>
+    "Moved " + count + " images to " + categoryName,
+  selActionFailed: (msg: string) => "Action failed: " + msg,
 };
 
 export function strings(lang: Lang): Strings {

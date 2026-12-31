@@ -27,6 +27,10 @@ export interface SharedLinkMatch {
 export interface PluginSubPageProps {
   payload: PluginLaunchPayload | null;
   onBack: () => void;
+  /** True when hosted inside the floating share overlay window over another app. */
+  floating?: boolean;
+  /** Optional handler to jump into the full main app when hosted in floating mode. */
+  onOpenMain?: () => void;
 }
 
 export interface MoemoPlugin {

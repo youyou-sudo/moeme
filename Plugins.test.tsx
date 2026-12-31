@@ -4,6 +4,7 @@
 import { expect, open, test } from "nsh/test";
 import {
   installPlugin,
+  matchSharedTextPlugin,
   routeSharedTextToPlugin,
   setPluginEnabled,
 } from "./src/plugins/store";
@@ -61,6 +62,10 @@ test("routes shared X / Twitter links to the plugin sub-page and respects enable
   expect(pluginSubPageSignal()).toBeNull();
 
   const shareText = `Look at this! ${SCHEME}${X_HOST}/pixel_art/status/1900000000000000001?s=46`;
+  const matchedObj = matchSharedTextPlugin(shareText);
+  expect(matchedObj?.plugin.id).toBe(X_MEDIA_DOWNLOADER_ID);
+  expect(matchedObj?.matchedUrl).toBe(`${SCHEME}${X_HOST}/pixel_art/status/1900000000000000001`);
+
   const matched = routeSharedTextToPlugin(shareText);
   expect(matched).toBe(true);
   expect(activeTabSignal()).toBe("plugins");
