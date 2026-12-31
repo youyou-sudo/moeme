@@ -1749,6 +1749,75 @@ impl MediaLibrary {
         })
         .await
     }
+
+    /// Opens the platform share sheet (Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE`) for local files.
+    pub async fn share_files(paths: Vec<String>) -> Result<String, String> {
+        run_blocking(move || {
+            let cleaned: Vec<String> = paths
+                .into_iter()
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect();
+            if cleaned.is_empty() {
+                return Err("没有可分享的图片".into());
+            }
+            #[cfg(target_os = "android")]
+            {
+                let json = serde_json::to_string(&cleaned)
+                    .map_err(|e| format!("serialize share paths: {e}"))?;
+                crate::android::share_files(&json)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                Ok(serde_json::json!({
+                    "status": "unsupported",
+                    "count": cleaned.len(),
+                })
+                .to_string())
+            }
+        })
+        .await
+    }
+
+    /// Deletes one or more stickers by ID from SQLite and removes unreferenced media files.
+    pub async fn delete_stickers(sticker_ids: Vec<String>) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let deleted = db::delete_stickers(&store, &sticker_ids)?;
+            if deleted > 0 {
+                notify_library_changed(&store);
+            }
+            Ok(serde_json::json!({ "deleted": deleted }).to_string())
+        })
+        .await
+    }
+
+    /// Moves one or more stickers to an existing category, newly created category, or Uncategorized.
+    pub async fn move_stickers_to_category(
+        sticker_ids: Vec<String>,
+        target_category_id: String,
+        target_category_name: String,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let (moved, category_id, category_name) = db::move_stickers_to_category(
+                &store,
+                &sticker_ids,
+                &target_category_id,
+                &target_category_name,
+            )?;
+            if moved > 0 || category_id.is_some() {
+                notify_library_changed(&store);
+            }
+            Ok(serde_json::json!({
+                "moved": moved,
+                "categoryId": category_id,
+                "categoryName": category_name,
+            })
+            .to_string())
+        })
+        .await
+    }
 }
 
 fn save_bytes_to_downloads(

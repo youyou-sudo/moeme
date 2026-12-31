@@ -686,3 +686,143 @@ pub fn compute_storage_stats(store: &LibraryStore) -> Result<StorageStatsDto, St
         data_dir: store.root.to_string_lossy().into_owned(),
     })
 }
+
+/// Deletes the specified stickers from SQLite and removes any unreferenced media files on disk.
+pub fn delete_stickers(store: &LibraryStore, sticker_ids: &[String]) -> Result<usize, String> {
+    if sticker_ids.is_empty() {
+        return Ok(0);
+    }
+    let mut keys_to_check: Vec<String> = Vec::new();
+    let deleted: usize = {
+        let mut conn = store.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("delete_stickers tx: {e}"))?;
+        let mut count = 0usize;
+        for id in sticker_ids {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(keys) = tx
+                .query_row(
+                    "SELECT original_key, gif_key, webp_l_key, webp_m_key, webp_s_key, webp_xs_key, anim_m_key, anim_xs_key
+                     FROM stickers WHERE id = ?1",
+                    [trimmed],
+                    |row| {
+                        Ok(vec![
+                            row.get::<_, String>(0).ok(),
+                            row.get::<_, Option<String>>(1).ok().flatten(),
+                            row.get::<_, String>(2).ok(),
+                            row.get::<_, String>(3).ok(),
+                            row.get::<_, String>(4).ok(),
+                            row.get::<_, String>(5).ok(),
+                            row.get::<_, Option<String>>(6).ok().flatten(),
+                            row.get::<_, Option<String>>(7).ok().flatten(),
+                        ])
+                    },
+                )
+                .optional()
+                .map_err(|e| format!("query sticker keys: {e}"))?
+            {
+                for k in keys.into_iter().flatten() {
+                    if !k.is_empty() {
+                        keys_to_check.push(k);
+                    }
+                }
+            }
+            let affected = tx
+                .execute("DELETE FROM stickers WHERE id = ?1", [trimmed])
+                .map_err(|e| format!("delete sticker {trimmed}: {e}"))?;
+            count += affected;
+        }
+        tx.commit()
+            .map_err(|e| format!("delete_stickers commit: {e}"))?;
+        count
+    };
+
+    if deleted > 0 && !keys_to_check.is_empty() {
+        keys_to_check.sort();
+        keys_to_check.dedup();
+        let media_root = store.media_root();
+        let conn = store.conn.lock().map_err(|e| e.to_string())?;
+        for rel in keys_to_check {
+            let still_used: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM stickers
+                     WHERE original_key = ?1 OR gif_key = ?1
+                        OR webp_l_key = ?1 OR webp_m_key = ?1
+                        OR webp_s_key = ?1 OR webp_xs_key = ?1
+                        OR anim_m_key = ?1 OR anim_xs_key = ?1",
+                    [&rel],
+                    |row| row.get(0),
+                )
+                .unwrap_or(1);
+            if still_used == 0 {
+                let _ = std::fs::remove_file(media_root.join(&rel));
+            }
+        }
+    }
+
+    Ok(deleted)
+}
+
+/// Moves the specified stickers to an existing category, a newly created category, or Uncategorized.
+pub fn move_stickers_to_category(
+    store: &LibraryStore,
+    sticker_ids: &[String],
+    target_category_id: &str,
+    target_category_name: &str,
+) -> Result<(usize, Option<String>, Option<String>), String> {
+    if sticker_ids.is_empty() {
+        return Ok((0, None, None));
+    }
+    let trimmed_id = target_category_id.trim();
+    let trimmed_name = target_category_name.trim();
+    let (resolved_id, resolved_name): (Option<String>, Option<String>) =
+        if trimmed_id.eq_ignore_ascii_case("uncategorized")
+            || (trimmed_id.is_empty() && trimmed_name.is_empty())
+        {
+            (None, None)
+        } else if !trimmed_id.is_empty() {
+            let found = find_category_by_id(store, trimmed_id)?;
+            match found {
+                Some((id, name)) => (Some(id), Some(name)),
+                None if !trimmed_name.is_empty() => {
+                    let (id, name) = find_or_create_category(store, trimmed_name)?;
+                    (Some(id), Some(name))
+                }
+                None => return Err(format!("category not found: {trimmed_id}")),
+            }
+        } else {
+            let (id, name) = find_or_create_category(store, trimmed_name)?;
+            (Some(id), Some(name))
+        };
+
+    let now = now_ms();
+    let moved: usize = {
+        let mut conn = store.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("move_stickers tx: {e}"))?;
+        let mut count = 0usize;
+        for id in sticker_ids {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let affected = tx
+                .execute(
+                    "UPDATE stickers SET category_id = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![resolved_id.as_deref(), now, trimmed],
+                )
+                .map_err(|e| format!("move sticker {trimmed}: {e}"))?;
+            count += affected;
+        }
+        tx.commit()
+            .map_err(|e| format!("move_stickers commit: {e}"))?;
+        count
+    };
+
+    Ok((moved, resolved_id, resolved_name))
+}

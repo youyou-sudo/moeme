@@ -18,7 +18,9 @@
             android:name=".ShareReceiveActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:noHistory="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -34,5 +36,10 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <provider
+            android:name=".MoemoShareProvider"
+            android:authorities="${applicationId}.moemo.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -425,3 +425,34 @@ pub fn extract_video_frames(
         Ok(text)
     })
 }
+
+/// Opens the Android system Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) for local files.
+pub fn share_files(paths_json: &str) -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let jpaths = env
+            .new_string(paths_json)
+            .map_err(|e| format!("overlay: shareFiles paths: {e}"))?;
+        let raw = env
+            .call_static_method(
+                class,
+                "shareFiles",
+                "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&object), JValue::Object(&jpaths)],
+            )
+            .map_err(|e| format!("overlay: shareFiles: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: shareFiles returned no object: {e}"))?;
+        if raw.is_null() {
+            return Err("overlay: shareFiles returned null".into());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: shareFiles decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}

@@ -3,53 +3,507 @@ package dev.moemo.overlay
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.webkit.MimeTypeMap
+import android.widget.FrameLayout
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import com.longbridge.nsh.NshView
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Transparent receiver activity registered for Android's Share Sheet (`ACTION_SEND`,
- * `ACTION_SEND_MULTIPLE`) and Open-With (`ACTION_VIEW` for `content` and `file` URIs) with
- * wildcard MIME matching so apps that share images using generic MIME types still list `moemo`.
+ * `ACTION_SEND_MULTIPLE`) and Open-With (`ACTION_VIEW` for `content` and `file` URIs).
  *
- * Inspects file headers (magic bytes) to keep only real image files and normalize missing or
- * generic extensions, copies streams into `<cacheDir>/shared_import/<uuid>/` before finishing
- * (because temporary URI read grants expire once this activity exits), enqueues the staged file
- * paths for the Rust/JS layer, and brings the main `moemo` activity to the foreground.
+ * - For shared images: validates headers, stages files into `<cacheDir>/shared_import/<uuid>/`,
+ *   enqueues paths, and opens the main app for import.
+ * - For shared links/text (e.g. X / Twitter post URLs): stays right on top of the source app as
+ *   a floating rounded window hosting the matching plugin sub-page (`surface = "share_plugin"`),
+ *   so users can preview/save/import media without leaving the original app.
  */
 class ShareReceiveActivity : Activity() {
+    private var backdrop: FrameLayout? = null
+    private var cardShell: FrameLayout? = null
+    private var cardBackground: GradientDrawable? = null
+    private var nshView: NshView? = null
+    private var currentSharedText: String? = null
+    private var activeSurfaceMode: String? = null
+    private var backInvokedCallback: Any? = null
+    private var dismissing = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent, isNewIntent = false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent, isNewIntent = true)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateFloatingCardLayout()
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        val view = nshView
+        if (view != null) {
+            view.send("panel_back", true)
+        } else {
+            dismissFloating()
+        }
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = backInvokedCallback as? OnBackInvokedCallback
+            if (cb != null) {
+                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) }
+                backInvokedCallback = null
+            }
+        }
+        nshView?.destroy()
+        nshView = null
+        backdrop = null
+        cardShell = null
+        cardBackground = null
+        activeSurfaceMode = null
+        super.onDestroy()
+    }
+
+    private fun handleIncomingIntent(incoming: Intent?, isNewIntent: Boolean) {
         try {
-            val uris = extractUris(intent)
+            val uris = extractUris(incoming)
             val staged = if (uris.isNotEmpty()) stageImagesToCache(this, uris) else emptyList()
             if (staged.isNotEmpty()) {
                 enqueuePaths(this, staged)
-                launchMainApp()
-            } else {
-                val sharedText = extractSharedText(intent)
-                if (!sharedText.isNullOrBlank()) {
-                    enqueueSharedText(this, sharedText)
-                    launchMainApp()
+                val existing = nshView
+                if (isNewIntent && existing != null && activeSurfaceMode == SURFACE_SHARE_IMAGES) {
+                    existing.send("share_images", true)
                 } else {
-                    Toast.makeText(applicationContext, "仅支持导入图片或链接", Toast.LENGTH_SHORT).show()
+                    showFloatingShareImages()
                 }
+                return
             }
+
+            val sharedText = extractSharedText(incoming)
+            if (!sharedText.isNullOrBlank()) {
+                currentSharedText = sharedText
+                val existing = nshView
+                if (isNewIntent && existing != null && activeSurfaceMode == SURFACE_SHARE_PLUGIN) {
+                    existing.send("share_text", sharedText)
+                } else {
+                    showFloatingPlugin(sharedText)
+                }
+                return
+            }
+
+            Toast.makeText(applicationContext, "仅支持导入图片或链接", Toast.LENGTH_SHORT).show()
+            finish()
         } catch (t: Throwable) {
-            Log.w(TAG, "onCreate failed: ${t.message}", t)
-        } finally {
+            Log.w(TAG, "handleIncomingIntent failed: ${t.message}", t)
             finish()
         }
     }
+
+    private fun resetActiveView() {
+        nshView?.destroy()
+        nshView = null
+        backdrop = null
+        cardShell = null
+        cardBackground = null
+        dismissing = false
+    }
+
+    private fun registerBackCallbackIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback == null) {
+            val cb = OnBackInvokedCallback {
+                val currentView = nshView
+                if (currentView != null) {
+                    currentView.send("panel_back", true)
+                } else {
+                    dismissFloating()
+                }
+            }
+            backInvokedCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb,
+            )
+        }
+    }
+
+    /**
+     * Borderless, fully transparent host for shared image category picking:
+     * renders ONLY the Material 3 `ImportCategoryDialog` directly over the source app
+     * with no floating window frame or border.
+     */
+    private fun showFloatingShareImages() {
+        resetActiveView()
+        activeSurfaceMode = SURFACE_SHARE_IMAGES
+
+        window.setBackgroundDrawableResource(android.R.color.transparent)
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+
+        val themed = ContextThemeWrapper(
+            this,
+            android.R.style.Theme_DeviceDefault_NoActionBar,
+        )
+        val view = NshView(themed).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        view.setStorageDirectory(File(filesDir, "nsh"))
+        view.setErrorListener { Log.e(TAG, "share images nsh error: $it") }
+        view.handle("panel_close") { data, _ ->
+            runOnUiThread {
+                val msg = (data as? String)?.trim()
+                if (!msg.isNullOrEmpty()) {
+                    Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+                }
+                finish()
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
+        }
+        if (!view.setParams(mapOf("surface" to SURFACE_SHARE_IMAGES))) {
+            Log.e(TAG, "setParams(surface=share_images) failed")
+        }
+        if (!view.loadAssetBundle("nsh")) {
+            Log.e(TAG, "loadAssetBundle(nsh) failed")
+        }
+
+        root.addView(
+            view,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        nshView = view
+        setContentView(root)
+        registerBackCallbackIfNeeded()
+    }
+
+    private fun showFloatingPlugin(sharedText: String) {
+        resetActiveView()
+        activeSurfaceMode = SURFACE_SHARE_PLUGIN
+        window.setBackgroundDrawableResource(android.R.color.transparent)
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+
+        val isNight =
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        val initialBg = if (isNight) 0xFF1D1B20.toInt() else 0xFFF7F2FA.toInt()
+        val initialBorder = if (isNight) 0x8849454F.toInt() else 0x88CAC4D0.toInt()
+        val cornerPx = dp(OverlayMotion.CORNER_DP)
+        val borderPx = max(1, dp(1f).roundToInt())
+
+        val rootBackdrop = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(96, 0, 0, 0))
+            isClickable = true
+            setOnClickListener { dismissFloating() }
+        }
+
+        val bgDrawable = GradientDrawable().apply {
+            setColor(initialBg)
+            cornerRadius = cornerPx
+            setStroke(borderPx, initialBorder)
+        }
+
+        val shell = FrameLayout(this).apply {
+            background = bgDrawable
+            elevation = dp(16f)
+            isClickable = true
+            clipChildren = true
+            clipToPadding = true
+            setPadding(borderPx, borderPx, borderPx, borderPx)
+        }
+
+        val contentHost = FrameLayout(this).apply {
+            clipChildren = true
+            clipToPadding = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    val innerRadius = max(0f, cornerPx - borderPx)
+                    outline.setRoundRect(0, 0, view.width, view.height, innerRadius)
+                }
+            }
+            clipToOutline = true
+        }
+
+        shell.addView(
+            contentHost,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        val (cardW, cardH) = computeFloatingCardSize()
+        rootBackdrop.addView(
+            shell,
+            FrameLayout.LayoutParams(cardW, cardH, Gravity.CENTER),
+        )
+
+        val themed = ContextThemeWrapper(
+            this,
+            android.R.style.Theme_DeviceDefault_NoActionBar,
+        )
+        val view = NshView(themed)
+        view.setStorageDirectory(File(filesDir, "nsh"))
+        view.setErrorListener { Log.e(TAG, "share plugin nsh error: $it") }
+        view.handle("panel_close") { _, _ ->
+            runOnUiThread { dismissFloating() }
+        }
+        view.handle("open_main") { data, _ ->
+            runOnUiThread {
+                val text = (data as? String)?.takeIf { it.isNotBlank() } ?: currentSharedText
+                if (!text.isNullOrBlank()) {
+                    enqueueSharedText(this, text)
+                }
+                launchMainApp()
+                finish()
+            }
+        }
+        view.handle("panel_theme") { data, _ ->
+            applyThemePayload(data)
+        }
+        if (!view.setParams(mapOf("surface" to "share_plugin", "sharedText" to sharedText))) {
+            Log.e(TAG, "setParams(surface=share_plugin) failed")
+        }
+        if (!view.loadAssetBundle("nsh")) {
+            Log.e(TAG, "loadAssetBundle(nsh) failed")
+        }
+
+        contentHost.addView(
+            view,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        backdrop = rootBackdrop
+        cardShell = shell
+        cardBackground = bgDrawable
+        nshView = view
+
+        setContentView(rootBackdrop)
+        registerBackCallbackIfNeeded()
+
+        // Smooth floating window entrance animation
+        rootBackdrop.alpha = 0f
+        shell.alpha = 0f
+        shell.scaleX = OverlayMotion.SCALE_FROM
+        shell.scaleY = OverlayMotion.SCALE_FROM
+        shell.translationY = dp(OverlayMotion.RISE_DP)
+
+        val interp = DecelerateInterpolator(2f)
+        rootBackdrop.animate()
+            .alpha(1f)
+            .setDuration(OverlayMotion.OPEN_MS)
+            .setInterpolator(interp)
+            .start()
+        shell.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(OverlayMotion.OPEN_MS)
+            .setInterpolator(interp)
+            .start()
+    }
+
+    private fun dismissFloating() {
+        if (dismissing) return
+        dismissing = true
+        val rootBackdrop = backdrop
+        val shell = cardShell
+        if (rootBackdrop == null || shell == null) {
+            finish()
+            return
+        }
+        val interp = DecelerateInterpolator(1.6f)
+        rootBackdrop.animate()
+            .alpha(0f)
+            .setDuration(OverlayMotion.CLOSE_MS)
+            .setInterpolator(interp)
+            .start()
+        shell.animate()
+            .alpha(0f)
+            .scaleX(OverlayMotion.SCALE_FROM)
+            .scaleY(OverlayMotion.SCALE_FROM)
+            .translationY(dp(OverlayMotion.RISE_DP))
+            .setDuration(OverlayMotion.CLOSE_MS)
+            .setInterpolator(interp)
+            .withEndAction {
+                finish()
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
+            .start()
+    }
+
+    private fun updateFloatingCardLayout() {
+        val shell = cardShell ?: return
+        val (cardW, cardH) = computeFloatingCardSize()
+        val lp = (shell.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(cardW, cardH, Gravity.CENTER)
+        lp.width = cardW
+        lp.height = cardH
+        lp.gravity = Gravity.CENTER
+        shell.layoutParams = lp
+    }
+
+    private fun computeFloatingCardSize(): Pair<Int, Int> {
+        val (screenW, screenH) = screenSize()
+        val safe = safeInsets()
+        val usableW = max(1, screenW - safe[0] - safe[2])
+        val usableH = max(1, screenH - safe[1] - safe[3])
+        val hMargin = dp(14f).roundToInt() * 2
+        val vMargin = dp(28f).roundToInt() * 2
+        val maxW = min(dp(420f).roundToInt(), max(1, usableW - hMargin))
+        val targetH = min(dp(680f).roundToInt(), (usableH * 0.82f).roundToInt())
+        val maxH = min(targetH, max(1, usableH - vMargin))
+        return maxW to maxH
+    }
+
+    @Suppress("DEPRECATION")
+    private fun screenSize(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            return bounds.width() to bounds.height()
+        }
+        val dm = resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    private fun safeInsets(): IntArray {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val insets = windowManager.currentWindowMetrics.windowInsets
+                .getInsets(WindowInsets.Type.systemBars())
+            return intArrayOf(insets.left, insets.top, insets.right, insets.bottom)
+        }
+        val statusId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val navId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        val top = if (statusId > 0) resources.getDimensionPixelSize(statusId) else 0
+        val bottom = if (navId > 0) resources.getDimensionPixelSize(navId) else 0
+        return intArrayOf(0, top, 0, bottom)
+    }
+
+    private fun applyThemePayload(data: Any?) {
+        val bg: Int?
+        val divider: Int?
+        when (data) {
+            is Map<*, *> -> {
+                bg = parseColor(data["bg"])
+                divider = parseColor(data["divider"])
+            }
+            is JSONObject -> {
+                bg = parseColor(data.opt("bg"))
+                divider = parseColor(data.opt("divider"))
+            }
+            is String -> {
+                val obj = runCatching { JSONObject(data) }.getOrNull()
+                bg = parseColor(obj?.opt("bg"))
+                divider = parseColor(obj?.opt("divider"))
+            }
+            else -> {
+                bg = null
+                divider = null
+            }
+        }
+        if (bg == null && divider == null) return
+        runOnUiThread {
+            val drawable = cardBackground ?: return@runOnUiThread
+            if (bg != null) {
+                drawable.setColor(bg or (0xFF shl 24))
+            }
+            if (divider != null) {
+                val stroke = (divider and 0x00FFFFFF) or (0x88 shl 24)
+                drawable.setStroke(max(1, dp(1f).roundToInt()), stroke)
+            }
+            cardShell?.invalidate()
+        }
+    }
+
+    private fun parseColor(raw: Any?): Int? {
+        return when (raw) {
+            is Number -> raw.toInt()
+            is String -> {
+                val s = raw.trim()
+                if (s.isEmpty() || s == "null") return null
+                parseCssHex(s) ?: runCatching { Color.parseColor(s) }.getOrNull()
+            }
+            else -> null
+        }
+    }
+
+    private fun parseCssHex(value: String): Int? {
+        if (!value.startsWith("#")) return null
+        val hex = value.substring(1)
+        return when (hex.length) {
+            6 -> {
+                val r = hex.substring(0, 2).toIntOrNull(16) ?: return null
+                val g = hex.substring(2, 4).toIntOrNull(16) ?: return null
+                val b = hex.substring(4, 6).toIntOrNull(16) ?: return null
+                Color.rgb(r, g, b)
+            }
+            8 -> {
+                val r = hex.substring(0, 2).toIntOrNull(16) ?: return null
+                val g = hex.substring(2, 4).toIntOrNull(16) ?: return null
+                val b = hex.substring(4, 6).toIntOrNull(16) ?: return null
+                val a = hex.substring(6, 8).toIntOrNull(16) ?: return null
+                Color.argb(a, r, g, b)
+            }
+            else -> null
+        }
+    }
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
     private fun launchMainApp() {
         val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
@@ -349,6 +803,8 @@ class ShareReceiveActivity : Activity() {
 
     companion object {
         private const val TAG = "ShareReceiveActivity"
+        private const val SURFACE_SHARE_PLUGIN = "share_plugin"
+        private const val SURFACE_SHARE_IMAGES = "share_images"
         private const val QUEUE_FILE = "shared_import_queue.json"
         private const val TEXT_QUEUE_FILE = "shared_text_queue.json"
         private val lock = Any()

@@ -183,6 +183,12 @@ object MoemoFloating {
         return VideoFrameExtractor.extractFrames(videoPath, outDir, maxSide, maxFrames, targetFps)
     }
 
+    /** Opens the Android system Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) for local files. */
+    @JvmStatic
+    fun shareFiles(context: Context, pathsJson: String): String {
+        return MoemoShareProvider.shareFiles(context, pathsJson)
+    }
+
     internal fun markRunning(value: Boolean) {
         running = value
     }
