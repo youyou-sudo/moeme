@@ -70,10 +70,27 @@ export interface Hud {
   morphing: boolean;
 }
 
+/** Screen-space source tile rectangle (in surface coordinates) for PhotoViewer container transform. */
+export interface ViewerOriginRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** The photo the detail overlay shows, or null when it is closed. */
 export const viewerSignal = signal<number | null>(null);
 /** Active slice bounds `[start, start + count)` for the detail viewer (full wall or open album). */
 export const viewerRangeSignal = signal<{ start: number; count: number }>({ start: 0, count: 0 });
+/** Source tile rect in root surface coordinates for container-transform open/close animations. */
+export const viewerOriginSignal = signal<ViewerOriginRect | null>(null);
+
+let activeViewerRectResolver: ((globalIndex: number) => ViewerOriginRect | null) | null = null;
+
+/** Resolves the current visible screen rect of `globalIndex` in whichever grid opened the viewer. */
+export function resolveViewerOriginRect(globalIndex: number): ViewerOriginRect | null {
+  return activeViewerRectResolver ? activeViewerRectResolver(globalIndex) : null;
+}
 /** The slider's settled value, updated only when not actively pinching/animating so
  * native Slider never triggers relayouts mid-pinch. */
 export const zoomValueSignal = signal<number>(3);
@@ -87,6 +104,24 @@ export const announceSignal = signal("");
 
 let primaryZoomSettledListener: ((level: number) => void) | null = null;
 let primaryTileTapListener: ((photoIndex: number) => boolean | void) | null = null;
+
+export interface TileDragSelectHandlers {
+  /** Called when a tile is long-pressed; return true to start an active drag-select session. */
+  onBegin: (globalIndex: number) => boolean;
+  /** Called as the finger drags across tiles during an active drag-select session. */
+  onMove: (globalIndex: number) => void;
+  /** Called when the finger lifts or cancels after an active drag-select session. */
+  onEnd: () => void;
+  /** Called on single tap; return true if selection mode handled the tap (suppress PhotoViewer). */
+  onTap: (globalIndex: number) => boolean;
+}
+
+let tileDragSelectHandlers: TileDragSelectHandlers | null = null;
+
+/** Registers gallery multi-select long-press & drag-range selection handlers (main app). */
+export function setTileDragSelectHandlers(handlers: TileDragSelectHandlers | null): void {
+  tileDragSelectHandlers = handlers;
+}
 
 /** Registers a callback invoked whenever the primary Home grid settles on an integer zoom level. */
 export function setPrimaryZoomSettledListener(fn: ((level: number) => void) | null): void {
@@ -680,19 +715,41 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     return true;
   }
 
-  function openViewer(index: number): void {
+  function rectForGlobalIndex(globalIndex: number): ViewerOriginRect | null {
+    if (!state.originKnown || state.W <= 0 || state.H <= 0) return null;
+    const localIndex = globalIndex - startIndex;
+    if (localIndex < 0) return null;
+    const hit = state.rects.find((r) => r.index === localIndex);
+    if (!hit || hit.w <= 0 || hit.h <= 0) return null;
+    if (hit.x + hit.w <= 0 || hit.x >= state.W || hit.y + hit.h <= 0 || hit.y >= state.H) {
+      return null;
+    }
+    return {
+      x: state.originX + hit.x,
+      y: state.originY + hit.y,
+      width: hit.w,
+      height: hit.h,
+    };
+  }
+
+  function openViewer(index: number, origin?: ViewerOriginRect | null): void {
     const sliceCount = count > 0 ? count : photos.length;
     const globalIndex = startIndex + index;
     if (globalIndex < 0 || globalIndex >= photos.length) return;
     stopDemo();
     requestTierNow(globalIndex, TIER_ORIG);
+    activeViewerRectResolver = rectForGlobalIndex;
+    const resolvedOrigin = origin !== undefined ? origin : rectForGlobalIndex(globalIndex);
     viewerRangeSignal.set({ start: startIndex, count: sliceCount });
+    viewerOriginSignal.set(resolvedOrigin);
     viewerSignal.set(globalIndex);
     requestFrame();
   }
 
   function closeViewer(): void {
-    if (viewerSignal() === null) return;
+    const current = viewerSignal();
+    if (current === null) return;
+    viewerOriginSignal.set(resolveViewerOriginRect(current));
     viewerSignal.set(null);
     requestFrame();
   }
@@ -889,17 +946,131 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     for (const touch of e.changedTouches) state.pointers.set(touch.identifier, toLocal(touch));
   }
 
+  const LONG_PRESS_MS = 380;
+  const LONG_PRESS_MOVE_SLOP = 10;
+  const EDGE_AUTOSCROLL_ZONE = 68;
+  const EDGE_AUTOSCROLL_MAX_PX_PER_MS = 0.72;
+
+  let longPressTimer = 0;
+  let longPressStartPoint: Point | null = null;
+  let dragSelectActive = false;
+  let dragSelectPoint: Point = { x: 0, y: 0 };
+  let dragSelectScrollRaf = 0;
+  let dragSelectLastTick = 0;
+
+  function cancelLongPressTimer(): void {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = 0;
+    }
+    longPressStartPoint = null;
+  }
+
+  function stopDragSelectAutoScroll(): void {
+    if (dragSelectScrollRaf) {
+      cancelAnimationFrame(dragSelectScrollRaf);
+      dragSelectScrollRaf = 0;
+    }
+    dragSelectLastTick = 0;
+  }
+
+  /** Finds the tile under `(x, y)` or nearest visible tile when finger passes over a grid gap. */
+  function hitOrNearestTile(x: number, y: number): Rect | null {
+    const direct = hitTestTile(state.rects, x, y, 6);
+    if (direct) return direct;
+    if (state.rects.length === 0) return null;
+    let best: Rect | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < state.rects.length; i++) {
+      const r = state.rects[i];
+      const cx = clamp(x, r.x, r.x + r.w);
+      const cy = clamp(y, r.y, r.y + r.h);
+      const d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = r;
+      }
+    }
+    return best;
+  }
+
+  function updateDragSelectAt(pt: Point): void {
+    dragSelectPoint = pt;
+    const hit = hitOrNearestTile(pt.x, pt.y);
+    if (hit) {
+      tileDragSelectHandlers?.onMove(startIndex + hit.index);
+    }
+  }
+
+  function ensureDragSelectAutoScroll(): void {
+    if (!dragSelectActive) {
+      stopDragSelectAutoScroll();
+      return;
+    }
+    const y = dragSelectPoint.y;
+    const inTopZone = y < EDGE_AUTOSCROLL_ZONE;
+    const inBottomZone = state.H > 0 && y > state.H - EDGE_AUTOSCROLL_ZONE;
+    if (!inTopZone && !inBottomZone) {
+      stopDragSelectAutoScroll();
+      return;
+    }
+    if (dragSelectScrollRaf) return;
+    dragSelectLastTick = monotonicNow();
+    const tick = (): void => {
+      if (!dragSelectActive) {
+        dragSelectScrollRaf = 0;
+        return;
+      }
+      const now = monotonicNow();
+      const dt = Math.min(48, Math.max(1, now - dragSelectLastTick));
+      dragSelectLastTick = now;
+      const curY = dragSelectPoint.y;
+      let speed = 0;
+      if (curY < EDGE_AUTOSCROLL_ZONE) {
+        const t = clamp(1 - curY / EDGE_AUTOSCROLL_ZONE, 0, 1);
+        speed = -EDGE_AUTOSCROLL_MAX_PX_PER_MS * (0.25 + 0.75 * t * t);
+      } else if (state.H > 0 && curY > state.H - EDGE_AUTOSCROLL_ZONE) {
+        const t = clamp((curY - (state.H - EDGE_AUTOSCROLL_ZONE)) / EDGE_AUTOSCROLL_ZONE, 0, 1);
+        speed = EDGE_AUTOSCROLL_MAX_PX_PER_MS * (0.25 + 0.75 * t * t);
+      }
+      if (speed === 0) {
+        dragSelectScrollRaf = 0;
+        return;
+      }
+      const maxS = maxScrollNow();
+      const nextScroll = clamp(state.scroll + speed * dt, 0, maxS);
+      if (Math.abs(nextScroll - state.scroll) > 0.25) {
+        const dy = nextScroll - state.scroll;
+        state.scroll = nextScroll;
+        noteScroll(nextScroll, dy);
+        publish(now, "scrolling");
+        updateDragSelectAt(dragSelectPoint);
+      }
+      dragSelectScrollRaf = requestAnimationFrame(tick);
+    };
+    dragSelectScrollRaf = requestAnimationFrame(tick);
+  }
+
+  function finishDragSelect(): void {
+    stopDragSelectAutoScroll();
+    if (!dragSelectActive) return;
+    dragSelectActive = false;
+    tileDragSelectHandlers?.onEnd();
+  }
+
   function touchStart(e: GestureResponderEvent): void {
     if (!state.ready) return;
     pendingExternalZoom = null;
     cancelIdleSweep();
-    if (!state.originKnown) measureViewport();
+    if (!state.originKnown || state.pointers.size === 0) measureViewport();
     stopDemo();
     markInteracted();
     const wasFlinging = state.fling !== null && Math.abs(state.fling.v) > STOP_VELOCITY * 2;
     stopAnimation();
     pushPointers(e);
     if (state.pointers.size === 2) {
+      cancelLongPressTimer();
+      finishDragSelect();
       touchStoppedFling = false;
       beginZoom(centerPoints(), "gesture");
       state.pinch = { distance: distancePoints(), z: state.z };
@@ -918,6 +1089,24 @@ export function createGridEngine(options: GridEngineOptions = {}) {
         time: now,
         moved: false,
       };
+      cancelLongPressTimer();
+      if (!wasFlinging && tileDragSelectHandlers !== null && !(primary && primaryTileTapListener !== null)) {
+        longPressStartPoint = { x: point.x, y: point.y };
+        longPressTimer = setTimeout(() => {
+          longPressTimer = 0;
+          const d = state.drag;
+          const sp = longPressStartPoint;
+          longPressStartPoint = null;
+          if (!d || d.moved || !sp || state.pinch || state.pointers.size !== 1) return;
+          const hit = hitTestTile(state.rects, sp.x, sp.y, 4);
+          if (!hit) return;
+          if (tileDragSelectHandlers?.onBegin(startIndex + hit.index)) {
+            dragSelectActive = true;
+            dragSelectPoint = { x: sp.x, y: sp.y };
+            state.drag = null;
+          }
+        }, LONG_PRESS_MS) as unknown as number;
+      }
     }
   }
 
@@ -926,7 +1115,18 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     pushPointers(e);
     const now = monotonicNow();
     lastInputAt = now;
+    if (dragSelectActive) {
+      if (state.pointers.size >= 2) {
+        finishDragSelect();
+        return;
+      }
+      const pt = localOf(e);
+      updateDragSelectAt(pt);
+      ensureDragSelectAutoScroll();
+      return;
+    }
     if (state.pinch && state.pointers.size >= 2) {
+      cancelLongPressTimer();
       const c = centerPoints();
       pendingPinchZ = zoomForScale(state.pinch.z, scaleFromDistance(state.pinch.distance, distancePoints()));
       pendingPinchX = c.x;
@@ -944,6 +1144,13 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     const drag = state.drag;
     if (!drag) return;
     const point = localOf(e);
+    if (longPressStartPoint) {
+      const mx = point.x - longPressStartPoint.x;
+      const my = point.y - longPressStartPoint.y;
+      if (mx * mx + my * my > LONG_PRESS_MOVE_SLOP * LONG_PRESS_MOVE_SLOP) {
+        cancelLongPressTimer();
+      }
+    }
     const dy = drag.y - point.y;
     if (Math.abs(point.y - drag.y) > 2 || drag.moved) {
       if (!drag.moved) {
@@ -969,16 +1176,29 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     if (hit) {
       state.selection = { index: hit.index, time: now };
       requestFrame();
+      if (tileDragSelectHandlers && tileDragSelectHandlers.onTap(startIndex + hit.index)) {
+        return;
+      }
       if (primary && primaryTileTapListener && primaryTileTapListener(hit.index) === true) {
         return;
       }
-      openViewer(hit.index);
+      const origin: ViewerOriginRect | null = state.originKnown && hit.w > 0 && hit.h > 0
+        ? { x: state.originX + hit.x, y: state.originY + hit.y, width: hit.w, height: hit.h }
+        : null;
+      openViewer(hit.index, origin);
     }
   }
 
   function touchEnd(e: GestureResponderEvent): void {
     const point = localOf(e);
     for (const touch of e.changedTouches) state.pointers.delete(touch.identifier);
+    cancelLongPressTimer();
+    if (dragSelectActive) {
+      if (state.pointers.size === 0) {
+        finishDragSelect();
+      }
+      return;
+    }
     if (state.pinch) {
       if (state.pointers.size < 2) {
         if (hasPendingPinch) {
@@ -1022,6 +1242,8 @@ export function createGridEngine(options: GridEngineOptions = {}) {
   }
 
   function touchCancel(e: GestureResponderEvent): void {
+    cancelLongPressTimer();
+    finishDragSelect();
     for (const touch of e.changedTouches) state.pointers.delete(touch.identifier);
     const wasPinching = state.pinch !== null || state.zoomSession?.kind === "gesture";
     hasPendingPinch = false;
@@ -1292,9 +1514,15 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     state.wheelTimer = 0;
     cancelIdleSweep();
     stopDemo();
+    cancelLongPressTimer();
+    stopDragSelectAutoScroll();
+    dragSelectActive = false;
     unsubTierReady?.();
     unsubTierReady = null;
     viewportRef = null;
+    if (activeViewerRectResolver === rectForGlobalIndex) {
+      activeViewerRectResolver = null;
+    }
   }
 
   function setZoomLevel(level: number, options?: { animate?: boolean }): void {
