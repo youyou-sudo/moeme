@@ -47,10 +47,15 @@ import { DAY_SIZE } from "../../grid/constants";
 import { engine, hudSignal, langSignal } from "../../grid/engine";
 import { strings } from "../../i18n";
 import {
-  saveSlotSaveFormat,
-  slotSaveFormatSignal,
   type SlotSaveFormat,
 } from "../../settings/store";
+import {
+  effectiveOverlayFormat,
+  foregroundAppSignal,
+  selectOverlayFormatWithHabit,
+} from "../../rules/store";
+import { selectionModeSignal } from "../../library/selection";
+import { SelectionTopBar } from "./SelectionBar";
 import {
   categoriesSignal,
   categoryLabel,
@@ -649,7 +654,11 @@ export function Header(props?: { showCategoryStrip?: boolean; overlay?: boolean 
                       color: token("m3-on-surface"),
                     }}
                   >
-                    {slotFormatLabel(slotSaveFormatSignal())}
+                    {(() => {
+                      const fmt = slotFormatLabel(effectiveOverlayFormat());
+                      const fg = foregroundAppSignal();
+                      return fg?.label ? `${fmt} · ${fg.label}` : fmt;
+                    })()}
                   </Text>
                   <Icon source={ARROW_DROP_DOWN} size={16} color="onSurfaceVariant" />
                 </View>
@@ -659,13 +668,13 @@ export function Header(props?: { showCategoryStrip?: boolean; overlay?: boolean 
                 <MenuItem
                   testID={"overlay-format-opt-" + opt.value}
                   label={opt.label}
-                  checked={slotSaveFormatSignal() === opt.value}
+                  checked={effectiveOverlayFormat() === opt.value}
                   leadingIcon={
-                    slotSaveFormatSignal() === opt.value
+                    effectiveOverlayFormat() === opt.value
                       ? <Icon source={CHECK} size={18} color="primary" />
                       : undefined
                   }
-                  onSelect={() => void saveSlotSaveFormat(opt.value)}
+                  onSelect={() => void selectOverlayFormatWithHabit(opt.value)}
                 />
               ))}
             </Menu>
@@ -698,16 +707,21 @@ export function Header(props?: { showCategoryStrip?: boolean; overlay?: boolean 
         backgroundColor: token("m3-surface-container-low"),
       }}
     >
-      {/* Row 1: Top App Bar with compact search pill next to theme toggle */}
-      <AppBar
-        testID="moemo-appbar"
-        variant="small"
-        containerColor="surfaceContainerLow"
-        title={strings(langSignal()).brand}
-      >
-        <SearchPill />
-        <ThemeToggleButton variant="text" size="small" />
-      </AppBar>
+      {/* Row 1: Top App Bar — replaced in-place by SelectionTopBar during multi-select */}
+      <If when={selectionModeSignal()}>
+        <SelectionTopBar />
+      </If>
+      <If when={!selectionModeSignal()}>
+        <AppBar
+          testID="moemo-appbar"
+          variant="small"
+          containerColor="surfaceContainerLow"
+          title={strings(langSignal()).brand}
+        >
+          <SearchPill />
+          <ThemeToggleButton variant="text" size="small" />
+        </AppBar>
+      </If>
 
       {/* Row 2: Horizontal quick-access controls + scroll-synced category thumbnail strip */}
       {showCategoryStrip ? <CategoryStrip position="top" /> : <Divider />}

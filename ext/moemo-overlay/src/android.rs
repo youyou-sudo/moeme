@@ -457,6 +457,68 @@ pub fn share_files(paths_json: &str) -> Result<String, String> {
     })
 }
 
+pub fn overlay_can_read_usage_stats() -> Result<bool, String> {
+    with_context("canReadUsageStats", "(Landroid/content/Context;)Z")
+}
+
+pub fn overlay_request_usage_stats_permission() -> Result<bool, String> {
+    with_context("requestUsageStatsPermission", "(Landroid/content/Context;)Z")
+}
+
+pub fn overlay_get_foreground_app() -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let raw = env
+            .call_static_method(
+                class,
+                "getForegroundApp",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&object)],
+            )
+            .map_err(|e| format!("overlay: getForegroundApp: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: getForegroundApp returned no object: {e}"))?;
+        if raw.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: getForegroundApp decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}
+
+pub fn overlay_list_installed_apps() -> Result<String, String> {
+    with_env(|env| {
+        let context = ndk_context::android_context();
+        let object = unsafe { JObject::from_raw(context.context().cast()) };
+        let class = app_class(env, &object)?;
+        let raw = env
+            .call_static_method(
+                class,
+                "listInstalledApps",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&object)],
+            )
+            .map_err(|e| format!("overlay: listInstalledApps: {e}"))?
+            .l()
+            .map_err(|e| format!("overlay: listInstalledApps returned no object: {e}"))?;
+        if raw.is_null() {
+            return Ok("[]".to_string());
+        }
+        let jstr = JString::from(raw);
+        let text: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("overlay: listInstalledApps decode: {e}"))?
+            .into();
+        Ok(text)
+    })
+}
+
 /// Downloads a remote `http(s)://` URL directly to `dest_path` via Android `HttpURLConnection`.
 pub fn download_url_to_file(url: &str, dest_path: &str) -> Result<u64, String> {
     with_env(|env| {

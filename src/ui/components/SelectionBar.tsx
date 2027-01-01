@@ -11,6 +11,7 @@ import {
   FOLDER,
   MORE_VERT,
   SHARE,
+  STAR,
 } from "nsh-m3/icons/outlined";
 import { langSignal } from "../../grid/engine";
 import { photos } from "../../grid/photos";
@@ -18,9 +19,11 @@ import { strings } from "../../i18n";
 import {
   deleteSelectedStickers,
   exitSelectionMode,
+  favoriteSelectedStickers,
   loadSelectedStickersToSlot,
   moveSelectedStickersToCategory,
   saveSelectedStickersToAlbum,
+  selectAllIndices,
   selectAllInRange,
   selectedCount,
   selectionBusySignal,
@@ -36,7 +39,11 @@ export function SelectionTopBar() {
   const handleSelectAll = () => {
     const detail = activeTabSignal() === "categories" ? categoryDetailSignal() : null;
     if (detail) {
-      selectAllInRange(detail.startIndex, detail.count);
+      if (detail.customIndices) {
+        selectAllIndices(detail.customIndices);
+      } else {
+        selectAllInRange(detail.startIndex, detail.count);
+      }
     } else {
       selectAllInRange(0, photos.length);
     }
@@ -50,12 +57,10 @@ export function SelectionTopBar() {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          height: 52,
+          height: 56,
           paddingLeft: 8,
           paddingRight: 12,
-          backgroundColor: token("m3-surface-container"),
-          borderBottomWidth: 1,
-          borderBottomColor: token("m3-outline-variant"),
+          backgroundColor: token("m3-surface-container-low"),
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -194,6 +199,14 @@ export function SelectionBottomBar() {
           accessibilityLabel={s().selLoadSlot}
           disabled={disabled()}
           onPress={() => void loadSelectedStickersToSlot()}
+        />
+        <BottomActionButton
+          testID="selection-action-favorite"
+          icon={STAR}
+          label={s().selFavorite}
+          accessibilityLabel={s().selFavorite}
+          disabled={disabled()}
+          onPress={() => void favoriteSelectedStickers()}
         />
         <BottomActionButton
           testID="selection-action-save"

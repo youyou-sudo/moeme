@@ -27,6 +27,7 @@ import {
   PHOTO_LIBRARY,
   SELL,
   SETTINGS,
+  TUNE,
 } from "nsh-m3/icons/outlined";
 import { PerformanceOverlay } from "../debug/PerformanceOverlay";
 import {
@@ -46,6 +47,7 @@ import {
   cancelArchivePassword,
   cancelImportCategoryPrompt,
   checkPendingSharedImages,
+  flushDeferredRecentUpdates,
   importBusySignal,
   importCategoryPromptSignal,
   importToastSignal,
@@ -58,10 +60,16 @@ import {
   persistSetting,
   pollSettingsVersionIfChanged,
   slotFolderSignal,
-  slotSaveFormatSignal,
   tabAnimationSignal,
   type TabAnimation,
 } from "../settings/store";
+import {
+  applyForegroundAppPayload,
+  applyPushedAppFormatRules,
+  effectiveOverlayFormat,
+  KEY_APP_FORMAT_RULES,
+  loadAppFormatRules,
+} from "../rules/store";
 import { CategoriesPage } from "./pages/CategoriesPage";
 import { DateHud } from "./components/DateHud";
 import { GestureHint } from "./components/GestureHint";
@@ -72,7 +80,6 @@ import { PhotoViewer } from "./components/PhotoViewer";
 import {
   SelectionBottomBar,
   SelectionMoreMenuOverlay,
-  SelectionTopBar,
 } from "./components/SelectionBar";
 import {
   beginDragSelection,
@@ -84,8 +91,14 @@ import {
   updateDragSelection,
 } from "../library/selection";
 import { PluginsPage } from "./pages/PluginsPage";
+import { RulesPage } from "./pages/RulesPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import { checkPendingSharedText, loadPluginsState, matchSharedTextPlugin } from "../plugins/store";
+import {
+  checkPendingSharedText,
+  hasPluginSources,
+  loadPluginsState,
+  matchSharedTextPlugin,
+} from "../plugins/store";
 import type { MoemoPlugin, PluginLaunchPayload } from "../plugins/types";
 import {
   activeTabSignal,
@@ -254,6 +267,7 @@ function toOpaqueHex(cssColor: string | undefined, fallback: string): string {
  */
 export function OverlaySurface() {
   engine.start();
+  void loadAppFormatRules();
   const panelVisibleSignal = signal(true);
 
   effect(() => {
@@ -289,7 +303,9 @@ export function OverlaySurface() {
   setPrimaryTileTapListener((photoIndex) => {
     const folder = slotFolderSignal().trim();
     if (!folder) return false;
-    void saveStickerToSlot(photoIndex, folder, slotSaveFormatSignal()).then((result) => {
+    void saveStickerToSlot(photoIndex, folder, effectiveOverlayFormat(), {
+      deferRecentRefresh: true,
+    }).then((result) => {
       if (!result || !snackbarRef) return;
       void snackbarRef.show({
         id: "slot-save",
@@ -301,9 +317,14 @@ export function OverlaySurface() {
     return true;
   });
 
+  const offForegroundApp = host.on("foreground_app", (payload) => {
+    applyForegroundAppPayload(payload);
+  });
+
   const offVisible = host.on("panel_visible", (payload) => {
     if (payload === true) {
       panelVisibleSignal.set(true);
+      void loadAppFormatRules();
       void pollSettingsVersionIfChanged(true, false).then(() => {
         pushPanelTheme();
       });
@@ -314,13 +335,19 @@ export function OverlaySurface() {
       addSheetOpenSignal.set(false);
       snackbarRef?.clear();
       closeViewer();
+      // Apply deferred "Recent" ordering only after the floating window closes.
+      void flushDeferredRecentUpdates();
     }
   });
   const offSettings = host.on("settings_changed", (payload) => {
     if (payload && typeof payload === "object") {
       const record = payload as Record<string, unknown>;
       if (typeof record.key === "string" && typeof record.value === "string") {
-        applyPushedSetting(record.key, record.value, true);
+        if (record.key === KEY_APP_FORMAT_RULES) {
+          applyPushedAppFormatRules(record.value);
+        } else {
+          applyPushedSetting(record.key, record.value, true);
+        }
       }
     }
   });
@@ -338,6 +365,7 @@ export function OverlaySurface() {
     }
   });
   cleanup(() => {
+    offForegroundApp();
     offVisible();
     offSettings();
     offOverlayBack();
@@ -685,7 +713,7 @@ export function ShareImagesSurface() {
 /** Material 3 adaptive breakpoints: <600 compact (bottom tabs), 600..839 collapsed rail, >=840 expanded rail. */
 const RAIL_BREAKPOINT = 600;
 const RAIL_EXPANDED_BREAKPOINT = 840;
-const TAB_ORDER: Record<TabId, number> = { home: 0, categories: 1, plugins: 2, settings: 3 };
+const TAB_ORDER: Record<TabId, number> = { home: 0, categories: 1, rules: 2, plugins: 3, settings: 4 };
 const TAB_TRANSITION_MS = 240;
 
 /** The whole app inside its Material 3 surface with adaptive bottom Tabs / left NavigationRail. */
@@ -708,10 +736,10 @@ export function Surface() {
   // Remount <Tabs> after seed/scheme changes (deferred one tick so ThemeProvider flushes)
   // while keeping normal tab switching mounted for native spring indicator animation.
   const tabsThemeTick = signal(0);
-  let lastThemeKey = `${effectiveSeedColor()}:${schemeSignal()}`;
+  let lastThemeKey = `${effectiveSeedColor()}:${schemeSignal()}:${hasPluginSources() ? 1 : 0}`;
   let remountTimer: ReturnType<typeof setTimeout> | undefined;
   effect(() => {
-    const key = `${effectiveSeedColor()}:${schemeSignal()}`;
+    const key = `${effectiveSeedColor()}:${schemeSignal()}:${hasPluginSources() ? 1 : 0}`;
     if (key === lastThemeKey) return;
     lastThemeKey = key;
     if (remountTimer !== undefined) {
@@ -734,9 +762,12 @@ export function Surface() {
   void loadPluginsState().then(() => {
     void checkPendingSharedText();
   });
+  void loadAppFormatRules();
   void checkPendingSharedImages();
   effect(() => {
     if (lifecycle() === "active") {
+      void pollSettingsVersionIfChanged(false, false);
+      void loadAppFormatRules();
       void checkPendingSharedImages();
       void checkPendingSharedText();
     }
@@ -887,6 +918,7 @@ export function Surface() {
   });
 
   setTileDragSelectHandlers({
+    isActive: () => selectionModeSignal(),
     onBegin: (globalIdx) => {
       if (viewerSignal() !== null || searchOpenSignal()) return false;
       return beginDragSelection(globalIdx);
@@ -926,7 +958,12 @@ export function Surface() {
       activeTabSignal.set("categories");
     }
   };
+  const handleSelectRules = () => {
+    exitSelectionMode();
+    activeTabSignal.set("rules");
+  };
   const handleSelectPlugins = () => {
+    exitSelectionMode();
     if (activeTabSignal() === "plugins") {
       closePluginSubPage();
     } else {
@@ -934,6 +971,7 @@ export function Surface() {
     }
   };
   const handleSelectSettings = () => {
+    exitSelectionMode();
     if (activeTabSignal() === "settings") {
       closeSettingsSubPage();
     } else {
@@ -941,73 +979,97 @@ export function Surface() {
     }
   };
 
-  const railDestinations = () => [
-    {
-      testID: "nav-home",
-      label: strings(langSignal()).tabHome,
-      icon: APPS,
-      selected: activeTabSignal() === "home",
-      onPress: handleSelectHome,
-    },
-    {
-      testID: "nav-categories",
-      label: strings(langSignal()).tabCategories,
-      icon: SELL,
-      selected: activeTabSignal() === "categories",
-      onPress: handleSelectCategories,
-    },
-    {
-      testID: "nav-plugins",
-      label: strings(langSignal()).tabPlugins,
-      icon: EXTENSION,
-      selected: activeTabSignal() === "plugins",
-      onPress: handleSelectPlugins,
-    },
-    {
+  const railDestinations = () => {
+    const items = [
+      {
+        testID: "nav-home",
+        label: strings(langSignal()).tabHome,
+        icon: APPS,
+        selected: activeTabSignal() === "home",
+        onPress: handleSelectHome,
+      },
+      {
+        testID: "nav-categories",
+        label: strings(langSignal()).tabCategories,
+        icon: SELL,
+        selected: activeTabSignal() === "categories",
+        onPress: handleSelectCategories,
+      },
+      {
+        testID: "nav-rules",
+        label: strings(langSignal()).tabRules,
+        icon: TUNE,
+        selected: activeTabSignal() === "rules",
+        onPress: handleSelectRules,
+      },
+    ];
+    if (hasPluginSources()) {
+      items.push({
+        testID: "nav-plugins",
+        label: strings(langSignal()).tabPlugins,
+        icon: EXTENSION,
+        selected: activeTabSignal() === "plugins",
+        onPress: handleSelectPlugins,
+      });
+    }
+    items.push({
       testID: "nav-settings",
       label: strings(langSignal()).tabSettings,
       icon: SETTINGS,
       selected: activeTabSignal() === "settings",
       onPress: handleSelectSettings,
-    },
-  ];
+    });
+    return items;
+  };
 
-  const renderBottomTabs = () => (
-    <Tabs
-      testID="moemo-navbar"
-      variant="primary"
-      accessibilityLabel={strings(langSignal()).navBarLabel}
-    >
-      <Tab
-        testID="nav-home"
-        label={strings(langSignal()).tabHome}
-        icon={<Icon source={APPS} size={22} />}
-        selected={activeTabSignal() === "home"}
-        onPress={handleSelectHome}
-      />
-      <Tab
-        testID="nav-categories"
-        label={strings(langSignal()).tabCategories}
-        icon={<Icon source={SELL} size={22} />}
-        selected={activeTabSignal() === "categories"}
-        onPress={handleSelectCategories}
-      />
-      <Tab
-        testID="nav-plugins"
-        label={strings(langSignal()).tabPlugins}
-        icon={<Icon source={EXTENSION} size={22} />}
-        selected={activeTabSignal() === "plugins"}
-        onPress={handleSelectPlugins}
-      />
-      <Tab
-        testID="nav-settings"
-        label={strings(langSignal()).tabSettings}
-        icon={<Icon source={SETTINGS} size={22} />}
-        selected={activeTabSignal() === "settings"}
-        onPress={handleSelectSettings}
-      />
-    </Tabs>
-  );
+  const renderBottomTabs = () => {
+    const showPlugins = hasPluginSources();
+    return (
+      <Tabs
+        testID="moemo-navbar"
+        variant="primary"
+        accessibilityLabel={strings(langSignal()).navBarLabel}
+      >
+        <Tab
+          testID="nav-home"
+          label={strings(langSignal()).tabHome}
+          icon={<Icon source={APPS} size={22} />}
+          selected={activeTabSignal() === "home"}
+          onPress={handleSelectHome}
+        />
+        <Tab
+          testID="nav-categories"
+          label={strings(langSignal()).tabCategories}
+          icon={<Icon source={SELL} size={22} />}
+          selected={activeTabSignal() === "categories"}
+          onPress={handleSelectCategories}
+        />
+        <Tab
+          testID="nav-rules"
+          label={strings(langSignal()).tabRules}
+          icon={<Icon source={TUNE} size={22} />}
+          selected={activeTabSignal() === "rules"}
+          onPress={handleSelectRules}
+        />
+        {showPlugins ? (
+          <Tab
+            testID="nav-plugins"
+            label={strings(langSignal()).tabPlugins}
+            icon={<Icon source={EXTENSION} size={22} />}
+            selected={activeTabSignal() === "plugins"}
+            onPress={handleSelectPlugins}
+          />
+        ) : null}
+        <Tab
+          testID="nav-settings"
+          label={strings(langSignal()).tabSettings}
+          icon={<Icon source={SETTINGS} size={22} />}
+          selected={activeTabSignal() === "settings"}
+          onPress={handleSelectSettings}
+        />
+      </Tabs>
+    );
+  };
 
   return (
     <View
@@ -1079,7 +1141,6 @@ export function Surface() {
 
         {/* Main content area */}
         <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
-        <SelectionTopBar />
         <View
           style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative", overflow: "hidden" }}
           onLayout={(e) => {
@@ -1118,6 +1179,22 @@ export function Surface() {
               }}
             >
               <CategoriesPage />
+            </View>
+          </If>
+
+          <If when={activeTabSignal() === "rules" || leavingTab() === "rules"}>
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+                flexDirection: "column",
+                ...tabLayerStyle("rules"),
+              }}
+            >
+              <RulesPage />
             </View>
           </If>
 

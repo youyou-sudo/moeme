@@ -1,17 +1,28 @@
-// Reusable iOS/Android-style side-push ("侧推") transition container for root <-> subpage navigation.
-// Pushing slides the subpage in from the right edge (opacity stays 1, no fade) while gently parallax-shifting
-// the root page to the left; popping reverses the motion and keeps the subpage mounted until it exits.
+// Reusable side-push ("侧推") transition container for root <-> subpage navigation,
+// powered by NSH 0.12.0 native UI-thread interruptible springs (`AnimatedValue.spring`)
+// and Android 14+ predictive back gesture scrubbing (`BackHandler.on("progress", ...)`).
 
-import { cleanup, effect, signal, token, View, type JSX } from "nsh";
+import {
+  cleanup,
+  createAnimatedValue,
+  effect,
+  signal,
+  token,
+  View,
+  type JSX,
+} from "nsh";
+import { BackHandler, type BackProgressEvent } from "nsh/mobile";
 import { chromeMs } from "../../motion/transitions";
 
-const PUSH_DURATION_MS = 260;
-const POP_DURATION_MS = 220;
 const ROOT_PARALLAX_RATIO = 0.28;
+const PUSH_SPRING = { stiffness: 380, damping: 34, mass: 1 };
+const POP_SPRING = { stiffness: 420, damping: 36, mass: 1 };
 
 export interface SubPagePushStackProps<T> {
   /** Active subpage descriptor/id, or `null` when showing the root page. */
   sub: () => T | null;
+  /** Optional guard controlling whether predictive back gestures scrub this stack. */
+  predictiveBackEnabled?: () => boolean;
   /** Root page element (kept mounted while a subpage is open to preserve scroll state). */
   renderRoot: () => JSX.Element;
   /** Subpage element rendered for a non-null `sub` value (retained briefly while popping out). */
@@ -22,40 +33,31 @@ export function SubPagePushStack<T>(props: SubPagePushStackProps<T>) {
   const initialSub = props.sub();
   const containerWidth = signal(360);
   const displayedSub = signal<T | null>(initialSub);
-  const animDir = signal<"idle" | "push" | "pop">("idle");
-  const animProgress = signal(1);
+  const transitioning = signal(false);
+  const scrimVisible = signal(false);
+
+  const subX = createAnimatedValue(initialSub !== null ? 0 : 360);
+  const rootX = createAnimatedValue(initialSub !== null ? -Math.round(360 * ROOT_PARALLAX_RATIO) : 0);
+  const scrimOpacity = createAnimatedValue(0);
+
   let prevSub: T | null = initialSub;
-  let rafId = 0;
+  let animEpoch = 0;
+  let predictiveActive = false;
 
-  const stopAnim = (): void => {
-    if (rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
-  };
+  const widthNow = (): number => Math.max(containerWidth() || 360, 1);
 
-  const runAnim = (dir: "push" | "pop", durationMs: number, onDone: () => void): void => {
-    const duration = chromeMs(durationMs);
-    if (duration <= 0) {
-      onDone();
-      return;
+  const finishSettled = (epoch: number, targetSub: T | null): void => {
+    if (epoch !== animEpoch) return;
+    transitioning.set(false);
+    scrimVisible.set(false);
+    scrimOpacity.set(0);
+    if (targetSub === null) {
+      displayedSub.set(null);
+      rootX.set(0);
+    } else {
+      subX.set(0);
+      rootX.set(-Math.round(widthNow() * ROOT_PARALLAX_RATIO));
     }
-    animDir.set(dir);
-    animProgress.set(0);
-    const startTime = Date.now();
-    const tick = (): void => {
-      const elapsed = Date.now() - startTime;
-      const raw = Math.min(1, Math.max(0, elapsed / duration));
-      const eased = 1 - Math.pow(1 - raw, 3);
-      animProgress.set(eased);
-      if (raw < 1) {
-        rafId = requestAnimationFrame(tick);
-      } else {
-        rafId = 0;
-        onDone();
-      }
-    };
-    rafId = requestAnimationFrame(tick);
   };
 
   effect(() => {
@@ -63,101 +65,115 @@ export function SubPagePushStack<T>(props: SubPagePushStackProps<T>) {
     if (next === prevSub) return;
     const from = prevSub;
     prevSub = next;
-    stopAnim();
+    const epoch = ++animEpoch;
+    const w = widthNow();
+    const reduced = chromeMs(240) <= 0;
 
     if (from === null && next !== null) {
-      // Push: root -> subpage
+      // Push: root -> subpage (interrupts any in-flight pop seamlessly without snapping)
+      const wasTransitioning = transitioning();
       displayedSub.set(next);
-      runAnim("push", PUSH_DURATION_MS, () => {
-        animProgress.set(1);
-        animDir.set("idle");
-      });
+      if (reduced) {
+        subX.set(0);
+        rootX.set(-Math.round(w * ROOT_PARALLAX_RATIO));
+        finishSettled(epoch, next);
+        return;
+      }
+      if (!wasTransitioning) {
+        subX.set(w);
+        rootX.set(0);
+      }
+      transitioning.set(true);
+      scrimVisible.set(true);
+      scrimOpacity.set(0.14);
+      void Promise.all([
+        subX.spring(0, PUSH_SPRING),
+        rootX.spring(-Math.round(w * ROOT_PARALLAX_RATIO), PUSH_SPRING),
+        scrimOpacity.timing(0, { duration: 180 }),
+      ]).then(() => finishSettled(epoch, next));
     } else if (from !== null && next === null) {
-      // Pop: subpage -> root (keep displayedSub mounted until exit completes)
-      runAnim("pop", POP_DURATION_MS, () => {
-        animProgress.set(1);
-        animDir.set("idle");
-        displayedSub.set(null);
-      });
+      // Pop: subpage -> root (continues smoothly from predictive-back progress or in-flight push)
+      const fromPredictive = predictiveActive;
+      predictiveActive = false;
+      if (reduced) {
+        subX.set(w);
+        rootX.set(0);
+        finishSettled(epoch, null);
+        return;
+      }
+      if (!transitioning() && !fromPredictive) {
+        subX.set(0);
+        rootX.set(-Math.round(w * ROOT_PARALLAX_RATIO));
+        scrimOpacity.set(0.14);
+      }
+      transitioning.set(true);
+      scrimVisible.set(true);
+      void Promise.all([
+        subX.spring(w, POP_SPRING),
+        rootX.spring(0, POP_SPRING),
+        scrimOpacity.timing(0, { duration: 160 }),
+      ]).then(() => finishSettled(epoch, null));
     } else if (next !== null) {
       // Direct subpage swap
       displayedSub.set(next);
-      animDir.set("idle");
-      animProgress.set(1);
+      subX.set(0);
+      rootX.set(-Math.round(w * ROOT_PARALLAX_RATIO));
+      finishSettled(epoch, next);
+    }
+  });
+
+  // Predictive back (Android 14+): scrub the subpage live with the system back gesture
+  // and spring back cleanly if the user cancels the swipe.
+  const offProgress = BackHandler.on("progress", (ev: BackProgressEvent) => {
+    const canScrub = props.predictiveBackEnabled
+      ? props.predictiveBackEnabled()
+      : props.sub() !== null;
+    if (!canScrub && !predictiveActive) return;
+    const w = widthNow();
+    const p = Math.max(0, Math.min(1, ev.progress || 0));
+
+    if (ev.phase === "start" || ev.phase === "move") {
+      if (!predictiveActive) {
+        predictiveActive = true;
+        animEpoch++;
+        void subX.stop();
+        void rootX.stop();
+        void scrimOpacity.stop();
+        transitioning.set(true);
+        scrimVisible.set(true);
+      }
+      const travel = p * 0.85;
+      subX.set(Math.round(w * travel));
+      rootX.set(-Math.round(w * ROOT_PARALLAX_RATIO * (1 - travel)));
+      scrimOpacity.set(0.14 * (1 - travel));
+    } else if (ev.phase === "cancel") {
+      if (!predictiveActive) return;
+      predictiveActive = false;
+      const epoch = ++animEpoch;
+      const current = props.sub();
+      if (current !== null) {
+        void Promise.all([
+          subX.spring(0, PUSH_SPRING),
+          rootX.spring(-Math.round(w * ROOT_PARALLAX_RATIO), PUSH_SPRING),
+          scrimOpacity.timing(0, { duration: 140 }),
+        ]).then(() => finishSettled(epoch, current));
+      }
+    } else if (ev.phase === "end") {
+      // Keep `predictiveActive = true` so the immediately following `BackHandler.on("press")`
+      // continues the pop spring seamlessly from the scrubbed position.
     }
   });
 
   cleanup(() => {
-    stopAnim();
+    animEpoch++;
+    predictiveActive = false;
+    offProgress();
+    void subX.stop();
+    void rootX.stop();
+    void scrimOpacity.stop();
   });
 
-  const rootLayerStyle = () => {
-    const dir = animDir();
-    const p = animProgress();
-    const subVal = displayedSub();
-    const w = Math.max(containerWidth() || 360, 1);
-
-    if (dir === "push" && p < 1) {
-      return {
-        transform: [{ translateX: -Math.round(w * ROOT_PARALLAX_RATIO * p) }],
-        pointerEvents: "none" as const,
-        zIndex: 1,
-      };
-    }
-    if (dir === "pop" && p < 1) {
-      return {
-        transform: [{ translateX: -Math.round(w * ROOT_PARALLAX_RATIO * (1 - p)) }],
-        pointerEvents: "auto" as const,
-        zIndex: 1,
-      };
-    }
-    if (subVal !== null) {
-      return {
-        transform: [{ translateX: -99999 }],
-        pointerEvents: "none" as const,
-        zIndex: 0,
-      };
-    }
-    return {
-      transform: [{ translateX: 0 }],
-      pointerEvents: "auto" as const,
-      zIndex: 1,
-    };
-  };
-
-  const scrimOpacity = () => {
-    const dir = animDir();
-    const p = animProgress();
-    if (dir === "push" && p < 1) return 0.14 * p;
-    if (dir === "pop" && p < 1) return 0.14 * (1 - p);
-    return 0;
-  };
-
-  const subLayerStyle = () => {
-    const dir = animDir();
-    const p = animProgress();
-    const w = Math.max(containerWidth() || 360, 1);
-
-    if (dir === "push" && p < 1) {
-      return {
-        transform: [{ translateX: Math.round(w * (1 - p)) }],
-        pointerEvents: "auto" as const,
-        zIndex: 2,
-      };
-    }
-    if (dir === "pop" && p < 1) {
-      return {
-        transform: [{ translateX: Math.round(w * p) }],
-        pointerEvents: "none" as const,
-        zIndex: 2,
-      };
-    }
-    return {
-      transform: [{ translateX: 0 }],
-      pointerEvents: "auto" as const,
-      zIndex: 2,
-    };
-  };
+  const rootHidden = () => displayedSub() !== null && !transitioning();
 
   return (
     <View
@@ -171,6 +187,11 @@ export function SubPagePushStack<T>(props: SubPagePushStackProps<T>) {
         const w = e.bounds.size.width;
         if (w > 0 && w !== containerWidth()) {
           containerWidth.set(w);
+          if (!transitioning() && displayedSub() === null) {
+            subX.set(w);
+          } else if (!transitioning() && displayedSub() !== null) {
+            rootX.set(-Math.round(w * ROOT_PARALLAX_RATIO));
+          }
         }
       }}
     >
@@ -184,14 +205,16 @@ export function SubPagePushStack<T>(props: SubPagePushStackProps<T>) {
           bottom: 0,
           flexDirection: "column",
           backgroundColor: token("m3-surface"),
-          ...rootLayerStyle(),
+          transform: [{ translateX: rootHidden() ? -99999 : rootX }],
+          pointerEvents: displayedSub() !== null && !transitioning() ? "none" : "auto",
+          zIndex: rootHidden() ? 0 : 1,
         }}
       >
         {props.renderRoot()}
       </View>
 
-      {/* Subtle dim scrim over the receding root layer during push/pop */}
-      <If when={scrimOpacity() > 0}>
+      {/* Subtle dim scrim over the receding root layer during push/pop/predictive-back */}
+      <If when={scrimVisible()}>
         <View
           style={{
             position: "absolute",
@@ -200,7 +223,7 @@ export function SubPagePushStack<T>(props: SubPagePushStackProps<T>) {
             right: 0,
             bottom: 0,
             backgroundColor: "#000000",
-            opacity: scrimOpacity(),
+            opacity: scrimOpacity,
             pointerEvents: "none",
             zIndex: 1,
           }}
@@ -218,7 +241,9 @@ export function SubPagePushStack<T>(props: SubPagePushStackProps<T>) {
             bottom: 0,
             flexDirection: "column",
             backgroundColor: token("m3-surface"),
-            ...subLayerStyle(),
+            transform: [{ translateX: subX }],
+            pointerEvents: props.sub() !== null ? "auto" : "none",
+            zIndex: 2,
           }}
         >
           {(() => {

@@ -32,6 +32,8 @@ export const KEY_FLOATING_SIZE = "floating_size";
 export const KEY_FLOATING_RADIUS = "floating_radius";
 export const KEY_FLOATING_ICON = "floating_icon";
 export const KEY_FLOATING_CLOSE_ON_OUTSIDE = "floating_close_on_outside";
+export const KEY_FLOATING_AUTO_SNAP_EDGE = "floating_auto_snap_edge";
+export const KEY_FLOATING_AUTO_HALF_HIDE = "floating_auto_half_hide";
 export const KEY_PERF_OVERLAY = "perf_overlay";
 export const KEY_SYNC_COLUMNS = "sync_columns";
 export const KEY_MAIN_ZOOM_LEVEL = "main_zoom_level";
@@ -90,6 +92,10 @@ function normalizeHexColor(raw: string | undefined): string | null {
 export const colorModeSignal = signal<ColorMode>("system");
 /** Whether tapping outside the floating panel closes it. */
 export const floatingCloseOnOutsideSignal = signal<boolean>(true);
+/** Whether releasing the floating ball automatically snaps it to the nearest screen edge. */
+export const floatingAutoSnapEdgeSignal = signal<boolean>(true);
+/** Whether the floating ball automatically slides halfway off the screen edge after idle. */
+export const floatingAutoHalfHideSignal = signal<boolean>(true);
 /** Whether grid column count is synchronized between the main app and the floating window. */
 export const syncColumnsSignal = signal<boolean>(true);
 /** Selected base folder whose `slot/` subfolder receives single-slot images tapped in the floating window. */
@@ -245,6 +251,24 @@ function applyRecord(
       const wantClose = record[KEY_FLOATING_CLOSE_ON_OUTSIDE] === "1";
       if (floatingCloseOnOutsideSignal() !== wantClose) {
         floatingCloseOnOutsideSignal.set(wantClose);
+      }
+    }
+    if (
+      record[KEY_FLOATING_AUTO_SNAP_EDGE] === "1"
+      || record[KEY_FLOATING_AUTO_SNAP_EDGE] === "0"
+    ) {
+      const wantSnap = record[KEY_FLOATING_AUTO_SNAP_EDGE] === "1";
+      if (floatingAutoSnapEdgeSignal() !== wantSnap) {
+        floatingAutoSnapEdgeSignal.set(wantSnap);
+      }
+    }
+    if (
+      record[KEY_FLOATING_AUTO_HALF_HIDE] === "1"
+      || record[KEY_FLOATING_AUTO_HALF_HIDE] === "0"
+    ) {
+      const wantHalfHide = record[KEY_FLOATING_AUTO_HALF_HIDE] === "1";
+      if (floatingAutoHalfHideSignal() !== wantHalfHide) {
+        floatingAutoHalfHideSignal.set(wantHalfHide);
       }
     }
     if (record[KEY_PERF_OVERLAY] === "1" || record[KEY_PERF_OVERLAY] === "0") {
@@ -461,6 +485,16 @@ export async function saveColorMode(
 export async function saveFloatingCloseOnOutside(enabled: boolean): Promise<void> {
   floatingCloseOnOutsideSignal.set(enabled);
   await persistSetting(KEY_FLOATING_CLOSE_ON_OUTSIDE, enabled ? "1" : "0");
+}
+
+export async function saveFloatingAutoSnapEdge(enabled: boolean): Promise<void> {
+  floatingAutoSnapEdgeSignal.set(enabled);
+  await persistSetting(KEY_FLOATING_AUTO_SNAP_EDGE, enabled ? "1" : "0");
+}
+
+export async function saveFloatingAutoHalfHide(enabled: boolean): Promise<void> {
+  floatingAutoHalfHideSignal.set(enabled);
+  await persistSetting(KEY_FLOATING_AUTO_HALF_HIDE, enabled ? "1" : "0");
 }
 
 export async function savePerfOverlay(enabled: boolean): Promise<void> {

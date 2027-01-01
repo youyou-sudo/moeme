@@ -96,6 +96,10 @@ internal class PanelContent(
         nsh?.send("panel_visible", visible)
     }
 
+    fun sendForegroundApp(appJson: String) {
+        nsh?.send("foreground_app", appJson)
+    }
+
     fun sendSettingsChanged(key: String, value: String) {
         nsh?.send("settings_changed", mapOf("key" to key, "value" to value))
     }

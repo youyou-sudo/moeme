@@ -149,6 +149,10 @@ internal class PanelController(
         progress = 0f
         velocity = 0f
         applyTransform()
+        val fgAppJson = AppRulesHelper.getForegroundAppJson(service)
+        if (fgAppJson.isNotEmpty()) {
+            content.sendForegroundApp(fgAppJson)
+        }
         content.sendVisible(true)
         animateTo(1f, OverlayMotion.OPEN_MS)
     }

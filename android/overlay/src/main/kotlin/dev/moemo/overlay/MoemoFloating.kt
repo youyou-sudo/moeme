@@ -189,6 +189,30 @@ object MoemoFloating {
         return MoemoShareProvider.shareFiles(context, pathsJson)
     }
 
+    /** Whether Usage Access permission (`PACKAGE_USAGE_STATS`) is granted. */
+    @JvmStatic
+    fun canReadUsageStats(context: Context): Boolean {
+        return AppRulesHelper.canReadUsageStats(context)
+    }
+
+    /** Opens Android Usage Access settings screen. */
+    @JvmStatic
+    fun requestUsageStatsPermission(context: Context): Boolean {
+        return AppRulesHelper.requestUsageStatsPermission(context)
+    }
+
+    /** Detects the current foreground app package & label as JSON (`""` if unavailable). */
+    @JvmStatic
+    fun getForegroundApp(context: Context): String {
+        return AppRulesHelper.getForegroundAppJson(context)
+    }
+
+    /** Lists installed launchable apps as a JSON array of `{ packageName, label }`. */
+    @JvmStatic
+    fun listInstalledApps(context: Context): String {
+        return AppRulesHelper.listInstalledAppsJson(context)
+    }
+
     /**
      * Streams a remote `http(s)://` media URL directly to `destPath` on disk in native Kotlin
      * (bypassing JS `ArrayBuffer` + QuickJS Base64 string encoding + multi-MB JSON IPC).

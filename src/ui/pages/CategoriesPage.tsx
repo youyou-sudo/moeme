@@ -17,10 +17,13 @@ import {
   SCHEDULE,
   STAR,
 } from "nsh-m3/icons/outlined";
-import { DAY_SIZE } from "../../grid/constants";
 import { langSignal } from "../../grid/engine";
-import { wallCountSignal } from "../../grid/photos";
 import { strings } from "../../i18n";
+import {
+  favoriteStickerIdsSignal,
+  recentStickerIdsSignal,
+  resolveStickerIndicesByIds,
+} from "../../library/store";
 import { CategoryDetailPage } from "./CategoryDetailPage";
 import { DragScroll } from "../components/DragScroll";
 import { SubPagePushStack } from "../components/SubPagePushStack";
@@ -29,14 +32,13 @@ import {
   categoryDetailSignal,
   categoryLabel,
   categoryThumbSrc,
-  importedTotalCountSignal,
   openCategoryDetail,
 } from "../state";
 
 export function CategoriesPage() {
   const quickItems = () => {
-    const total = wallCountSignal();
-    const imported = importedTotalCountSignal();
+    const favIndices = resolveStickerIndicesByIds(favoriteStickerIdsSignal());
+    const recentIndices = resolveStickerIndicesByIds(recentStickerIdsSignal());
     return [
       {
         id: "favorites",
@@ -44,7 +46,8 @@ export function CategoriesPage() {
         titleEn: "Favorites",
         label: strings(langSignal()).quickFavorites,
         startIndex: 0,
-        count: Math.min(total, 72),
+        count: favIndices.length,
+        customIndices: favIndices,
         icon: STAR,
       },
       {
@@ -53,7 +56,8 @@ export function CategoriesPage() {
         titleEn: "Recent",
         label: strings(langSignal()).quickRecent,
         startIndex: 0,
-        count: Math.min(total, Math.max(imported, 36)),
+        count: recentIndices.length,
+        customIndices: recentIndices,
         icon: SCHEDULE,
       },
     ];
@@ -102,6 +106,7 @@ export function CategoriesPage() {
                         titleEn: item.titleEn,
                         startIndex: item.startIndex,
                         count: item.count,
+                        customIndices: item.customIndices,
                       })
                     }
                     style={{ flex: 1 }}

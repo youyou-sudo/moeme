@@ -1982,6 +1982,48 @@ impl MediaLibrary {
         })
         .await
     }
+
+    /// Marks or unmarks one or more stickers as favorites without affecting their category.
+    pub async fn set_favorites(
+        sticker_ids: Vec<String>,
+        favorite: bool,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        run_blocking(move || {
+            let updated = db::set_favorites(&store, &sticker_ids, favorite)?;
+            if updated > 0 {
+                notify_library_changed(&store);
+            }
+            Ok(serde_json::json!({ "updated": updated }).to_string())
+        })
+        .await
+    }
+
+    /// Records a sticker fill usage in the Recent list (max 30, evicting oldest).
+    /// When `notify` is `false` (e.g., while the floating overlay is open), writes to SQLite
+    /// without bumping `library_rev` so the UI doesn't jump mid-session until `flush_library_changed`.
+    pub async fn record_recent_usage(
+        sticker_id: String,
+        notify: Option<bool>,
+    ) -> Result<String, String> {
+        let store = library_store()?.clone();
+        let should_notify = notify.unwrap_or(true);
+        run_blocking(move || {
+            let recent_ids = db::record_recent_usage(&store, &sticker_id, 30)?;
+            if should_notify {
+                notify_library_changed(&store);
+            }
+            Ok(serde_json::json!({ "recentIds": recent_ids }).to_string())
+        })
+        .await
+    }
+
+    /// Bumps the library revision so all surfaces reload deferred updates (e.g. Recent usage after overlay closes).
+    pub async fn flush_library_changed() -> Result<bool, String> {
+        let store = library_store()?.clone();
+        notify_library_changed(&store);
+        Ok(true)
+    }
 }
 
 fn save_bytes_to_downloads(

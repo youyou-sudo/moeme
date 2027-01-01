@@ -26,6 +26,7 @@ import {
   type SliderValue,
 } from "nsh-m3";
 import {
+  ADD,
   ADD_PHOTO_ALTERNATE,
   ANIMATION,
   ARROW_BACK,
@@ -35,7 +36,9 @@ import {
   CLOSE,
   COLORIZE,
   CONTRAST,
+  DELETE,
   DRIVE_FOLDER_UPLOAD,
+  EXTENSION,
   FORMAT_SIZE,
   GRID_VIEW,
   INFO,
@@ -53,6 +56,13 @@ import { debugSignal } from "../../debug/metrics";
 import { langSignal } from "../../grid/engine";
 import { strings } from "../../i18n";
 import {
+  addPluginSource,
+  pluginSourcesLoadingSignal,
+  pluginSourcesSignal,
+  refreshPluginSources,
+  removePluginSource,
+} from "../../plugins/store";
+import {
   libraryRevisionSignal,
   pickSlotFolder,
   refreshStorageStats,
@@ -62,6 +72,8 @@ import {
 import {
   colorModeSignal,
   customFontScaleSignal,
+  floatingAutoHalfHideSignal,
+  floatingAutoSnapEdgeSignal,
   floatingCloseOnOutsideSignal,
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
@@ -70,6 +82,8 @@ import {
   saveColorMode,
   saveCustomFontScale,
   saveCustomSeedColor,
+  saveFloatingAutoHalfHide,
+  saveFloatingAutoSnapEdge,
   saveFloatingCloseOnOutside,
   saveFontScaleMode,
   saveLang,
@@ -358,7 +372,6 @@ function FloatingSettingsSubPage() {
           <ListItem
             testID="settings-floating-item"
             headline={strings(langSignal()).floatingToggle}
-            supportingText={strings(langSignal()).floatingToggleDesc}
             leading={<Icon source={PICTURE_IN_PICTURE_MOBILE} size={22} color="primary" />}
             trailing={
               <Switch
@@ -372,9 +385,37 @@ function FloatingSettingsSubPage() {
             }
           />
           <ListItem
+            testID="settings-floating-auto-snap-item"
+            headline={strings(langSignal()).floatingAutoSnapEdge}
+            leading={<Icon source={TUNE} size={22} color="primary" />}
+            trailing={
+              <Switch
+                testID="settings-floating-auto-snap-switch"
+                checked={floatingAutoSnapEdgeSignal()}
+                icons
+                accessibilityLabel={strings(langSignal()).floatingAutoSnapEdge}
+                onChange={(e) => void saveFloatingAutoSnapEdge(e.checked)}
+              />
+            }
+          />
+          <ListItem
+            testID="settings-floating-auto-half-hide-item"
+            headline={strings(langSignal()).floatingAutoHalfHide}
+            leading={<Icon source={ANIMATION} size={22} color="secondary" />}
+            trailing={
+              <Switch
+                testID="settings-floating-auto-half-hide-switch"
+                checked={floatingAutoHalfHideSignal()}
+                disabled={!floatingAutoSnapEdgeSignal()}
+                icons
+                accessibilityLabel={strings(langSignal()).floatingAutoHalfHide}
+                onChange={(e) => void saveFloatingAutoHalfHide(e.checked)}
+              />
+            }
+          />
+          <ListItem
             testID="settings-floating-close-outside-item"
             headline={strings(langSignal()).floatingCloseOnOutside}
-            supportingText={strings(langSignal()).floatingCloseOnOutsideDesc}
             leading={<Icon source={CLOSE} size={22} color="secondary" />}
             trailing={
               <Switch
@@ -389,7 +430,6 @@ function FloatingSettingsSubPage() {
           <ListItem
             testID="settings-sync-columns-item"
             headline={strings(langSignal()).syncColumns}
-            supportingText={strings(langSignal()).syncColumnsDesc}
             leading={<Icon source={GRID_VIEW} size={22} color="primary" />}
             trailing={
               <Switch
@@ -624,16 +664,6 @@ function FloatingSettingsSubPage() {
                 </Button>
               </View>
             </View>
-            <Text
-              style={{
-                ...M3.typography("bodySmall"),
-                color: token("m3-on-surface-variant"),
-              }}
-            >
-              {floatingIconSignal() !== ""
-                ? strings(langSignal()).floatingIconCustomDesc
-                : strings(langSignal()).floatingIconDefaultDesc}
-            </Text>
           </View>
 
           <Divider />
@@ -1769,6 +1799,372 @@ function slotFormatDescription(fmt: SlotSaveFormat): string {
   }
 }
 
+const OPEN_SOURCE_DEPENDENCIES: readonly {
+  name: string;
+  roleZh: string;
+  roleEn: string;
+  license: string;
+}[] = [
+  {
+    name: "nsh (0.12.0)",
+    roleZh: "跨平台原生 UI 运行时与可打断动画引擎",
+    roleEn: "Cross-platform native UI runtime & interruptible motion",
+    license: "Apache-2.0",
+  },
+  {
+    name: "nsh-m3 (0.3.0)",
+    roleZh: "Material 3 Expressive UI 组件库",
+    roleEn: "Material 3 Expressive UI component library",
+    license: "MIT",
+  },
+  {
+    name: "Material Symbols (nsh-m3/icons)",
+    roleZh: "Google Material Symbols 矢量图标库",
+    roleEn: "Google Material Symbols vector icon set",
+    license: "Apache-2.0",
+  },
+  {
+    name: "rusqlite",
+    roleZh: "Rust SQLite 本地存储绑定",
+    roleEn: "Rust SQLite local storage bindings",
+    license: "MIT",
+  },
+  {
+    name: "serde / serde_json",
+    roleZh: "Rust 序列化与 JSON 解析框架",
+    roleEn: "Rust serialization & JSON framework",
+    license: "MIT / Apache-2.0",
+  },
+  {
+    name: "image / gif",
+    roleZh: "多格式静态图与 GIF 编解码",
+    roleEn: "Multi-format static image & GIF codecs",
+    license: "MIT / Apache-2.0",
+  },
+  {
+    name: "webp-animation / libwebp-sys2",
+    roleZh: "WebP 动图与缩略图编解码",
+    roleEn: "Animated WebP & thumbnail codecs",
+    license: "MIT / BSD-3-Clause",
+  },
+  {
+    name: "zip / sevenz-rust2 / unrar-rs",
+    roleZh: "ZIP / 7z / RAR 压缩包导入支持",
+    roleEn: "ZIP / 7z / RAR archive extraction",
+    license: "MIT / Apache-2.0",
+  },
+  {
+    name: "zenavif",
+    roleZh: "AVIF 图像解码支持",
+    roleEn: "AVIF image decoding",
+    license: "Apache-2.0 / MIT",
+  },
+];
+
+function PluginsSettingsSubPage() {
+  const addDialogOpen = signal(false);
+  const draftUrl = signal("");
+  const dialogError = signal("");
+  const submitting = signal(false);
+  const statusBanner = signal("");
+
+  const openAddDialog = (): void => {
+    draftUrl.set("");
+    dialogError.set("");
+    addDialogOpen.set(true);
+  };
+
+  const handleImportSource = async (): Promise<void> => {
+    if (submitting()) return;
+    const s = strings(langSignal());
+    const url = draftUrl().trim();
+    if (!/^https?:\/\/\S+/i.test(url)) {
+      dialogError.set(s.pluginSourceInvalid);
+      return;
+    }
+    submitting.set(true);
+    dialogError.set("");
+    try {
+      const res = await addPluginSource(url);
+      if (res.ok) {
+        addDialogOpen.set(false);
+        statusBanner.set(s.pluginSourceAdded);
+      } else {
+        dialogError.set(
+          res.error === "invalid_url"
+            ? s.pluginSourceInvalid
+            : s.pluginSourceFetchFailed(res.error ?? "unknown"),
+        );
+      }
+    } finally {
+      submitting.set(false);
+    }
+  };
+
+  const s = () => strings(langSignal());
+  const sources = () => pluginSourcesSignal();
+
+  return (
+    <View testID="settings-plugins-subpage" style={{ flex: 1, backgroundColor: token("m3-surface") }}>
+      <AppBar
+        testID="settings-plugins-appbar"
+        variant="small"
+        containerColor="surfaceContainerLow"
+        title={s().pluginsSettingsTitle}
+        navigation={
+          <IconButton
+            testID="settings-plugins-back"
+            variant="text"
+            size="small"
+            accessibilityLabel={s().backToSettings}
+            onPress={() => closeSettingsSubPage()}
+          >
+            <Icon source={ARROW_BACK} size={22} />
+          </IconButton>
+        }
+      >
+        <IconButton
+          testID="settings-plugins-add-source"
+          variant="text"
+          size="small"
+          accessibilityLabel={s().pluginSourceAddTitle}
+          onPress={openAddDialog}
+        >
+          <Icon source={ADD} size={22} />
+        </IconButton>
+      </AppBar>
+      <Divider />
+
+      <DragScroll
+        style={{ flex: 1, backgroundColor: token("m3-surface") }}
+        contentStyle={{ padding: 16, gap: 14, paddingBottom: 28 }}
+      >
+        <If when={statusBanner() !== ""}>
+          <Text
+            style={{
+              ...M3.typography("bodySmall"),
+              color: token("m3-primary"),
+            }}
+          >
+            {statusBanner()}
+          </Text>
+        </If>
+
+        <If when={sources().length === 0}>
+          <Card
+            variant="outlined"
+            shape="large"
+            containerColor="surfaceContainerLowest"
+            style={{ padding: 24, alignItems: "center", gap: 10 }}
+          >
+            <Icon source={EXTENSION} size={32} color="onSurfaceVariant" />
+            <Text
+              style={{
+                ...M3.typography("bodyMedium"),
+                color: token("m3-on-surface-variant"),
+                textAlign: "center",
+              }}
+            >
+              {s().pluginSourcesEmpty}
+            </Text>
+          </Card>
+        </If>
+
+        <If when={sources().length > 0}>
+          <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+            <Button
+              testID="settings-plugins-refresh-all"
+              variant="tonal"
+              size="extraSmall"
+              shape="round"
+              disabled={pluginSourcesLoadingSignal()}
+              onPress={() => void refreshPluginSources()}
+            >
+              <Text style={M3.typography("labelMediumEmphasized")}>
+                {s().pluginSourceRefresh}
+              </Text>
+            </Button>
+          </View>
+          <List variant="segmented">
+            {sources().map((src) => (
+              <ListItem
+                headline={src.name || src.url}
+                supportingText={
+                  src.error
+                    ? s().pluginSourceFetchFailed(src.error)
+                    : src.name
+                      ? `${src.url}`
+                      : `${src.pluginCount ?? 0}`
+                }
+                leading={<Icon source={EXTENSION} size={20} color="primary" />}
+                trailing={
+                  <IconButton
+                    variant="text"
+                    size="small"
+                    accessibilityLabel={s().pluginSourceRemove}
+                    onPress={() => removePluginSource(src.url)}
+                  >
+                    <Icon source={DELETE} size={20} color="error" />
+                  </IconButton>
+                }
+              />
+            ))}
+          </List>
+        </If>
+      </DragScroll>
+
+      {/* Modal dialog for importing a plugin source URL */}
+      <Dialog
+        testID="settings-plugins-add-dialog"
+        open={addDialogOpen()}
+        title={s().pluginSourceAddTitle}
+        icon={<Icon source={EXTENSION} size={24} color="primary" />}
+        onDismiss={() => {
+          if (!submitting()) addDialogOpen.set(false);
+        }}
+        actions={
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button
+              testID="settings-plugins-dialog-cancel"
+              variant="text"
+              size="small"
+              disabled={submitting()}
+              onPress={() => addDialogOpen.set(false)}
+            >
+              <Text style={M3.typography("labelLarge")}>{s().pluginSourceCancel}</Text>
+            </Button>
+            <Button
+              testID="settings-plugins-dialog-import"
+              variant="filled"
+              size="small"
+              disabled={submitting() || draftUrl().trim().length === 0}
+              onPress={() => void handleImportSource()}
+            >
+              <Text style={M3.typography("labelLarge")}>{s().pluginSourceImport}</Text>
+            </Button>
+          </View>
+        }
+      >
+        <View style={{ gap: 10, width: "100%" }}>
+          <TextField
+            testID="settings-plugins-url-input"
+            variant="outlined"
+            size="compact"
+            label={s().pluginSourceUrlLabel}
+            placeholder={s().pluginSourceUrlPlaceholder}
+            value={draftUrl()}
+            onChange={(e) => {
+              draftUrl.set(e.value);
+              if (dialogError()) dialogError.set("");
+            }}
+          />
+          <If when={dialogError() !== ""}>
+            <Text
+              style={{
+                ...M3.typography("bodySmall"),
+                color: token("m3-error"),
+              }}
+            >
+              {dialogError()}
+            </Text>
+          </If>
+        </View>
+      </Dialog>
+    </View>
+  );
+}
+
+function AboutSettingsSubPage() {
+  const lang = () => langSignal();
+  const s = () => strings(lang());
+
+  return (
+    <View testID="settings-about-subpage" style={{ flex: 1, backgroundColor: token("m3-surface") }}>
+      <AppBar
+        testID="settings-about-appbar"
+        variant="small"
+        containerColor="surfaceContainerLow"
+        title={s().aboutTitle}
+        navigation={
+          <IconButton
+            testID="settings-about-back"
+            variant="text"
+            size="small"
+            accessibilityLabel={s().backToSettings}
+            onPress={() => closeSettingsSubPage()}
+          >
+            <Icon source={ARROW_BACK} size={22} />
+          </IconButton>
+        }
+      >
+        <ThemeToggleButton variant="text" size="small" />
+      </AppBar>
+      <Divider />
+
+      <DragScroll
+        style={{ flex: 1, backgroundColor: token("m3-surface") }}
+        contentStyle={{ padding: 16, gap: 16, paddingBottom: 28 }}
+      >
+        <List variant="segmented">
+          <ListItem
+            testID="settings-about-author"
+            headline={s().aboutAuthor}
+            trailing={
+              <Text style={{ ...M3.typography("bodyMedium"), color: token("m3-on-surface-variant") }}>
+                youyou-sudo
+              </Text>
+            }
+          />
+          <ListItem
+            testID="settings-about-version"
+            headline={s().aboutVersion}
+            trailing={
+              <Text
+                style={{
+                  ...M3.typography("bodyMedium"),
+                  color: token("m3-on-surface-variant"),
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                1.3.1
+              </Text>
+            }
+          />
+        </List>
+
+        <View style={{ gap: 10 }}>
+          <Text
+            style={{
+              ...M3.typography("titleSmall"),
+              color: token("m3-on-surface-variant"),
+            }}
+          >
+            {s().aboutLicensesSection}
+          </Text>
+          <List variant="segmented">
+            {OPEN_SOURCE_DEPENDENCIES.map((dep) => (
+              <ListItem
+                headline={dep.name}
+                supportingText={lang() === "zh" ? dep.roleZh : dep.roleEn}
+                trailing={
+                  <Text
+                    style={{
+                      ...M3.typography("labelMedium"),
+                      color: token("m3-primary"),
+                    }}
+                  >
+                    {dep.license}
+                  </Text>
+                }
+              />
+            ))}
+          </List>
+        </View>
+      </DragScroll>
+    </View>
+  );
+}
+
 export function SettingsPage() {
   const showFloatingSettings = platform.os === "android";
   const slotPickerBusy = signal(false);
@@ -1816,6 +2212,10 @@ export function SettingsPage() {
             return <StorageSettingsSubPage />;
           case "floating":
             return <FloatingSettingsSubPage />;
+          case "plugins":
+            return <PluginsSettingsSubPage />;
+          case "about":
+            return <AboutSettingsSubPage />;
         }
       }}
       renderRoot={() => (
@@ -2005,6 +2405,29 @@ export function SettingsPage() {
               </View>
             </If>
 
+            {/* Plugins sources entry -> opens PluginsSettingsSubPage */}
+            <View style={{ gap: 10 }}>
+              <Text
+                style={{
+                  ...M3.typography("titleSmall"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {strings(langSignal()).pluginsSettingsTitle}
+              </Text>
+              <List variant="segmented">
+                <ListItem
+                  testID="settings-plugins-entry"
+                  headline={strings(langSignal()).pluginsSettingsTitle}
+                  supportingText={strings(langSignal()).pluginsSettingsDesc}
+                  leading={<Icon source={EXTENSION} size={22} color="primary" />}
+                  trailing={<Icon source={CHEVRON_RIGHT} size={20} color="onSurfaceVariant" />}
+                  interactive
+                  onPress={() => openSettingsSubPage("plugins")}
+                />
+              </List>
+            </View>
+
             {/* Grid & Diagnostics */}
             <View style={{ gap: 10 }}>
               <Text
@@ -2045,9 +2468,13 @@ export function SettingsPage() {
               </Text>
               <List variant="segmented">
                 <ListItem
+                  testID="settings-about-entry"
                   headline="moemo v1.3.1"
                   supportingText={strings(langSignal()).aboutDesc}
                   leading={<Icon source={INFO} size={22} color="onSurfaceVariant" />}
+                  trailing={<Icon source={CHEVRON_RIGHT} size={20} color="onSurfaceVariant" />}
+                  interactive
+                  onPress={() => openSettingsSubPage("about")}
                 />
               </List>
             </View>

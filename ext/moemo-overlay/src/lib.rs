@@ -146,6 +146,54 @@ impl Overlay {
             desktop_db::settings_version()
         }
     }
+
+    /// Whether Usage Access permission (`PACKAGE_USAGE_STATS`) is granted on Android.
+    pub async fn can_read_usage_stats() -> Result<bool, String> {
+        #[cfg(target_os = "android")]
+        {
+            android::overlay_can_read_usage_stats()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(false)
+        }
+    }
+
+    /// Opens Android Usage Access settings screen.
+    pub async fn request_usage_stats_permission() -> Result<bool, String> {
+        #[cfg(target_os = "android")]
+        {
+            android::overlay_request_usage_stats_permission()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(false)
+        }
+    }
+
+    /// Returns the current foreground app (`{"packageName","label"}` JSON) or `""`.
+    pub async fn get_foreground_app() -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            android::overlay_get_foreground_app()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(String::new())
+        }
+    }
+
+    /// Lists installed launchable apps as a JSON array of `{"packageName","label"}`.
+    pub async fn list_installed_apps() -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            android::overlay_list_installed_apps()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok("[]".to_string())
+        }
+    }
 }
 
 /// Exported to TSX as `moemo-overlay`.

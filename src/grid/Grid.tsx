@@ -169,9 +169,20 @@ const FOCAL_PARKED_STYLE: ImageStyle = {
   transform: [{ translateX: -9999 }, { translateY: -9999 }],
 };
 
+function resolveMappedIndex(
+  localIndex: number,
+  offset: number,
+  indexMap?: readonly number[],
+): number {
+  if (indexMap !== undefined) {
+    return localIndex >= 0 && localIndex < indexMap.length ? indexMap[localIndex] : -1;
+  }
+  return localIndex + offset;
+}
+
 /** The focal photograph's style, positioned and scaled purely on the compositor. */
-function focalStyle(focal: Focal, offset: number): ImageStyle {
-  const photoIndex = focal.index + offset;
+function focalStyle(focal: Focal, offset: number, indexMap?: readonly number[]): ImageStyle {
+  const photoIndex = resolveMappedIndex(focal.index, offset, indexMap);
   const photo = photos[photoIndex];
   const size = photo ? sizes[photo.sourceId] : undefined;
   if (!photo || !size || !size.width || !size.height || focal.w <= 0 || focal.h <= 0) {
@@ -282,9 +293,13 @@ export interface PooledSlot {
  * Per-plane tile slot pool partitioned by `SlotKind` (`"a"` / `"i"` / `"f"`) with
  * zero-flash ready-tier binding, per-frame upgrade budgeting, and sourceId-accurate LRU refCounts.
  */
-export function createSlotPool(offset = 0) {
+export function createSlotPool(offset = 0, getIndexMap?: () => readonly number[] | undefined) {
   let slots: PooledSlot[] = [];
   let nextId = 0;
+
+  function photoIndexFor(localIndex: number): number {
+    return resolveMappedIndex(localIndex, offset, getIndexMap?.());
+  }
 
   function releaseSlot(slot: PooledSlot): void {
     if (slot.heldSource >= 0) {
@@ -309,7 +324,7 @@ export function createSlotPool(offset = 0) {
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
         const inc = incoming[i];
-        const photoIndex = inc.index + offset;
+        const photoIndex = photoIndexFor(inc.index);
         if (
           slot.tile !== inc
           || slot.kind !== kindForPhoto(photoIndex)
@@ -344,12 +359,12 @@ export function createSlotPool(offset = 0) {
       const slot = slots[i];
       const candidate = slot.tile !== null ? incomingMap.get(slot.tile.key) : undefined;
       const match =
-        candidate !== undefined && kindForPhoto(candidate.index + offset) === slot.kind
+        candidate !== undefined && kindForPhoto(photoIndexFor(candidate.index)) === slot.kind
           ? candidate
           : undefined;
       if (match !== undefined) {
         seen.add(match.key);
-        const photoIndex = match.index + offset;
+        const photoIndex = photoIndexFor(match.index);
         const srcId = sourceIdOf(photoIndex);
         const readyTier = resolveReadyTier(photoIndex, desiredTier, true);
         let nextTier = slot.tier;
@@ -391,7 +406,7 @@ export function createSlotPool(offset = 0) {
     for (let i = 0; i < incoming.length; i++) {
       const tile = incoming[i];
       if (seen.has(tile.key)) continue;
-      const photoIndex = tile.index + offset;
+      const photoIndex = photoIndexFor(tile.index);
       const kind = kindForPhoto(photoIndex);
       const srcId = sourceIdOf(photoIndex);
       const readyTier = resolveReadyTier(photoIndex, desiredTier, true);
@@ -492,10 +507,10 @@ export function createSlotPool(offset = 0) {
  * `scroll >= H`, causing `ImageBox.invalidateDrawable` to stop animations below the first screen). */
 const tileBoxStyleCache = new WeakMap<Tile, ViewStyle>();
 
-function tileBoxStyle(tile: Tile, offset: number): ViewStyle {
-  let base = tileBoxStyleCache.get(tile);
+function tileBoxStyle(tile: Tile, offset: number, indexMap?: readonly number[]): ViewStyle {
+  let base = indexMap === undefined ? tileBoxStyleCache.get(tile) : undefined;
   if (base === undefined) {
-    const photoIndex = tile.index + offset;
+    const photoIndex = resolveMappedIndex(tile.index, offset, indexMap);
     const photo = photos[photoIndex];
     const size = photo ? sizes[photo.sourceId] : undefined;
     if (!photo || !size || !size.width || !size.height || tile.width <= 0 || tile.height <= 0) {
@@ -514,7 +529,7 @@ function tileBoxStyle(tile: Tile, offset: number): ViewStyle {
       overflow: "hidden",
       transform: [{ translateX: tile.left }, { translateY: tile.top }],
     };
-    tileBoxStyleCache.set(tile, base);
+    if (indexMap === undefined) tileBoxStyleCache.set(tile, base);
   }
   return base;
 }
@@ -548,10 +563,15 @@ function parkedImageStyle(width: number, height: number): ImageStyle {
  * `PlaneView` `[0,0,W,H]` clipping when scrolled/scaled). */
 const staticTileStyleCache = new WeakMap<Tile, ImageStyle>();
 
-function staticTileImageStyle(tile: Tile, offset: number, opacity: number): ImageStyle {
-  let base = staticTileStyleCache.get(tile);
+function staticTileImageStyle(
+  tile: Tile,
+  offset: number,
+  opacity: number,
+  indexMap?: readonly number[],
+): ImageStyle {
+  let base = indexMap === undefined ? staticTileStyleCache.get(tile) : undefined;
   if (base === undefined) {
-    const photoIndex = tile.index + offset;
+    const photoIndex = resolveMappedIndex(tile.index, offset, indexMap);
     const photo = photos[photoIndex];
     const size = photo ? sizes[photo.sourceId] : undefined;
     if (!photo || !size || !size.width || !size.height || tile.width <= 0 || tile.height <= 0) {
@@ -568,7 +588,7 @@ function staticTileImageStyle(tile: Tile, offset: number, opacity: number): Imag
       objectFit: "cover",
       objectPosition: positionOf(photoIndex, photo),
     };
-    staticTileStyleCache.set(tile, base);
+    if (indexMap === undefined) staticTileStyleCache.set(tile, base);
   }
   if (opacity >= 0.995) return base;
   const alpha = opacity <= 0.005 ? 0 : Math.round(opacity * 64) / 64;
@@ -667,8 +687,12 @@ function tileImageStyle(
   return style;
 }
 
-function slotPhotoIndex(slot: PooledSlot, offset: number): number {
-  return slot.tile ? slot.tile.index + offset : slot.lastIndex;
+function slotPhotoIndex(
+  slot: PooledSlot,
+  offset: number,
+  indexMap?: readonly number[],
+): number {
+  return slot.tile ? resolveMappedIndex(slot.tile.index, offset, indexMap) : slot.lastIndex;
 }
 
 function failedTileStyle(slot: PooledSlot, opacity: number): ViewStyle {
@@ -708,12 +732,13 @@ function TileView(props: {
   visible: boolean;
   alternate: boolean;
   offset: number;
+  indexMap?: readonly number[];
   active: () => boolean;
 }) {
   const kind = props.slot.kind;
   const index = () => {
     tierReadySignal();
-    return slotPhotoIndex(props.slot, props.offset);
+    return slotPhotoIndex(props.slot, props.offset, props.indexMap);
   };
   if (kind === "f") {
     return <View style={failedTileStyle(props.slot, props.opacity)} />;
@@ -726,7 +751,7 @@ function TileView(props: {
         fadeDuration={0}
         style={
           props.slot.tile
-            ? staticTileImageStyle(props.slot.tile, props.offset, props.opacity)
+            ? staticTileImageStyle(props.slot.tile, props.offset, props.opacity, props.indexMap)
             : parkedImageStyle(props.slot.lastWidth, props.slot.lastHeight)
         }
       />
@@ -736,7 +761,7 @@ function TileView(props: {
     <View
       style={
         props.slot.tile
-          ? tileBoxStyle(props.slot.tile, props.offset)
+          ? tileBoxStyle(props.slot.tile, props.offset, props.indexMap)
           : parkedStyle(props.slot.lastWidth, props.slot.lastHeight)
       }
     >
@@ -774,9 +799,10 @@ function PlaneView(props: {
   plane: Plane;
   frame: () => Frame;
   offset: number;
+  indexMap?: readonly number[];
   active: () => boolean;
 }) {
-  const pool = createSlotPool(props.offset);
+  const pool = createSlotPool(props.offset, () => props.indexMap);
   cleanup(() => pool.releaseAll());
 
   const tx = makeChannel(0);
@@ -832,6 +858,7 @@ function PlaneView(props: {
               visible={props.plane.opacity > 0.005}
               alternate={props.frame().morphing && props.plane.opacity < 0.995}
               offset={props.offset}
+              indexMap={props.indexMap}
               active={props.active}
             />
           )}
@@ -843,7 +870,7 @@ function PlaneView(props: {
 
 /** The anchored photograph during active pinch morphing, bound to a static ready tier so
  * unmounting FocalView on pinch settle never shares or stops a tile's AnimatedImageDrawable. */
-function FocalView(props: { focal: Focal; offset: number }) {
+function FocalView(props: { focal: Focal; offset: number; indexMap?: readonly number[] }) {
   let heldSource = -1;
   let heldTier = -1;
   cleanup(() => {
@@ -852,7 +879,7 @@ function FocalView(props: { focal: Focal; offset: number }) {
 
   function resolveFocalTier(focal: Focal): number {
     tierReadySignal();
-    const photoIndex = focal.index + props.offset;
+    const photoIndex = resolveMappedIndex(focal.index, props.offset, props.indexMap);
     const srcId = sourceIdOf(photoIndex);
     const desired = focal.w >= 240 ? 0 : focal.w >= 100 ? 1 : focal.w >= 60 ? 2 : 3;
     const ready = resolveReadyTier(photoIndex, desired, true);
@@ -867,10 +894,10 @@ function FocalView(props: { focal: Focal; offset: number }) {
 
   return (
     <Image
-      src={srcFor(props.focal.index + props.offset, resolveFocalTier(props.focal), false)}
-      placeholder={placeholderFor(props.focal.index + props.offset)}
+      src={srcFor(resolveMappedIndex(props.focal.index, props.offset, props.indexMap), resolveFocalTier(props.focal), false)}
+      placeholder={placeholderFor(resolveMappedIndex(props.focal.index, props.offset, props.indexMap))}
       fadeDuration={0}
-      style={focalStyle(props.focal, props.offset)}
+      style={focalStyle(props.focal, props.offset, props.indexMap)}
     />
   );
 }
@@ -894,7 +921,7 @@ function RingView(props: { ring: Ring }) {
 }
 
 /** The mosaic: every plane, then the anchored photograph, then the ring. */
-export function Grid(props: { frame?: () => Frame; offset?: number; active?: () => boolean } = {}) {
+export function Grid(props: { frame?: () => Frame; offset?: number; indexMap?: readonly number[]; active?: () => boolean } = {}) {
   const getFrame = props.frame ?? frameSignal;
   const offset = props.offset ?? 0;
   const isActive = props.active ?? (() => true);
@@ -902,11 +929,11 @@ export function Grid(props: { frame?: () => Frame; offset?: number; active?: () 
     <View style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, overflow: "hidden" }}>
       <Each of={getFrame().planes} key={(plane: Plane) => plane.key}>
         {(plane: () => Plane) => (
-          <PlaneView plane={plane()} frame={getFrame} offset={offset} active={isActive} />
+          <PlaneView plane={plane()} frame={getFrame} offset={offset} indexMap={props.indexMap} active={isActive} />
         )}
       </Each>
       <If when={getFrame().focal}>
-        {(focal) => <FocalView focal={focal()} offset={offset} />}
+        {(focal) => <FocalView focal={focal()} offset={offset} indexMap={props.indexMap} />}
       </If>
       <If when={getFrame().ring}>
         {(ring) => <RingView ring={ring()} />}
@@ -926,7 +953,8 @@ export function Grid(props: { frame?: () => Frame; offset?: number; active?: () 
             {(rect: () => Rect) => {
               const selected = () => {
                 selectedStickerIdsSignal();
-                return isPhotoSelected(rect().index + offset);
+                const globalIdx = resolveMappedIndex(rect().index, offset, props.indexMap);
+                return globalIdx >= 0 && isPhotoSelected(globalIdx);
               };
               const badgeSize = () => Math.max(18, Math.min(24, Math.round(rect().w * 0.24)));
               return (

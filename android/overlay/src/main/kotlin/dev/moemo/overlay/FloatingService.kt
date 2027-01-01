@@ -129,6 +129,10 @@ class FloatingService : Service() {
         }
         root.addView(ball, FrameLayout.LayoutParams(metrics.windowPx, metrics.windowPx))
         ball.applyLook(appearanceRadiusPct, appearanceIconPath)
+        val settingsDb = SettingsDb.get(this)
+        val autoSnapEdge = settingsDb.getString(KEY_AUTO_SNAP_EDGE) != "0"
+        val autoHalfHide = settingsDb.getString(KEY_AUTO_HALF_HIDE) != "0"
+        ball.applyBehavior(autoSnapEdge, autoHalfHide)
         windowManager.addView(root, params)
         ball.restoreInitial()
         panel = PanelController(this, windowManager, params)
@@ -173,6 +177,12 @@ class FloatingService : Service() {
     /** Pushes a persisted setting update to the live overlay NshView so theme & columns stay synced. */
     internal fun notifySettingsChanged(key: String, value: String) {
         mainHandler.post {
+            if (::ball.isInitialized && (key == KEY_AUTO_SNAP_EDGE || key == KEY_AUTO_HALF_HIDE)) {
+                val settingsDb = SettingsDb.get(this)
+                val autoSnapEdge = if (key == KEY_AUTO_SNAP_EDGE) value != "0" else settingsDb.getString(KEY_AUTO_SNAP_EDGE) != "0"
+                val autoHalfHide = if (key == KEY_AUTO_HALF_HIDE) value != "0" else settingsDb.getString(KEY_AUTO_HALF_HIDE) != "0"
+                ball.applyBehavior(autoSnapEdge, autoHalfHide)
+            }
             if (::panel.isInitialized) {
                 panel.notifySettingsChanged(key, value)
             }
@@ -299,6 +309,8 @@ class FloatingService : Service() {
         const val KEY_SIZE_DP = "ball_size_dp"
         const val KEY_RADIUS_PCT = "ball_radius_pct"
         const val KEY_ICON_PATH = "ball_icon_path"
+        const val KEY_AUTO_SNAP_EDGE = "floating_auto_snap_edge"
+        const val KEY_AUTO_HALF_HIDE = "floating_auto_half_hide"
         const val DEFAULT_RADIUS_PCT = 100f
 
         /** The live service, so configure can repaint a running ball. */

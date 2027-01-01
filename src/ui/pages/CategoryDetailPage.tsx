@@ -9,8 +9,16 @@ import { createGridEngine, langSignal, viewerSignal } from "../../grid/engine";
 import { Grid } from "../../grid/Grid";
 import { photos, wallCountSignal } from "../../grid/photos";
 import { strings } from "../../i18n";
-import { libraryRevisionSignal, type ImportTargetCategory } from "../../library/store";
+import {
+  favoriteStickerIdsSignal,
+  libraryRevisionSignal,
+  recentStickerIdsSignal,
+  resolveStickerIndicesByIds,
+  type ImportTargetCategory,
+} from "../../library/store";
+import { selectionModeSignal } from "../../library/selection";
 import { ImportFabMenu } from "../components/ImportDialogs";
+import { SelectionTopBar } from "../components/SelectionBar";
 import {
   activeTabSignal,
   categoryDetailSignal,
@@ -29,6 +37,17 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
 
   const computeSlice = () => {
     const t = currentTarget();
+    if (t.id === "favorites") {
+      const indices = resolveStickerIndicesByIds(favoriteStickerIdsSignal());
+      return { start: 0, total: indices.length, indexMap: indices };
+    }
+    if (t.id === "recent") {
+      const indices = resolveStickerIndicesByIds(recentStickerIdsSignal());
+      return { start: 0, total: indices.length, indexMap: indices };
+    }
+    if (t.customIndices !== undefined) {
+      return { start: 0, total: t.customIndices.length, indexMap: t.customIndices };
+    }
     const wallLimit = Math.max(photos.length, wallCountSignal());
     const s =
       t.count <= 0 || wallLimit <= 0
@@ -38,14 +57,15 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
       t.count <= 0 || wallLimit <= 0
         ? 0
         : Math.max(0, Math.min(t.count, wallLimit - s));
-    return { start: s, total: c };
+    return { start: s, total: c, indexMap: undefined as readonly number[] | undefined };
   };
   const initial = computeSlice();
 
-  // Dedicated instance of Home's exact pinch-to-zoom grid engine, scoped to [start, start + total).
+  // Dedicated instance of Home's exact pinch-to-zoom grid engine, scoped to [start, start + total) or custom indexMap.
   const wall = createGridEngine({
     startIndex: initial.start,
     count: initial.total,
+    indexMap: () => computeSlice().indexMap,
     initialIndex: 0,
     primary: false,
   });
@@ -70,26 +90,31 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
 
   return (
     <View style={{ flex: 1, flexDirection: "column", backgroundColor: token("m3-surface") }}>
-      <AppBar
-        testID="category-detail-appbar"
-        variant="small"
-        containerColor="surfaceContainerLow"
-        title={title()}
-        subtitle={strings(langSignal()).itemsCount(computeSlice().total)}
-        navigation={
-          <IconButton
-            testID="category-detail-back"
-            variant="text"
-            size="small"
-            accessibilityLabel={strings(langSignal()).backToCategories}
-            onPress={() => closeCategoryDetail()}
-          >
-            <Icon source={ARROW_BACK} size={22} />
-          </IconButton>
-        }
-      >
-        <ThemeToggleButton variant="text" size="small" />
-      </AppBar>
+      <If when={selectionModeSignal()}>
+        <SelectionTopBar />
+      </If>
+      <If when={!selectionModeSignal()}>
+        <AppBar
+          testID="category-detail-appbar"
+          variant="small"
+          containerColor="surfaceContainerLow"
+          title={title()}
+          subtitle={strings(langSignal()).itemsCount(computeSlice().total)}
+          navigation={
+            <IconButton
+              testID="category-detail-back"
+              variant="text"
+              size="small"
+              accessibilityLabel={strings(langSignal()).backToCategories}
+              onPress={() => closeCategoryDetail()}
+            >
+              <Icon source={ARROW_BACK} size={22} />
+            </IconButton>
+          }
+        >
+          <ThemeToggleButton variant="text" size="small" />
+        </AppBar>
+      </If>
       <Divider />
 
       {/* Exact same gesture surface & <Grid> component as Home's Viewport */}
@@ -123,6 +148,7 @@ export function CategoryDetailPage(props: { target: CategoryDetailTarget }) {
         <Grid
           frame={wall.frameSignal}
           offset={computeSlice().start}
+          indexMap={computeSlice().indexMap}
           active={() => activeTabSignal() === "categories" && viewerSignal() === null}
         />
 

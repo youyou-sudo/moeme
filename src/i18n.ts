@@ -39,6 +39,7 @@ export interface Strings {
   navBarLabel: string;
   tabHome: string;
   tabCategories: string;
+  tabRules: string;
   tabSettings: string;
   // Home top bar structure
   quickFavorites: string;
@@ -133,6 +134,8 @@ export interface Strings {
   floatingToggleDesc: string;
   floatingCloseOnOutside: string;
   floatingCloseOnOutsideDesc: string;
+  floatingAutoSnapEdge: string;
+  floatingAutoHalfHide: string;
   floatingOpenMain: string;
   floatingClose: string;
   floatingClosePanel: string;
@@ -198,10 +201,48 @@ export interface Strings {
   slotPickFailedPrefix: (msg: string) => string;
   aboutSection: string;
   aboutDesc: string;
+  aboutTitle: string;
+  aboutAuthor: string;
+  aboutVersion: string;
+  aboutLicensesSection: string;
+  aboutLicenseApp: string;
+  // Rules tab & per-app fill rules
+  rulesTitle: string;
+  rulesSearchPlaceholder: string;
+  rulesPermissionTitle: string;
+  rulesPermissionDesc: string;
+  rulesGrantPermission: string;
+  rulesBatchSelect: string;
+  rulesBatchDone: string;
+  rulesBatchSetFormat: string;
+  rulesBatchSelected: (count: number) => string;
+  rulesFormatDefault: string;
+  rulesNoApps: string;
+  rulesSavedToast: (app: string, fmt: string) => string;
+  rulesBatchSavedToast: (count: number, fmt: string) => string;
+  rulesAutoHabitHint: string;
+  rulesCurrentAppBadge: (label: string) => string;
   // Plugins tab & plugin management
   tabPlugins: string;
   pluginsTitle: string;
   backToPlugins: string;
+  pluginsSettingsTitle: string;
+  pluginsSettingsDesc: string;
+  pluginSourcesEmpty: string;
+  pluginSourceAddTitle: string;
+  pluginSourceUrlLabel: string;
+  pluginSourceUrlPlaceholder: string;
+  pluginSourceImport: string;
+  pluginSourceCancel: string;
+  pluginSourceRemove: string;
+  pluginSourceRefresh: string;
+  pluginSourceAdded: string;
+  pluginSourceInvalid: string;
+  pluginSourceFetchFailed: (msg: string) => string;
+  pluginsTabInstalled: string;
+  pluginsTabDiscover: string;
+  pluginsDiscoverEmpty: string;
+  pluginsInstalledBadge: string;
   pluginsInstalledSection: string;
   pluginsAvailableSection: string;
   pluginsCount: (installed: number, enabled: number) => string;
@@ -288,6 +329,7 @@ export interface Strings {
   selClearAll: string;
   selExit: string;
   selShare: string;
+  selFavorite: string;
   selLoadSlot: string;
   selSave: string;
   selMore: string;
@@ -297,6 +339,8 @@ export interface Strings {
   selShareUnsupported: string;
   selSlotNoFolder: string;
   selSlotLoadedCount: (count: number) => string;
+  selFavoritedCount: (count: number) => string;
+  selUnfavoritedCount: (count: number) => string;
   selSavedCount: (count: number) => string;
   selDeletedCount: (count: number) => string;
   selMovedCount: (count: number, categoryName: string) => string;
@@ -339,6 +383,7 @@ export const zh: Strings = {
   navBarLabel: "底部导航",
   tabHome: "首页",
   tabCategories: "分类",
+  tabRules: "规则",
   tabSettings: "设置",
   quickFavorites: "收藏",
   quickRecent: "最近",
@@ -427,10 +472,12 @@ export const zh: Strings = {
   languageDesc: "切换中文或英文界面显示",
   floatingSection: "悬浮窗",
   floatingEntryDesc: "悬浮球开关、图标、大小、圆角与交互行为",
-  floatingToggle: "悬浮框",
-  floatingToggleDesc: "在其他应用上层显示可拖动悬浮球，点击展开主页表情窗口",
+  floatingToggle: "悬浮球",
+  floatingToggleDesc: "",
   floatingCloseOnOutside: "点击外部自动关闭",
-  floatingCloseOnOutsideDesc: "开启后点击悬浮窗以外区域会自动收起；关闭后仅通过 X 或悬浮球关闭",
+  floatingCloseOnOutsideDesc: "",
+  floatingAutoSnapEdge: "自动吸边",
+  floatingAutoHalfHide: "贴边自动半隐藏",
   floatingOpenMain: "打开主应用",
   floatingClose: "关闭悬浮窗",
   floatingClosePanel: "关闭悬浮窗",
@@ -441,13 +488,13 @@ export const zh: Strings = {
   floatingStartFailed: "悬浮窗启动失败",
   floatingPermPending: "请允许「显示在其他应用上层」，返回后自动开启",
   floatingPermOpenFailed: "无法打开悬浮窗权限设置",
-  floatingSize: "悬浮框大小",
+  floatingSize: "悬浮球大小",
   floatingSizeDesc: "悬浮球的直径，范围 44–96 dp",
-  floatingRadius: "悬浮框圆角",
+  floatingRadius: "悬浮球圆角",
   floatingRadiusDesc: "按当前大小等比换算：0% 是方角，100% 是正圆",
   floatingIcon: "悬浮球图标",
-  floatingIconDefaultDesc: "当前使用默认萌贴纸图标；支持自定义任意图片",
-  floatingIconCustomDesc: "已使用自定义图片（支持透明 PNG / JPG / WebP / GIF）",
+  floatingIconDefaultDesc: "",
+  floatingIconCustomDesc: "",
   floatingIconChoose: "选择图片",
   floatingIconChange: "更换图片",
   floatingIconReset: "恢复默认",
@@ -462,12 +509,12 @@ export const zh: Strings = {
   currentDensity: "当前网格密度",
   gridColumns: "网格列数",
   gridColumnOption: (c: number) => c + " 列",
-  syncColumns: "同步悬浮窗列数",
-  syncColumnsDesc: "开启后主应用与悬浮窗共享列数；关闭后各自独立记住列数",
+  syncColumns: "同步悬浮窗与主应用列数",
+  syncColumnsDesc: "",
   perfOverlay: "性能浮层",
   perfOverlayDesc: "显示帧率、视图池与解码统计",
   navRailToggle: "展开或折叠侧边导航栏",
-  storageSection: "存储概览",
+  storageSection: "存储",
   storageTotal: "应用总占用",
   storageSummary: (stickers: number, categories: number) =>
     stickers + " 张表情 · " + categories + " 个分类",
@@ -497,9 +544,46 @@ export const zh: Strings = {
   slotPickFailedPrefix: (msg: string) => "选择文件夹失败：" + msg,
   aboutSection: "关于",
   aboutDesc: "Material 3 Expressive · 864 张照片网格",
+  aboutTitle: "关于",
+  aboutAuthor: "作者",
+  aboutVersion: "版本号",
+  aboutLicensesSection: "开源协议与依赖",
+  aboutLicenseApp: "应用开源协议",
+  rulesTitle: "规则",
+  rulesSearchPlaceholder: "搜索应用名称或包名",
+  rulesPermissionTitle: "需要「使用情况访问权限」",
+  rulesPermissionDesc: "开启后，悬浮窗打开时会自动识别当前前台应用并切换为该应用的填充格式",
+  rulesGrantPermission: "去授权",
+  rulesBatchSelect: "多选",
+  rulesBatchDone: "完成",
+  rulesBatchSetFormat: "批量设置格式",
+  rulesBatchSelected: (count: number) => "已选 " + count + " 个应用",
+  rulesFormatDefault: "默认",
+  rulesNoApps: "未检测到可配置的应用（请在 Android 设备上使用）",
+  rulesSavedToast: (app: string, fmt: string) => "已为「" + app + "」设置填充格式：" + fmt,
+  rulesBatchSavedToast: (count: number, fmt: string) => "已为 " + count + " 个应用设置格式：" + fmt,
+  rulesAutoHabitHint: "悬浮窗开启时自动识别前台应用；在悬浮窗手动切换填充格式也会自动记录该应用的使用习惯",
+  rulesCurrentAppBadge: (label: string) => "当前应用：" + label,
   tabPlugins: "插件",
   pluginsTitle: "插件",
   backToPlugins: "返回插件列表",
+  pluginsSettingsTitle: "插件",
+  pluginsSettingsDesc: "管理插件源 URL，导入后显示底部插件栏",
+  pluginSourcesEmpty: "暂未导入插件源，点击右上角 + 添加插件源链接",
+  pluginSourceAddTitle: "导入插件源",
+  pluginSourceUrlLabel: "插件源 URL",
+  pluginSourceUrlPlaceholder: "输入 JSON 插件源链接…",
+  pluginSourceImport: "导入",
+  pluginSourceCancel: "取消",
+  pluginSourceRemove: "移除",
+  pluginSourceRefresh: "刷新",
+  pluginSourceAdded: "插件源已导入并刷新",
+  pluginSourceInvalid: "请输入有效的 http:// 或 https:// 链接",
+  pluginSourceFetchFailed: (msg: string) => "拉取插件源失败：" + msg,
+  pluginsTabInstalled: "已安装",
+  pluginsTabDiscover: "发现",
+  pluginsDiscoverEmpty: "当前插件源暂无可发现插件",
+  pluginsInstalledBadge: "已安装",
   pluginsInstalledSection: "已安装插件",
   pluginsAvailableSection: "可重新安装",
   pluginsCount: (installed: number, enabled: number) =>
@@ -586,6 +670,7 @@ export const zh: Strings = {
   selClearAll: "取消全选",
   selExit: "退出多选",
   selShare: "分享",
+  selFavorite: "收藏",
   selLoadSlot: "装填",
   selSave: "保存",
   selMore: "更多",
@@ -596,6 +681,8 @@ export const zh: Strings = {
   selSlotNoFolder: "请先在设置中选择装填目录",
   selSlotLoadedCount: (count: number) =>
     count > 1 ? "已装填 " + count + " 张图片到槽位" : "已装填到槽位",
+  selFavoritedCount: (count: number) => "已收藏 " + count + " 张图片",
+  selUnfavoritedCount: (count: number) => "已取消收藏 " + count + " 张图片",
   selSavedCount: (count: number) => "已保存 " + count + " 张图片到相册",
   selDeletedCount: (count: number) => "已删除 " + count + " 张图片",
   selMovedCount: (count: number, categoryName: string) =>
@@ -639,6 +726,7 @@ export const en: Strings = {
   navBarLabel: "Bottom navigation",
   tabHome: "Home",
   tabCategories: "Categories",
+  tabRules: "Rules",
   tabSettings: "Settings",
   quickFavorites: "Favorites",
   quickRecent: "Recent",
@@ -728,9 +816,11 @@ export const en: Strings = {
   floatingSection: "Floating window",
   floatingEntryDesc: "Floating ball toggle, icon, size, corner radius, and behavior",
   floatingToggle: "Floating ball",
-  floatingToggleDesc: "Show a draggable floating ball over other apps that opens the Home grid",
+  floatingToggleDesc: "",
   floatingCloseOnOutside: "Close when tapping outside",
-  floatingCloseOnOutsideDesc: "Dismiss the floating panel when tapping outside it, or keep it open until closed",
+  floatingCloseOnOutsideDesc: "",
+  floatingAutoSnapEdge: "Auto edge-snap",
+  floatingAutoHalfHide: "Auto half-hide at edge",
   floatingOpenMain: "Open main app",
   floatingClose: "Close floating window",
   floatingClosePanel: "Close panel",
@@ -746,8 +836,8 @@ export const en: Strings = {
   floatingRadius: "Floating ball corner radius",
   floatingRadiusDesc: "Proportional to current size: 0% square, 100% circle",
   floatingIcon: "Floating ball icon",
-  floatingIconDefaultDesc: "Using the default sticker emblem; pick any custom image",
-  floatingIconCustomDesc: "Using a custom image (PNG / JPG / WebP / GIF supported)",
+  floatingIconDefaultDesc: "",
+  floatingIconCustomDesc: "",
   floatingIconChoose: "Choose image",
   floatingIconChange: "Change",
   floatingIconReset: "Reset",
@@ -762,12 +852,12 @@ export const en: Strings = {
   currentDensity: "Current grid density",
   gridColumns: "Grid columns",
   gridColumnOption: (c: number) => c + " cols",
-  syncColumns: "Sync floating window columns",
-  syncColumnsDesc: "Share column count between main app and floating window, or remember each separately",
+  syncColumns: "Sync floating & main app columns",
+  syncColumnsDesc: "",
   perfOverlay: "Performance overlay",
   perfOverlayDesc: "Show FPS, pool size, and decode stats",
   navRailToggle: "Toggle navigation rail",
-  storageSection: "Storage overview",
+  storageSection: "Storage",
   storageTotal: "Total app storage",
   storageSummary: (stickers: number, categories: number) =>
     stickers + " stickers · " + categories + " categories",
@@ -797,9 +887,46 @@ export const en: Strings = {
   slotPickFailedPrefix: (msg: string) => "Folder selection failed: " + msg,
   aboutSection: "About",
   aboutDesc: "Material 3 Expressive · 864-photo grid",
+  aboutTitle: "About",
+  aboutAuthor: "Author",
+  aboutVersion: "Version",
+  aboutLicensesSection: "Open Source Licenses & Dependencies",
+  aboutLicenseApp: "Application License",
+  rulesTitle: "Rules",
+  rulesSearchPlaceholder: "Search app name or package",
+  rulesPermissionTitle: "Usage Access required",
+  rulesPermissionDesc: "Grant permission so the floating panel auto-detects the foreground app and applies its fill format",
+  rulesGrantPermission: "Grant access",
+  rulesBatchSelect: "Multi-select",
+  rulesBatchDone: "Done",
+  rulesBatchSetFormat: "Batch set format",
+  rulesBatchSelected: (count: number) => count + " selected",
+  rulesFormatDefault: "Default",
+  rulesNoApps: "No installed apps found (available on Android)",
+  rulesSavedToast: (app: string, fmt: string) => "Set " + fmt + " for " + app,
+  rulesBatchSavedToast: (count: number, fmt: string) => "Set " + fmt + " for " + count + " apps",
+  rulesAutoHabitHint: "Auto-detects the foreground app when opening the floating panel; manually switching format in the panel also saves your habit for that app",
+  rulesCurrentAppBadge: (label: string) => "App: " + label,
   tabPlugins: "Plugins",
   pluginsTitle: "Plugins",
   backToPlugins: "Back to plugins",
+  pluginsSettingsTitle: "Plugins",
+  pluginsSettingsDesc: "Manage plugin source URLs; shows Plugins tab once imported",
+  pluginSourcesEmpty: "No plugin sources yet. Tap + in the top right to import a source URL",
+  pluginSourceAddTitle: "Import plugin source",
+  pluginSourceUrlLabel: "Source URL",
+  pluginSourceUrlPlaceholder: "Enter JSON plugin source URL…",
+  pluginSourceImport: "Import",
+  pluginSourceCancel: "Cancel",
+  pluginSourceRemove: "Remove",
+  pluginSourceRefresh: "Refresh",
+  pluginSourceAdded: "Plugin source imported and refreshed",
+  pluginSourceInvalid: "Please enter a valid http:// or https:// URL",
+  pluginSourceFetchFailed: (msg: string) => "Failed to fetch plugin source: " + msg,
+  pluginsTabInstalled: "Installed",
+  pluginsTabDiscover: "Discover",
+  pluginsDiscoverEmpty: "No plugins discovered from imported sources",
+  pluginsInstalledBadge: "Installed",
   pluginsInstalledSection: "Installed plugins",
   pluginsAvailableSection: "Available to reinstall",
   pluginsCount: (installed: number, enabled: number) =>
@@ -886,6 +1013,7 @@ export const en: Strings = {
   selClearAll: "Clear",
   selExit: "Exit selection",
   selShare: "Share",
+  selFavorite: "Favorite",
   selLoadSlot: "Load",
   selSave: "Save",
   selMore: "More",
@@ -896,6 +1024,8 @@ export const en: Strings = {
   selSlotNoFolder: "Please choose a slot folder in Settings first",
   selSlotLoadedCount: (count: number) =>
     count > 1 ? "Loaded " + count + " stickers into slot" : "Loaded into slot",
+  selFavoritedCount: (count: number) => "Favorited " + count + " stickers",
+  selUnfavoritedCount: (count: number) => "Removed " + count + " from favorites",
   selSavedCount: (count: number) => "Saved " + count + " images to gallery",
   selDeletedCount: (count: number) => "Deleted " + count + " images",
   selMovedCount: (count: number, categoryName: string) =>

@@ -21,8 +21,8 @@ export function isShareImagesSurface(): boolean {
   return host.params.surface === "share_images";
 }
 
-export type TabId = "home" | "categories" | "plugins" | "settings";
-export type SettingsSubPage = "theme" | "storage" | "floating";
+export type TabId = "home" | "categories" | "rules" | "plugins" | "settings";
+export type SettingsSubPage = "theme" | "storage" | "floating" | "plugins" | "about";
 export interface PluginSubPageTarget {
   pluginId: string;
   payload: import("../plugins/types").PluginLaunchPayload | null;
@@ -57,6 +57,8 @@ export interface CategoryDetailTarget {
   titleEn: string;
   startIndex: number;
   count: number;
+  /** Optional non-contiguous global photo indices (used for independent Favorites / Recent views). */
+  customIndices?: readonly number[];
 }
 
 /** Default bundled category strip & album definitions backed by bundled thumbnail assets. */

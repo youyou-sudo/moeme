@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "name": "moemo Official Plugin Source",
+  "repository": "https://github.com/youyou-sudo/moeme",
+  "plugins": [
+    {
+      "id": "x-media-downloader",
+      "version": "1.0.0",
+      "author": "youyou-sudo",
+      "name": {
+        "zh": "X / Twitter 媒体下载",
+        "en": "X / Twitter Media Downloader"
+      },
+      "summary": {
+        "zh": "解析 X / 推特帖子链接，下载原图、GIF 与视频并一键导入表情库",
+        "en": "Parse X / Twitter post links to download photos, GIFs, and videos directly into moemo"
+      },
+      "description": {
+        "zh": "支持粘贴或从系统分享接收 X (Twitter) 帖子链接，自动提取图片、动图（支持多种 GIF 预设转换）与视频，并可直接保存到本地或导入指定分类。",
+        "en": "Paste or share X (Twitter) post links to extract images, animated GIFs (with quality presets), and videos for local saving or direct sticker library import."
+      },
+      "capabilities": {
+        "zh": ["分享链接自动识别", "原图下载", "动图 / 视频转 GIF", "一键导入分类"],
+        "en": ["Share-link detection", "Original photos", "Video / GIF conversion", "Direct category import"]
+      }
+    }
+  ]
+}

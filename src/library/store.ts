@@ -61,6 +61,7 @@ export interface LibrarySnapshot {
   revision: number;
   categories: CategoryDto[];
   stickers: StickerDto[];
+  recentStickerIds: string[];
 }
 
 export interface ImportOutcome {
@@ -139,12 +140,15 @@ export const importToastSignal = signal<ImportToast | null>(null);
 export const importCategoryPromptSignal = signal<ImportCategoryPrompt | null>(null);
 export const archivePasswordPromptSignal = signal<ArchivePasswordPrompt | null>(null);
 export const libraryRevisionSignal = signal<number>(0);
+export const recentStickerIdsSignal = signal<readonly string[]>([]);
+export const favoriteStickerIdsSignal = signal<readonly string[]>([]);
 export const storageStatsSignal = signal<StorageStats | null>(null);
 export const storageStatsLoadingSignal = signal<boolean>(false);
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let hydratedOnce = false;
 let initInFlight: Promise<void> | null = null;
+let pendingRecentOverlayFlush = false;
 
 export function dismissImportToast(): void {
   if (toastTimer !== null) {
@@ -195,6 +199,9 @@ function parseSnapshot(raw: string): LibrarySnapshot | null {
     revision: Number(parsed.revision ?? 0),
     categories: Array.isArray(parsed.categories) ? (parsed.categories as CategoryDto[]) : [],
     stickers: Array.isArray(parsed.stickers) ? (parsed.stickers as StickerDto[]) : [],
+    recentStickerIds: Array.isArray(parsed.recentStickerIds)
+      ? parsed.recentStickerIds.filter((v): v is string => typeof v === "string")
+      : [],
   };
 }
 
@@ -244,6 +251,8 @@ async function applySnapshot(
   if (snap.stickers.length === 0 && snap.categories.length === 0) {
     importedTotalCountSignal.set(0);
     categoriesSignal.set([]);
+    favoriteStickerIdsSignal.set([]);
+    recentStickerIdsSignal.set([]);
     if (photos.length !== 0) {
       applyImportedWallEntries([]);
     }
@@ -315,12 +324,26 @@ async function applySnapshot(
   const totalWall = applyImportedWallEntries(orderedImported);
   importedTotalCountSignal.set(importedOffset);
   categoriesSignal.set(nextCategories);
+  const favIds: string[] = [];
+  const validIds = new Set<string>();
+  for (const item of orderedImported) {
+    validIds.add(item.id);
+    if (item.isFavorite) favIds.push(item.id);
+  }
+  favoriteStickerIdsSignal.set(favIds);
+  recentStickerIdsSignal.set(snap.recentStickerIds.filter((id) => validIds.has(id)).slice(0, 30));
 
   // Keep any open CategoryDetailPage slice aligned with the updated wall indices.
   const openDetail = categoryDetailSignal();
   if (openDetail) {
     if (openDetail.id === "all") {
       categoryDetailSignal.set({ ...openDetail, startIndex: 0, count: totalWall });
+    } else if (openDetail.id === "favorites") {
+      const indices = resolveStickerIndicesByIds(favIds);
+      categoryDetailSignal.set({ ...openDetail, startIndex: 0, count: indices.length, customIndices: indices });
+    } else if (openDetail.id === "recent") {
+      const indices = resolveStickerIndicesByIds(recentStickerIdsSignal());
+      categoryDetailSignal.set({ ...openDetail, startIndex: 0, count: indices.length, customIndices: indices });
     } else if (openDetail.id.startsWith("album-")) {
       const rawId = openDetail.id.slice("album-".length);
       const matched = nextCategories.find((c) => String(c.id) === rawId);
@@ -825,11 +848,68 @@ export async function pickSlotFolder(): Promise<string | null> {
   }
 }
 
+/** Maps an ordered list of sticker IDs to their current `photos[]` indices (preserving order). */
+export function resolveStickerIndicesByIds(ids: readonly string[]): number[] {
+  if (ids.length === 0 || photos.length === 0) return [];
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < photos.length; i++) {
+    const meta = importedMetaForRecord(i);
+    if (meta) indexById.set(meta.id, i);
+  }
+  const out: number[] = [];
+  for (const id of ids) {
+    const idx = indexById.get(id);
+    if (idx !== undefined) out.push(idx);
+  }
+  return out;
+}
+
+/**
+ * Records a sticker fill usage in the Recent list (max 30, evicting oldest).
+ * - When `deferUiRefresh` is true (floating overlay is open), writes to SQLite silently so
+ *   the Recent grid does NOT reorder while the user is actively picking stickers; the UI
+ *   refreshes once `flushDeferredRecentUpdates()` runs when the floating window closes.
+ * - When `deferUiRefresh` is false (main app), updates immediately.
+ */
+export async function recordStickerFilled(
+  photoIndex: number,
+  deferUiRefresh: boolean,
+): Promise<void> {
+  const meta = importedMetaForRecord(photoIndex);
+  if (!meta) return;
+  try {
+    const raw = await MediaLibrary.recordRecentUsage(meta.id, !deferUiRefresh);
+    if (deferUiRefresh) {
+      pendingRecentOverlayFlush = true;
+    } else {
+      const parsed = raw ? (JSON.parse(raw) as { recentIds?: string[] }) : null;
+      if (Array.isArray(parsed?.recentIds)) {
+        recentStickerIdsSignal.set(parsed.recentIds.slice(0, 30));
+      }
+    }
+  } catch {
+    // Ignore in test environments without native MediaLibrary.
+  }
+}
+
+/** Flushes any deferred Recent updates after the floating overlay closes. */
+export async function flushDeferredRecentUpdates(): Promise<void> {
+  if (!pendingRecentOverlayFlush) return;
+  pendingRecentOverlayFlush = false;
+  try {
+    await MediaLibrary.flushLibraryChanged();
+  } catch {
+    // Ignore if unavailable.
+  }
+  await refreshMediaLibrary();
+}
+
 /** Saves (or refreshes mtime of) the tapped sticker into `<folderPath>/slot/` as a single-image slot. */
 export async function saveStickerToSlot(
   photoIndex: number,
   folderPath: string,
   format?: string,
+  options?: { deferRecentRefresh?: boolean },
 ): Promise<{ kind: "success" | "error"; message: string } | null> {
   const folder = folderPath.trim();
   if (!folder) return null;
@@ -847,6 +927,8 @@ export async function saveStickerToSlot(
   try {
     const raw = await MediaLibrary.saveToSlot(folder, sourcePath, stickerKey, format ?? null);
     const parsed = raw ? (JSON.parse(raw) as { status?: string }) : null;
+    // Only record recent usage when a sticker is actually filled into the slot.
+    void recordStickerFilled(photoIndex, Boolean(options?.deferRecentRefresh));
     const s = strings(langSignal());
     return {
       kind: "success",

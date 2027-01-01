@@ -82,9 +82,18 @@ internal class BallView(
     private val choreographer = Choreographer.getInstance()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val hideDelayMs = 2_000L
+    private val hideDelayMs = 2_500L
     private val fadeMs = 160f
     private val idleAlpha = 0.7f
+
+    private var autoSnapEdge = true
+    private var autoHalfHide = true
+    private var halfHidden = false
+    private var halfHideAnimating = false
+    private var halfHideTargetX = 0f
+    private var halfHideVelocityX = 0f
+    private var halfHideEdgeLeft = false
+    private var wokeFromHalfHide = false
 
     private var paramsX = 0
     private var paramsY = 0
@@ -244,6 +253,37 @@ internal class BallView(
         invalidate()
     }
 
+    /** Updates edge-snapping and edge auto-half-hide behavior live. */
+    internal fun applyBehavior(snapEdge: Boolean, halfHide: Boolean) {
+        autoSnapEdge = snapEdge
+        autoHalfHide = halfHide
+        if (!autoHalfHide && (halfHidden || halfHideAnimating)) {
+            halfHidden = false
+            halfHideAnimating = false
+            beginUnhideSpring()
+        } else if (autoHalfHide && atEdge() && !dragging && !pressed && !springing && !halfHidden) {
+            scheduleHide()
+        }
+    }
+
+    private fun beginUnhideSpring() {
+        val screen = screenSize()
+        val maxX = max(0, screen.first - metrics.windowPx).toFloat()
+        springTargetX = if (halfHideEdgeLeft || paramsX < screen.first / 2) 0f else maxX
+        springTargetY = paramsY.toFloat().coerceIn(
+            min(topInset().toFloat(), max(0, screen.second - metrics.windowPx).toFloat()),
+            max(0, screen.second - metrics.windowPx).toFloat(),
+        )
+        springVelocityX = 0f
+        springVelocityY = 0f
+        springing = true
+        alpha = 1f
+        fading = false
+        handler.removeCallbacks(endSpring)
+        handler.postDelayed(endSpring, 800)
+        scheduleFrame()
+    }
+
     /** Repaints with a new corner roundness and/or a new custom icon. */
     internal fun applyLook(newRadiusPct: Float, newIconPath: String) {
         val pct = if (newRadiusPct.isFinite()) newRadiusPct.coerceIn(0f, 100f) else 100f
@@ -339,7 +379,9 @@ internal class BallView(
     }
 
     private fun savePosition() {
-        prefs.edit().putInt("x_$orientation", paramsX).putInt("y_$orientation", paramsY).apply()
+        val maxX = max(0, screenSize().first - metrics.windowPx)
+        val clampedX = paramsX.coerceIn(0, maxX)
+        prefs.edit().putInt("x_$orientation", clampedX).putInt("y_$orientation", paramsY).apply()
     }
 
     private fun screenSize(): Pair<Int, Int> = screenSizeProvider()
@@ -485,6 +527,9 @@ internal class BallView(
                 val downTimeMs = if (event.downTime > 0L) event.downTime else SystemClock.uptimeMillis()
                 suppressClick = onTouchDown?.invoke(downTimeMs) == true
                 cancelHide()
+                wokeFromHalfHide = halfHidden || halfHideAnimating
+                halfHidden = false
+                halfHideAnimating = false
                 fading = false
                 alpha = 1f
                 dragging = true
@@ -557,10 +602,18 @@ internal class BallView(
         suppressClick = false
         stats.finish()
         if (moved) {
+            wokeFromHalfHide = false
             beginSpring(vx, vy)
         } else {
             alpha = 1f
-            if (atEdge()) scheduleHide() else cancelHide()
+            if (wokeFromHalfHide) {
+                wokeFromHalfHide = false
+                beginUnhideSpring()
+            } else if (atEdge()) {
+                scheduleHide()
+            } else {
+                cancelHide()
+            }
             if (!shouldSuppressClick) {
                 onClick?.invoke()
             }
@@ -578,19 +631,23 @@ internal class BallView(
 
     private fun beginSpring(vx: Float, vy: Float) {
         val screen = screenSize()
-        val centerX = paramsX + metrics.windowPx / 2f
-        val projectedX = centerX + vx * 0.18f
-        springTargetX = if (projectedX < screen.first / 2f) 0f else (screen.first - metrics.windowPx).toFloat()
-        springTargetY = (paramsY + vy * 0.18f).coerceIn(
-            0f,
-            max(0, screen.second - metrics.windowPx).toFloat(),
-        )
+        val maxX = max(0, screen.first - metrics.windowPx).toFloat()
+        val maxY = max(0, screen.second - metrics.windowPx).toFloat()
+        val minY = min(topInset().toFloat(), maxY)
+        if (autoSnapEdge) {
+            val centerX = paramsX + metrics.windowPx / 2f
+            val projectedX = centerX + vx * 0.18f
+            springTargetX = if (projectedX < screen.first / 2f) 0f else maxX
+        } else {
+            springTargetX = (paramsX + vx * 0.12f).coerceIn(0f, maxX)
+        }
+        springTargetY = (paramsY + vy * 0.18f).coerceIn(minY, maxY)
         springVelocityX = vx
         springVelocityY = vy
         springing = true
         Log.i(
             "MoemoFloating",
-            "release x=$paramsX y=$paramsY targetX=${springTargetX.roundToInt()} vx=${vx.roundToInt()}",
+            "release x=$paramsX y=$paramsY targetX=${springTargetX.roundToInt()} vx=${vx.roundToInt()} snap=$autoSnapEdge",
         )
         handler.removeCallbacks(endSpring)
         handler.postDelayed(endSpring, 800)
@@ -630,7 +687,23 @@ internal class BallView(
                 applyPosition(springTargetX.roundToInt(), springTargetY.roundToInt())
                 springing = false
                 savePosition()
-                scheduleHide()
+                if (atEdge()) scheduleHide() else cancelHide()
+            }
+        }
+
+        if (halfHideAnimating) {
+            val (hx, hvx) = springStep(
+                paramsX.toDouble(),
+                halfHideVelocityX.toDouble(),
+                halfHideTargetX.toDouble(),
+                dt.toDouble(),
+            )
+            halfHideVelocityX = hvx.toFloat()
+            applyPosition(hx.roundToInt(), paramsY)
+            if (abs(halfHideTargetX - hx) < 0.5 && abs(halfHideVelocityX) < 6f) {
+                applyPosition(halfHideTargetX.roundToInt(), paramsY)
+                halfHideVelocityX = 0f
+                halfHideAnimating = false
             }
         }
 
@@ -659,7 +732,7 @@ internal class BallView(
 
         invalidate()
         lastFrameNanos = now
-        if (dragging || pressed || springing || fading ||
+        if (dragging || pressed || springing || halfHideAnimating || fading ||
             abs(scaleTarget - scale) > 0.001f || abs(scaleVelocity) > 0.01f
         ) {
             scheduleFrame()
@@ -682,6 +755,18 @@ internal class BallView(
         }
         fading = true
         fadeStart = System.nanoTime()
+        if (autoHalfHide) {
+            val screen = screenSize()
+            halfHideEdgeLeft = paramsX <= 1
+            halfHideTargetX = if (halfHideEdgeLeft) {
+                -(metrics.windowPx / 2f)
+            } else {
+                screen.first - (metrics.windowPx / 2f)
+            }
+            halfHideVelocityX = 0f
+            halfHideAnimating = true
+            halfHidden = true
+        }
         scheduleFrame()
     }
 

@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS categories (
@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS stickers (
 CREATE INDEX IF NOT EXISTS idx_stickers_created ON stickers(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_stickers_category ON stickers(category_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stickers_sha256 ON stickers(sha256);
+
+CREATE TABLE IF NOT EXISTS recent_usage (
+    sticker_id TEXT PRIMARY KEY NOT NULL REFERENCES stickers(id) ON DELETE CASCADE,
+    used_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recent_usage_used_at ON recent_usage(used_at DESC);
 "#;
 
 pub const MEDIA_DIRS: &[&str] = &[
@@ -249,6 +255,15 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              CREATE UNIQUE INDEX IF NOT EXISTS idx_stickers_sha256 ON stickers(sha256);",
         );
     }
+    if version < 5 {
+        let _ = conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS recent_usage (
+                sticker_id TEXT PRIMARY KEY NOT NULL REFERENCES stickers(id) ON DELETE CASCADE,
+                used_at    INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_recent_usage_used_at ON recent_usage(used_at DESC);",
+        );
+    }
     if version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| format!("user_version update: {e}"))?;
@@ -437,6 +452,7 @@ pub struct LibrarySnapshot {
     pub revision: u64,
     pub categories: Vec<CategoryDto>,
     pub stickers: Vec<StickerDto>,
+    pub recent_sticker_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -556,10 +572,26 @@ pub fn load_snapshot(store: &LibraryStore) -> Result<LibrarySnapshot, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("collect stickers: {e}"))?;
 
+    let mut recent_stmt = conn
+        .prepare(
+            "SELECT r.sticker_id
+             FROM recent_usage r
+             INNER JOIN stickers s ON s.id = r.sticker_id
+             ORDER BY r.used_at DESC
+             LIMIT 30",
+        )
+        .map_err(|e| format!("prepare recent_usage: {e}"))?;
+    let recent_sticker_ids = recent_stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| format!("query recent_usage: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("collect recent_usage: {e}"))?;
+
     Ok(LibrarySnapshot {
         revision,
         categories,
         stickers,
+        recent_sticker_ids,
     })
 }
 
@@ -825,4 +857,83 @@ pub fn move_stickers_to_category(
     };
 
     Ok((moved, resolved_id, resolved_name))
+}
+
+/// Updates `is_favorite` for the specified sticker IDs without touching their category assignment.
+pub fn set_favorites(
+    store: &LibraryStore,
+    sticker_ids: &[String],
+    favorite: bool,
+) -> Result<usize, String> {
+    if sticker_ids.is_empty() {
+        return Ok(0);
+    }
+    let now = now_ms();
+    let flag: i64 = if favorite { 1 } else { 0 };
+    let mut conn = store.conn.lock().map_err(|e| e.to_string())?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("set_favorites tx: {e}"))?;
+    let mut count = 0usize;
+    for id in sticker_ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let affected = tx
+            .execute(
+                "UPDATE stickers SET is_favorite = ?1, updated_at = ?2 WHERE id = ?3",
+                params![flag, now, trimmed],
+            )
+            .map_err(|e| format!("set_favorite {trimmed}: {e}"))?;
+        count += affected;
+    }
+    tx.commit()
+        .map_err(|e| format!("set_favorites commit: {e}"))?;
+    Ok(count)
+}
+
+/// Records a sticker fill usage in `recent_usage`, retaining at most `max_entries` (30) most recent items.
+pub fn record_recent_usage(
+    store: &LibraryStore,
+    sticker_id: &str,
+    max_entries: usize,
+) -> Result<Vec<String>, String> {
+    let trimmed = sticker_id.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = max_entries.clamp(1, 200) as i64;
+    let now = now_ms();
+    let mut conn = store.conn.lock().map_err(|e| e.to_string())?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("record_recent_usage tx: {e}"))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO recent_usage (sticker_id, used_at) VALUES (?1, ?2)",
+        params![trimmed, now],
+    )
+    .map_err(|e| format!("upsert recent_usage {trimmed}: {e}"))?;
+    tx.execute(
+        "DELETE FROM recent_usage
+         WHERE sticker_id NOT IN (
+             SELECT sticker_id FROM recent_usage ORDER BY used_at DESC LIMIT ?1
+         )",
+        params![limit],
+    )
+    .map_err(|e| format!("prune recent_usage: {e}"))?;
+    let recent_ids: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT sticker_id FROM recent_usage ORDER BY used_at DESC LIMIT ?1")
+            .map_err(|e| format!("prepare recent_usage after insert: {e}"))?;
+        let mapped = stmt
+            .query_map(params![limit], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("query recent_usage after insert: {e}"))?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("collect recent_usage after insert: {e}"))?
+    };
+    tx.commit()
+        .map_err(|e| format!("record_recent_usage commit: {e}"))?;
+    Ok(recent_ids)
 }

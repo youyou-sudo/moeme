@@ -106,7 +106,9 @@ let primaryZoomSettledListener: ((level: number) => void) | null = null;
 let primaryTileTapListener: ((photoIndex: number) => boolean | void) | null = null;
 
 export interface TileDragSelectHandlers {
-  /** Called when a tile is long-pressed; return true to start an active drag-select session. */
+  /** Whether gallery multi-select mode is currently active. */
+  isActive?: () => boolean;
+  /** Called when a tile is long-pressed (or circle-dragged in selection mode); return true to start an active drag-select session. */
   onBegin: (globalIndex: number) => boolean;
   /** Called as the finger drags across tiles during an active drag-select session. */
   onMove: (globalIndex: number) => void;
@@ -240,6 +242,8 @@ export interface GridEngineOptions {
   startIndex?: number;
   /** Number of photos in this grid slice (default `COUNT`). */
   count?: number;
+  /** Optional mapping from local tile index (0..count-1) to global `photos[]` index (for Favorites / Recent). */
+  indexMap?: () => readonly number[] | undefined;
   /** Local index (0..count-1) scrolled to on initial load (default 0). */
   initialIndex?: number;
   /** Primary Home engine updates shared chrome signals (zoom slider, hints, demo). */
@@ -248,14 +252,23 @@ export interface GridEngineOptions {
 
 /**
  * Creates an independent instance of the photo grid engine scoped to
- * `photos[startIndex .. startIndex + count - 1]`. Both Home and CategoryDetailPage
- * run the exact same state machine, rAF loop, pinch-to-zoom morphing, and fling physics.
+ * `photos[startIndex .. startIndex + count - 1]` (or `options.indexMap`). Both Home and
+ * CategoryDetailPage run the exact same state machine, rAF loop, pinch-to-zoom morphing, and fling physics.
  */
 export function createGridEngine(options: GridEngineOptions = {}) {
   let startIndex = options.startIndex ?? 0;
   let count = options.count ?? (photos.length > 0 ? photos.length : COUNT);
   let initialIndex = options.initialIndex ?? 0;
   const primary = options.primary ?? false;
+  const getIndexMap = options.indexMap;
+
+  function resolvePhotoIndex(localIndex: number): number {
+    const map = getIndexMap?.();
+    if (map !== undefined) {
+      return localIndex >= 0 && localIndex < map.length ? map[localIndex] : -1;
+    }
+    return startIndex + localIndex;
+  }
 
   const state: GridState = createState(startIndex, count);
   const frameSignal = signal<Frame>(EMPTY_FRAME);
@@ -389,7 +402,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     schedH = state.H;
 
     const epoch = advanceLoadEpoch();
-    const requests = buildCenterFirstRequests(
+    const rawRequests = buildCenterFirstRequests(
       targetLevel,
       state.scroll,
       state.W,
@@ -398,6 +411,12 @@ export function createGridEngine(options: GridEngineOptions = {}) {
       startIndex,
       count,
     );
+    const map = getIndexMap?.();
+    const requests = map !== undefined
+      ? rawRequests
+          .map((r) => ({ ...r, photoIndex: resolvePhotoIndex(r.photoIndex - startIndex) }))
+          .filter((r) => r.photoIndex >= 0 && r.photoIndex < photos.length)
+      : rawRequests;
     if (requests.length > 0) {
       scheduleTierLoads(epoch, requests);
     }
@@ -717,7 +736,8 @@ export function createGridEngine(options: GridEngineOptions = {}) {
 
   function rectForGlobalIndex(globalIndex: number): ViewerOriginRect | null {
     if (!state.originKnown || state.W <= 0 || state.H <= 0) return null;
-    const localIndex = globalIndex - startIndex;
+    const map = getIndexMap?.();
+    const localIndex = map !== undefined ? map.indexOf(globalIndex) : globalIndex - startIndex;
     if (localIndex < 0) return null;
     const hit = state.rects.find((r) => r.index === localIndex);
     if (!hit || hit.w <= 0 || hit.h <= 0) return null;
@@ -734,13 +754,13 @@ export function createGridEngine(options: GridEngineOptions = {}) {
 
   function openViewer(index: number, origin?: ViewerOriginRect | null): void {
     const sliceCount = count > 0 ? count : photos.length;
-    const globalIndex = startIndex + index;
+    const globalIndex = resolvePhotoIndex(index);
     if (globalIndex < 0 || globalIndex >= photos.length) return;
     stopDemo();
     requestTierNow(globalIndex, TIER_ORIG);
     activeViewerRectResolver = rectForGlobalIndex;
     const resolvedOrigin = origin !== undefined ? origin : rectForGlobalIndex(globalIndex);
-    viewerRangeSignal.set({ start: startIndex, count: sliceCount });
+    viewerRangeSignal.set({ start: getIndexMap?.() ? 0 : startIndex, count: getIndexMap?.() ? photos.length : sliceCount });
     viewerOriginSignal.set(resolvedOrigin);
     viewerSignal.set(globalIndex);
     requestFrame();
@@ -948,15 +968,27 @@ export function createGridEngine(options: GridEngineOptions = {}) {
 
   const LONG_PRESS_MS = 380;
   const LONG_PRESS_MOVE_SLOP = 10;
+  const SELECTION_CIRCLE_DRAG_SLOP = 4;
+  const SELECTION_CIRCLE_HIT_RADIUS = 22;
   const EDGE_AUTOSCROLL_ZONE = 68;
   const EDGE_AUTOSCROLL_MAX_PX_PER_MS = 0.72;
 
   let longPressTimer = 0;
   let longPressStartPoint: Point | null = null;
+  let circleDragCandidate: { x: number; y: number; tileIndex: number } | null = null;
   let dragSelectActive = false;
   let dragSelectPoint: Point = { x: 0, y: 0 };
   let dragSelectScrollRaf = 0;
   let dragSelectLastTick = 0;
+
+  /** True when `(x, y)` is within ~20px around the tile's top-right selection circle. */
+  function isNearSelectionCircle(rect: Rect, x: number, y: number): boolean {
+    const badgeSize = Math.max(18, Math.min(24, Math.round(rect.w * 0.24)));
+    const cx = rect.x + rect.w - 6 - badgeSize * 0.5;
+    const cy = rect.y + 6 + badgeSize * 0.5;
+    const radius = Math.max(SELECTION_CIRCLE_HIT_RADIUS, badgeSize * 0.5 + 10);
+    return Math.hypot(x - cx, y - cy) <= radius;
+  }
 
   function cancelLongPressTimer(): void {
     if (longPressTimer) {
@@ -964,6 +996,7 @@ export function createGridEngine(options: GridEngineOptions = {}) {
       longPressTimer = 0;
     }
     longPressStartPoint = null;
+    circleDragCandidate = null;
   }
 
   function stopDragSelectAutoScroll(): void {
@@ -998,7 +1031,10 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     dragSelectPoint = pt;
     const hit = hitOrNearestTile(pt.x, pt.y);
     if (hit) {
-      tileDragSelectHandlers?.onMove(startIndex + hit.index);
+      const globalIdx = resolvePhotoIndex(hit.index);
+      if (globalIdx >= 0) {
+        tileDragSelectHandlers?.onMove(globalIdx);
+      }
     }
   }
 
@@ -1091,16 +1127,24 @@ export function createGridEngine(options: GridEngineOptions = {}) {
       };
       cancelLongPressTimer();
       if (!wasFlinging && tileDragSelectHandlers !== null && !(primary && primaryTileTapListener !== null)) {
+        if (tileDragSelectHandlers.isActive?.()) {
+          const hit = hitTestTile(state.rects, point.x, point.y, 4);
+          if (hit && isNearSelectionCircle(hit, point.x, point.y)) {
+            circleDragCandidate = { x: point.x, y: point.y, tileIndex: hit.index };
+          }
+        }
         longPressStartPoint = { x: point.x, y: point.y };
         longPressTimer = setTimeout(() => {
           longPressTimer = 0;
           const d = state.drag;
           const sp = longPressStartPoint;
           longPressStartPoint = null;
+          circleDragCandidate = null;
           if (!d || d.moved || !sp || state.pinch || state.pointers.size !== 1) return;
           const hit = hitTestTile(state.rects, sp.x, sp.y, 4);
           if (!hit) return;
-          if (tileDragSelectHandlers?.onBegin(startIndex + hit.index)) {
+          const globalIdx = resolvePhotoIndex(hit.index);
+          if (globalIdx >= 0 && tileDragSelectHandlers?.onBegin(globalIdx)) {
             dragSelectActive = true;
             dragSelectPoint = { x: sp.x, y: sp.y };
             state.drag = null;
@@ -1144,6 +1188,23 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     const drag = state.drag;
     if (!drag) return;
     const point = localOf(e);
+    if (circleDragCandidate && tileDragSelectHandlers?.isActive?.()) {
+      const cmx = point.x - circleDragCandidate.x;
+      const cmy = point.y - circleDragCandidate.y;
+      if (cmx * cmx + cmy * cmy > SELECTION_CIRCLE_DRAG_SLOP * SELECTION_CIRCLE_DRAG_SLOP) {
+        const startTileIdx = circleDragCandidate.tileIndex;
+        cancelLongPressTimer();
+        const globalIdx = resolvePhotoIndex(startTileIdx);
+        if (globalIdx >= 0 && tileDragSelectHandlers.onBegin(globalIdx)) {
+          dragSelectActive = true;
+          dragSelectPoint = { x: point.x, y: point.y };
+          state.drag = null;
+          updateDragSelectAt(point);
+          ensureDragSelectAutoScroll();
+          return;
+        }
+      }
+    }
     if (longPressStartPoint) {
       const mx = point.x - longPressStartPoint.x;
       const my = point.y - longPressStartPoint.y;
@@ -1176,10 +1237,11 @@ export function createGridEngine(options: GridEngineOptions = {}) {
     if (hit) {
       state.selection = { index: hit.index, time: now };
       requestFrame();
-      if (tileDragSelectHandlers && tileDragSelectHandlers.onTap(startIndex + hit.index)) {
+      const globalIdx = resolvePhotoIndex(hit.index);
+      if (globalIdx >= 0 && tileDragSelectHandlers && tileDragSelectHandlers.onTap(globalIdx)) {
         return;
       }
-      if (primary && primaryTileTapListener && primaryTileTapListener(hit.index) === true) {
+      if (primary && primaryTileTapListener && primaryTileTapListener(globalIdx >= 0 ? globalIdx : hit.index) === true) {
         return;
       }
       const origin: ViewerOriginRect | null = state.originKnown && hit.w > 0 && hit.h > 0

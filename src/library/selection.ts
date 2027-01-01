@@ -151,6 +151,21 @@ export function selectAllInRange(startIndex: number, count: number): void {
   });
 }
 
+/** Selects all photos at the given non-contiguous global indices (e.g. Favorites / Recent). */
+export function selectAllIndices(indices: readonly number[]): void {
+  const next = new Set<string>();
+  for (let i = 0; i < indices.length; i++) {
+    const id = stickerIdForPhotoIndex(indices[i]);
+    if (id) next.add(id);
+  }
+  if (next.size === 0) return;
+  batch(() => {
+    selectionMoreOpenSignal.set(false);
+    selectionModeSignal.set(true);
+    selectedStickerIdsSignal.set(next);
+  });
+}
+
 /** Exits multi-select mode and clears all selections. */
 export function exitSelectionMode(): void {
   dragSession = null;
@@ -214,6 +229,34 @@ export async function shareSelectedStickers(): Promise<void> {
     }
   } catch (e) {
     showImportToast("error", s.selShareFailed(String(e)));
+  } finally {
+    selectionBusySignal.set(false);
+  }
+}
+
+/** Action 1b: Favorite (or unfavorite if all selected are already favorited) selected sticker(s).
+ *  Favorites are independent of normal categories (adding to Favorites does not move or remove from categories). */
+export async function favoriteSelectedStickers(): Promise<void> {
+  if (selectionBusySignal()) return;
+  const entries = collectSelectedEntries();
+  if (entries.length === 0) return;
+  selectionMoreOpenSignal.set(false);
+  selectionBusySignal.set(true);
+  const s = strings(langSignal());
+  try {
+    const allAlreadyFav = entries.every((e) => e.meta.isFavorite);
+    const targetFav = !allAlreadyFav;
+    const ids = entries.map((e) => e.meta.id);
+    await MediaLibrary.setFavorites(ids, targetFav);
+    await refreshMediaLibrary();
+    void persistSetting(KEY_LIBRARY_REV, String(Date.now()));
+    showImportToast(
+      "success",
+      targetFav ? s.selFavoritedCount(ids.length) : s.selUnfavoritedCount(ids.length),
+    );
+    exitSelectionMode();
+  } catch (e) {
+    showImportToast("error", s.selActionFailed(String(e)));
   } finally {
     selectionBusySignal.set(false);
   }
