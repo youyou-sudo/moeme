@@ -36,6 +36,7 @@ import {
   emptySignal,
   engine,
   langSignal,
+  primaryIndexMapSignal,
   setPrimaryTileTapListener,
   setTileDragSelectHandlers,
   viewerSignal,
@@ -52,6 +53,7 @@ import {
   importCategoryPromptSignal,
   importToastSignal,
   saveStickerToSlot,
+  setOverlayOpenForRecent,
 } from "../library/store";
 import { chromeMs } from "../motion/transitions";
 import {
@@ -142,7 +144,7 @@ function Viewport(props: { active: () => boolean }) {
       role="image"
       accessibilityLabel={strings(langSignal()).viewport}
     >
-      <Grid active={props.active} />
+      <Grid indexMap={primaryIndexMapSignal()} active={props.active} />
       <Loading />
     </View>
   );
@@ -269,6 +271,7 @@ export function OverlaySurface() {
   engine.start();
   void loadAppFormatRules();
   const panelVisibleSignal = signal(true);
+  setOverlayOpenForRecent(true);
 
   effect(() => {
     const open = searchOpenSignal();
@@ -323,12 +326,14 @@ export function OverlaySurface() {
 
   const offVisible = host.on("panel_visible", (payload) => {
     if (payload === true) {
+      setOverlayOpenForRecent(true);
       panelVisibleSignal.set(true);
       void loadAppFormatRules();
       void pollSettingsVersionIfChanged(true, false).then(() => {
         pushPanelTheme();
       });
     } else {
+      setOverlayOpenForRecent(false);
       panelVisibleSignal.set(false);
       engine.flushSettledZoom();
       searchOpenSignal.set(false);

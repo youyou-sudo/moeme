@@ -1713,10 +1713,14 @@ export function createGridEngine(options: GridEngineOptions = {}) {
 
 export type GridEngine = ReturnType<typeof createGridEngine>;
 
+/** Optional non-contiguous index map for the primary Home / Overlay grid (Favorites / Recent). */
+export const primaryIndexMapSignal = signal<readonly number[] | undefined>(undefined);
+
 /** Primary Home photo grid engine (user library wall, starting at index 0). */
 export const engine = createGridEngine({
   startIndex: 0,
   count: 0,
+  indexMap: () => primaryIndexMapSignal(),
   initialIndex: 0,
   primary: true,
 });

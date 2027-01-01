@@ -142,49 +142,42 @@ export function categoryLabel(cat: CategoryItem, lang: Lang): string {
   return lang === "zh" ? cat.labelZh : cat.labelEn;
 }
 
-/** Activate a quick view (Favorites / Recent / All) and configure its transient scroll pin. */
+/** Activate a quick view (Favorites / Recent / All). Favorites and Recent are dedicated filtered views. */
 export function selectQuickView(
   mode: "favorites" | "recent" | "all",
-  targetRecordIndex: number,
-  currentDateIndex: number,
+  _targetRecordIndex = 0,
+  _currentDateIndex = 0,
 ): void {
   activeCategorySignal.set(mode);
   if (mode === "favorites" || mode === "recent") {
-    const alreadyThere =
-      Math.floor(currentDateIndex / DAY_SIZE) === Math.floor(targetRecordIndex / DAY_SIZE);
     quickViewPinSignal.set({
       mode,
-      landedDateIndex: alreadyThere ? currentDateIndex : null,
-      originDateIndex: currentDateIndex,
+      landedDateIndex: null,
+      originDateIndex: 0,
     });
   } else {
     quickViewPinSignal.set(null);
   }
 }
 
-/** Select a category album explicitly, clearing any Favorites/Recent pin. */
+/** Select a category album explicitly, clearing any Favorites/Recent filter. */
 export function selectCategory(catId: CategoryId): void {
   quickViewPinSignal.set(null);
   activeCategorySignal.set(catId);
 }
 
-/** Sync the transient quick-view pin against the latest scrolled dateIndex. */
-export function syncQuickViewOnScroll(dateIndex: number): void {
-  const pin = quickViewPinSignal();
-  if (pin === null) return;
-  if (pin.landedDateIndex === null) {
-    if (dateIndex !== pin.originDateIndex) {
-      quickViewPinSignal.set({ ...pin, landedDateIndex: dateIndex });
-    }
-    return;
-  }
-  if (dateIndex !== pin.landedDateIndex) {
-    quickViewPinSignal.set(null);
-  }
+/** Keep Favorites/Recent active while scrolling inside their filtered grids. */
+export function syncQuickViewOnScroll(_dateIndex: number): void {
+  // Favorites and Recent now render their own filtered indexMap views in Home/Overlay,
+  // so scrolling within them must not clear the active filter.
 }
 
 /** Resolve the live active selection from the current anchor record index. */
 export function resolvedSelectionForRecord(recordIndex: number): "favorites" | "recent" | "all" | CategoryId {
+  const active = activeCategorySignal();
+  if (active === "favorites" || active === "recent") {
+    return active;
+  }
   const pin = quickViewPinSignal();
   if (pin !== null) {
     return pin.mode;

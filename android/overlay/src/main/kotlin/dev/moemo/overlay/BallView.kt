@@ -117,9 +117,12 @@ internal class BallView(
 
     private var downRawX = 0f
     private var downRawY = 0f
+    private var lastRawX = 0f
+    private var lastRawY = 0f
     private var startWindowX = 0f
     private var startWindowY = 0f
     private var lastTouchNanos = 0L
+    private var lastMoveNanos = 0L
     private var velocity: VelocityTracker? = null
     private var springVelocityX = 0f
     private var springVelocityY = 0f
@@ -520,6 +523,22 @@ internal class BallView(
         canvas.drawBitmap(bitmap, src, dst, imagePaint)
     }
 
+    /**
+     * Feeds screen-space (`rawX`, `rawY`) coordinates into `VelocityTracker`.
+     * Passing the unmodified local `MotionEvent` corrupts velocity because moving the
+     * floating window shifts local `(event.x, event.y)` backward on every frame.
+     */
+    private fun addRawMovement(event: MotionEvent) {
+        val tracker = velocity ?: return
+        val copy = MotionEvent.obtain(event)
+        try {
+            copy.setLocation(event.rawX, event.rawY)
+            tracker.addMovement(copy)
+        } finally {
+            copy.recycle()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -540,13 +559,18 @@ internal class BallView(
                 scaleTarget = 1.14f
                 downRawX = event.rawX
                 downRawY = event.rawY
-                lastTouchNanos = System.nanoTime()
+                lastRawX = event.rawX
+                lastRawY = event.rawY
+                val now = System.nanoTime()
+                lastTouchNanos = now
+                lastMoveNanos = now
                 startWindowX = paramsX.toFloat()
                 startWindowY = paramsY.toFloat()
                 targetX = startWindowX
                 targetY = startWindowY
                 velocity?.recycle()
-                velocity = VelocityTracker.obtain().apply { addMovement(event) }
+                velocity = VelocityTracker.obtain()
+                addRawMovement(event)
                 stats.start()
                 scheduleFrame()
                 invalidate()
@@ -555,8 +579,14 @@ internal class BallView(
 
             MotionEvent.ACTION_MOVE -> {
                 if (!dragging) return false
-                lastTouchNanos = System.nanoTime()
-                velocity?.addMovement(event)
+                val now = System.nanoTime()
+                lastTouchNanos = now
+                if (hypot(event.rawX - lastRawX, event.rawY - lastRawY) > 1f) {
+                    lastRawX = event.rawX
+                    lastRawY = event.rawY
+                    lastMoveNanos = now
+                }
+                addRawMovement(event)
                 val dx = event.rawX - downRawX
                 val dy = event.rawY - downRawY
                 if (!moved && hypot(dx, dy) > touchSlop) {
@@ -572,14 +602,26 @@ internal class BallView(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (!dragging) return false
-                velocity?.addMovement(event)
+                addRawMovement(event)
+                if (moved) {
+                    val (finalX, finalY) = clamp(
+                        startWindowX + (event.rawX - downRawX),
+                        startWindowY + (event.rawY - downRawY),
+                    )
+                    targetX = finalX.toFloat()
+                    targetY = finalY.toFloat()
+                    applyPosition(finalX, finalY)
+                }
                 val tracker = velocity
                 var vx = 0f
                 var vy = 0f
                 if (tracker != null) {
-                    tracker.computeCurrentVelocity(1000)
-                    vx = tracker.xVelocity
-                    vy = tracker.yVelocity
+                    tracker.computeCurrentVelocity(1000, 2800f)
+                    val pausedBeforeLift = (System.nanoTime() - lastMoveNanos) > 80_000_000L
+                    if (!pausedBeforeLift) {
+                        vx = tracker.xVelocity.coerceIn(-2800f, 2800f)
+                        vy = tracker.yVelocity.coerceIn(-2800f, 2800f)
+                    }
                     tracker.recycle()
                     velocity = null
                 }
@@ -636,14 +678,23 @@ internal class BallView(
         val minY = min(topInset().toFloat(), maxY)
         if (autoSnapEdge) {
             val centerX = paramsX + metrics.windowPx / 2f
-            val projectedX = centerX + vx * 0.18f
+            val projectedX = centerX + vx * 0.12f
             springTargetX = if (projectedX < screen.first / 2f) 0f else maxX
+            springTargetY = (paramsY + vy * 0.10f).coerceIn(minY, maxY)
+            springVelocityX = vx * 0.45f
+            springVelocityY = vy * 0.45f
         } else {
-            springTargetX = (paramsX + vx * 0.12f).coerceIn(0f, maxX)
+            if (abs(vx) < 220f && abs(vy) < 220f) {
+                springing = false
+                savePosition()
+                if (atEdge()) scheduleHide() else cancelHide()
+                return
+            }
+            springTargetX = (paramsX + vx * 0.04f).coerceIn(0f, maxX)
+            springTargetY = (paramsY + vy * 0.04f).coerceIn(minY, maxY)
+            springVelocityX = vx * 0.30f
+            springVelocityY = vy * 0.30f
         }
-        springTargetY = (paramsY + vy * 0.18f).coerceIn(minY, maxY)
-        springVelocityX = vx
-        springVelocityY = vy
         springing = true
         Log.i(
             "MoemoFloating",

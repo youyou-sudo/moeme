@@ -1,19 +1,28 @@
 // Material 3 Expressive Rules page for configuring per-app fill formats (individually or in batch)
 // and managing Android Usage Access permission for automatic foreground app detection.
+// Uses NSH's native virtualized <List> for smooth scrolling across large installed app lists.
 
-import { effect, lifecycle, platform, signal, Text, token, View } from "nsh";
+import {
+  effect,
+  lifecycle,
+  List as VirtualList,
+  platform,
+  signal,
+  Text,
+  token,
+  View,
+} from "nsh";
 import {
   AppBar,
   Button,
   Card,
   Checkbox,
+  Dialog,
   Divider,
   Icon,
   List,
   ListItem,
   M3,
-  Menu,
-  MenuItem,
   TextField,
   ThemeToggleButton,
 } from "nsh-m3";
@@ -39,7 +48,6 @@ import {
   type InstalledAppInfo,
 } from "../../rules/store";
 import type { SlotSaveFormat } from "../../settings/store";
-import { DragScroll } from "../components/DragScroll";
 
 const FORMAT_CHOICES: readonly { value: SlotSaveFormat | null; labelKey?: "default"; label?: string }[] = [
   { value: null, labelKey: "default" },
@@ -48,6 +56,10 @@ const FORMAT_CHOICES: readonly { value: SlotSaveFormat | null; labelKey?: "defau
   { value: "jpeg", label: "JPEG" },
   { value: "webp", label: "WebP" },
 ];
+
+type FormatPickerTarget =
+  | { mode: "single"; app: InstalledAppInfo }
+  | { mode: "batch"; count: number };
 
 function formatBadgeLabel(fmt: SlotSaveFormat | undefined): string {
   if (!fmt) return strings(langSignal()).rulesFormatDefault;
@@ -68,6 +80,7 @@ export function RulesPage() {
   const batchMode = signal(false);
   const selectedPkgs = signal<ReadonlySet<string>>(new Set());
   const toastMessage = signal("");
+  const formatPickerTarget = signal<FormatPickerTarget | null>(null);
 
   void loadAppFormatRules();
   void refreshInstalledApps();
@@ -119,12 +132,14 @@ export function RulesPage() {
   };
 
   const applySingleFormat = async (app: InstalledAppInfo, fmt: SlotSaveFormat | null): Promise<void> => {
+    formatPickerTarget.set(null);
     await setAppFormatRule(app.packageName, fmt);
     const label = fmt ? fmt.toUpperCase() : strings(langSignal()).rulesFormatDefault;
     toastMessage.set(strings(langSignal()).rulesSavedToast(app.label, label));
   };
 
   const applyBatchFormat = async (fmt: SlotSaveFormat | null): Promise<void> => {
+    formatPickerTarget.set(null);
     const pkgs = Array.from(selectedPkgs());
     if (pkgs.length === 0) return;
     await setBatchAppFormatRules(pkgs, fmt);
@@ -162,18 +177,15 @@ export function RulesPage() {
       </AppBar>
       <Divider />
 
-      <DragScroll
-        style={{ flex: 1, backgroundColor: token("m3-surface") }}
-        contentStyle={{ padding: 16, gap: 14, paddingBottom: 28 }}
-      >
-        {/* Usage Access Permission banner (Android only, when not granted) */}
+      {/* Pinned top controls (permission banner, search field, status hint) */}
+      <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 10, gap: 10 }}>
         <If when={isAndroid && !usagePermissionGrantedSignal()}>
           <Card
             testID="rules-usage-permission-card"
             variant="filled"
             shape="extraLarge"
             containerColor="secondaryContainer"
-            style={{ padding: 16, gap: 10 }}
+            style={{ padding: 14, gap: 8 }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Icon source={INFO} size={20} color="onSecondaryContainer" />
@@ -207,7 +219,6 @@ export function RulesPage() {
           </Card>
         </If>
 
-        {/* Search input */}
         <TextField
           testID="rules-search-input"
           variant="outlined"
@@ -218,7 +229,6 @@ export function RulesPage() {
           onChange={(e) => searchQuery.set(e.value)}
         />
 
-        {/* Habit-learning hint */}
         <Text
           style={{
             ...M3.typography("bodySmall"),
@@ -227,103 +237,101 @@ export function RulesPage() {
         >
           {toastMessage() || s().rulesAutoHabitHint}
         </Text>
+      </View>
 
-        {/* Empty state */}
-        <If when={!installedAppsLoadingSignal() && filteredApps().length === 0}>
-          <Card
-            variant="outlined"
-            shape="large"
-            containerColor="surfaceContainerLowest"
-            style={{ padding: 24, alignItems: "center", gap: 10 }}
-          >
-            <Icon source={TUNE} size={28} color="onSurfaceVariant" />
-            <Text
-              style={{
-                ...M3.typography("bodyMedium"),
-                color: token("m3-on-surface-variant"),
-              }}
+      {/* Native virtualized recycling list of installed apps */}
+      <VirtualList
+        testID="rules-app-list"
+        each={filteredApps()}
+        keyExtractor={(app) => app.packageName}
+        estimatedItemSize={72}
+        style={{ flex: 1, backgroundColor: token("m3-surface") }}
+        contentStyle={{ paddingHorizontal: 16, paddingBottom: 28, gap: 6 }}
+        empty={
+          <If when={!installedAppsLoadingSignal()}>
+            <Card
+              variant="outlined"
+              shape="large"
+              containerColor="surfaceContainerLowest"
+              style={{ padding: 24, alignItems: "center", gap: 10 }}
             >
-              {s().rulesNoApps}
-            </Text>
-          </Card>
-        </If>
-
-        {/* Installed apps list */}
-        <If when={filteredApps().length > 0}>
-          <List variant="segmented">
-            {filteredApps().map((app) => {
-              const currentRule = () => appFormatRulesSignal()[app.packageName];
-              const isSelected = () => selectedPkgs().has(app.packageName);
-              return (
-                <ListItem
-                  testID={"rules-app-" + app.packageName}
-                  headline={app.label}
-                  supportingText={app.packageName}
-                  leading={
-                    batchMode() ? (
-                      <Checkbox
-                        checked={isSelected()}
-                        accessibilityLabel={app.label}
-                        onChange={() => toggleSelectPkg(app.packageName)}
-                      />
-                    ) : undefined
+              <Icon source={TUNE} size={28} color="onSurfaceVariant" />
+              <Text
+                style={{
+                  ...M3.typography("bodyMedium"),
+                  color: token("m3-on-surface-variant"),
+                }}
+              >
+                {s().rulesNoApps}
+              </Text>
+            </Card>
+          </If>
+        }
+      >
+        {(app) => {
+          const currentRule = () => appFormatRulesSignal()[app().packageName];
+          const isSelected = () => selectedPkgs().has(app().packageName);
+          return (
+            <Card
+              variant="filled"
+              shape="medium"
+              containerColor="surfaceContainerLow"
+              style={{ overflow: "hidden" }}
+            >
+              <ListItem
+                testID={"rules-app-" + app().packageName}
+                headline={app().label}
+                supportingText={app().packageName}
+                leading={
+                  batchMode() ? (
+                    <Checkbox
+                      checked={isSelected()}
+                      accessibilityLabel={app().label}
+                      onChange={() => toggleSelectPkg(app().packageName)}
+                    />
+                  ) : undefined
+                }
+                interactive
+                onPress={() => {
+                  const target = app();
+                  if (batchMode()) {
+                    toggleSelectPkg(target.packageName);
+                  } else {
+                    formatPickerTarget.set({ mode: "single", app: target });
                   }
-                  interactive={batchMode()}
-                  onPress={batchMode() ? () => toggleSelectPkg(app.packageName) : undefined}
-                  trailing={
-                    batchMode() ? (
-                      <Text
-                        style={{
-                          ...M3.typography("labelMediumEmphasized"),
-                          color: currentRule()
-                            ? token("m3-primary")
-                            : token("m3-on-surface-variant"),
-                        }}
-                      >
+                }}
+                trailing={
+                  batchMode() ? (
+                    <Text
+                      style={{
+                        ...M3.typography("labelMediumEmphasized"),
+                        color: currentRule()
+                          ? token("m3-primary")
+                          : token("m3-on-surface-variant"),
+                      }}
+                    >
+                      {formatBadgeLabel(currentRule())}
+                    </Text>
+                  ) : (
+                    <Button
+                      testID={"rules-app-fmt-" + app().packageName}
+                      variant={currentRule() ? "filled" : "tonal"}
+                      size="extraSmall"
+                      shape="round"
+                      trailingIcon={<Icon source={ARROW_DROP_DOWN} size={16} />}
+                      onPress={() => formatPickerTarget.set({ mode: "single", app: app() })}
+                    >
+                      <Text style={M3.typography("labelMediumEmphasized")}>
                         {formatBadgeLabel(currentRule())}
                       </Text>
-                    ) : (
-                      <Menu
-                        testID={"rules-app-menu-" + app.packageName}
-                        presentation="popover"
-                        placement="bottom"
-                        align="end"
-                        trigger={
-                          <Button
-                            variant={currentRule() ? "filled" : "tonal"}
-                            size="extraSmall"
-                            shape="round"
-                            trailingIcon={<Icon source={ARROW_DROP_DOWN} size={16} />}
-                          >
-                            <Text style={M3.typography("labelMediumEmphasized")}>
-                              {formatBadgeLabel(currentRule())}
-                            </Text>
-                          </Button>
-                        }
-                      >
-                        {FORMAT_CHOICES.map((opt) => {
-                          const label = opt.labelKey === "default" ? s().rulesFormatDefault : opt.label!;
-                          const checked = (currentRule() ?? null) === opt.value;
-                          return (
-                            <MenuItem
-                              label={label}
-                              checked={checked}
-                              leadingIcon={
-                                checked ? <Icon source={CHECK} size={18} color="primary" /> : undefined
-                              }
-                              onSelect={() => void applySingleFormat(app, opt.value)}
-                            />
-                          );
-                        })}
-                      </Menu>
-                    )
-                  }
-                />
-              );
-            })}
-          </List>
-        </If>
-      </DragScroll>
+                    </Button>
+                  )
+                }
+              />
+            </Card>
+          );
+        }}
+      </VirtualList>
 
       {/* Batch format action bar */}
       <If when={batchMode()}>
@@ -350,35 +358,79 @@ export function RulesPage() {
             <Text style={M3.typography("labelLarge")}>{s().selSelectAll}</Text>
           </Button>
 
-          <Menu
-            testID="rules-batch-format-menu"
-            presentation="popover"
-            placement="top"
-            align="end"
-            trigger={
-              <Button
-                testID="rules-batch-format-btn"
-                variant="filled"
-                size="small"
-                disabled={selectedPkgs().size === 0}
-                trailingIcon={<Icon source={ARROW_DROP_DOWN} size={16} />}
-              >
-                <Text style={M3.typography("labelLarge")}>{s().rulesBatchSetFormat}</Text>
-              </Button>
-            }
+          <Button
+            testID="rules-batch-format-btn"
+            variant="filled"
+            size="small"
+            disabled={selectedPkgs().size === 0}
+            trailingIcon={<Icon source={ARROW_DROP_DOWN} size={16} />}
+            onPress={() => {
+              const count = selectedPkgs().size;
+              if (count > 0) {
+                formatPickerTarget.set({ mode: "batch", count });
+              }
+            }}
           >
-            {FORMAT_CHOICES.map((opt) => {
-              const label = opt.labelKey === "default" ? s().rulesFormatDefault : opt.label!;
-              return (
-                <MenuItem
-                  label={label}
-                  onSelect={() => void applyBatchFormat(opt.value)}
-                />
-              );
-            })}
-          </Menu>
+            <Text style={M3.typography("labelLarge")}>{s().rulesBatchSetFormat}</Text>
+          </Button>
         </View>
       </If>
+
+      {/* Shared M3 format picker dialog for single app or batch selection */}
+      <Dialog
+        testID="rules-format-dialog"
+        open={formatPickerTarget() !== null}
+        title={(() => {
+          const target = formatPickerTarget();
+          if (!target) return s().slotFormatTitle;
+          return target.mode === "single"
+            ? target.app.label
+            : s().rulesBatchSelected(target.count);
+        })()}
+        onDismiss={() => formatPickerTarget.set(null)}
+        actions={
+          <Button
+            variant="text"
+            size="small"
+            onPress={() => formatPickerTarget.set(null)}
+          >
+            <Text style={M3.typography("labelLarge")}>{s().pluginSourceCancel}</Text>
+          </Button>
+        }
+      >
+        <List variant="segmented">
+          {FORMAT_CHOICES.map((opt) => {
+            const label = () =>
+              opt.labelKey === "default" ? s().rulesFormatDefault : opt.label!;
+            const isChecked = () => {
+              const target = formatPickerTarget();
+              if (!target || target.mode !== "single") return false;
+              const cur = appFormatRulesSignal()[target.app.packageName] ?? null;
+              return cur === opt.value;
+            };
+            return (
+              <ListItem
+                testID={"rules-fmt-choice-" + (opt.value ?? "default")}
+                headline={label()}
+                selected={isChecked()}
+                trailing={
+                  isChecked() ? <Icon source={CHECK} size={20} color="primary" /> : undefined
+                }
+                interactive
+                onPress={() => {
+                  const target = formatPickerTarget();
+                  if (!target) return;
+                  if (target.mode === "single") {
+                    void applySingleFormat(target.app, opt.value);
+                  } else {
+                    void applyBatchFormat(opt.value);
+                  }
+                }}
+              />
+            );
+          })}
+        </List>
+      </Dialog>
     </View>
   );
 }

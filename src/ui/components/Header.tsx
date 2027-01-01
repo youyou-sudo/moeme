@@ -44,7 +44,13 @@ import {
   STAR,
 } from "nsh-m3/icons/outlined";
 import { DAY_SIZE } from "../../grid/constants";
-import { engine, hudSignal, langSignal } from "../../grid/engine";
+import { engine, hudSignal, langSignal, primaryIndexMapSignal } from "../../grid/engine";
+import { photos } from "../../grid/photos";
+import {
+  favoriteStickerIdsSignal,
+  recentStickerIdsSignal,
+  resolveStickerIndicesByIds,
+} from "../../library/store";
 import { strings } from "../../i18n";
 import {
   type SlotSaveFormat,
@@ -143,6 +149,28 @@ function headerSurfaceRgbTriple(): string {
 function stripFadeGradient(direction: "to right" | "to left"): string {
   const rgb = headerSurfaceRgbTriple();
   return `linear-gradient(${direction}, rgba(${rgb},1) 0%, rgba(${rgb},0.72) 38%, rgba(${rgb},0) 100%)`;
+}
+
+function activateQuickFilter(kind: "favorites" | "recent"): void {
+  selectQuickView(kind, 0, 0);
+  const ids = kind === "favorites" ? favoriteStickerIdsSignal() : recentStickerIdsSignal();
+  const indices = resolveStickerIndicesByIds(ids);
+  primaryIndexMapSignal.set(indices);
+  engine.syncWallCount(indices.length, 0);
+}
+
+function activateCategoryJump(cat: {
+  id: string | number;
+  startIndex: number;
+  count: number;
+}): void {
+  selectCategory(cat.id);
+  if (primaryIndexMapSignal() !== undefined) {
+    primaryIndexMapSignal.set(undefined);
+    engine.syncWallCount(photos.length, cat.count > 0 ? cat.startIndex : 0);
+  } else if (cat.count > 0) {
+    engine.jumpToIndex(cat.startIndex);
+  }
 }
 
 /** Horizontal quick-access controls + scroll-synced category thumbnail strip. */
@@ -405,8 +433,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
             accessibilityLabel={strings(langSignal()).quickFavorites}
             onPress={() => {
               if (Date.now() < suppressPressUntil) return;
-              selectQuickView("favorites", 0, hudSignal().dateIndex);
-              engine.jumpToIndex(0);
+              activateQuickFilter("favorites");
             }}
           >
             <Icon source={STAR} size={iconSize} />
@@ -421,8 +448,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
             accessibilityLabel={strings(langSignal()).quickRecent}
             onPress={() => {
               if (Date.now() < suppressPressUntil) return;
-              selectQuickView("recent", 0, hudSignal().dateIndex);
-              engine.jumpToIndex(0);
+              activateQuickFilter("recent");
             }}
           >
             <Icon source={SCHEDULE} size={iconSize} />
@@ -439,10 +465,7 @@ export function CategoryStrip(props?: { position?: "top" | "bottom" }) {
                 accessibilityState={{ selected: selected() }}
                 onPress={() => {
                   if (Date.now() < suppressPressUntil) return;
-                  selectCategory(cat.id);
-                  if (cat.count > 0) {
-                    engine.jumpToIndex(cat.startIndex);
-                  }
+                  activateCategoryJump(cat);
                 }}
                 style={{
                   width: itemSize,
@@ -792,10 +815,7 @@ export function HomeSearchOverlay() {
                 trailing={<Icon source={CHEVRON_RIGHT} size={20} color="onSurfaceVariant" />}
                 interactive
                 onPress={() => {
-                  selectCategory(cat.id);
-                  if (cat.count > 0) {
-                    engine.jumpToIndex(cat.startIndex);
-                  }
+                  activateCategoryJump(cat);
                   searchOpenSignal.set(false);
                 }}
               />

@@ -4,7 +4,7 @@
 import { signal } from "nsh";
 import { MediaLibrary } from "moemo-overlay";
 import { COUNT, DAY_SIZE } from "../grid/constants";
-import { engine, langSignal } from "../grid/engine";
+import { engine, langSignal, primaryIndexMapSignal } from "../grid/engine";
 import {
   applyImportedWallEntries,
   importedMetaForRecord,
@@ -14,6 +14,7 @@ import {
 } from "../grid/photos";
 import { en, strings, zh } from "../i18n";
 import {
+  activeCategorySignal,
   BUNDLED_CATEGORIES,
   categoriesSignal,
   categoryDetailSignal,
@@ -148,7 +149,13 @@ export const storageStatsLoadingSignal = signal<boolean>(false);
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let hydratedOnce = false;
 let initInFlight: Promise<void> | null = null;
+let overlayOpenForRecent = false;
 let pendingRecentOverlayFlush = false;
+const pendingRecentWrites = new Set<Promise<void>>();
+
+export function setOverlayOpenForRecent(open: boolean): void {
+  overlayOpenForRecent = open;
+}
 
 export function dismissImportToast(): void {
   if (toastTimer !== null) {
@@ -253,6 +260,7 @@ async function applySnapshot(
     categoriesSignal.set([]);
     favoriteStickerIdsSignal.set([]);
     recentStickerIdsSignal.set([]);
+    primaryIndexMapSignal.set(undefined);
     if (photos.length !== 0) {
       applyImportedWallEntries([]);
     }
@@ -356,6 +364,26 @@ async function applySnapshot(
       }
     }
   }
+
+  const activeCat = activeCategorySignal();
+  const hasExplicitJump =
+    Boolean(options?.jumpToUncategorized && uncategorized.length > 0)
+    || Boolean(options?.jumpToCategoryId);
+
+  if (!hasExplicitJump && activeCat === "favorites") {
+    const favIndices = resolveStickerIndicesByIds(favIds);
+    primaryIndexMapSignal.set(favIndices);
+    engine.syncWallCount(favIndices.length, 0);
+    return;
+  }
+  if (!hasExplicitJump && activeCat === "recent") {
+    const recentIndices = resolveStickerIndicesByIds(recentStickerIdsSignal());
+    primaryIndexMapSignal.set(recentIndices);
+    engine.syncWallCount(recentIndices.length, 0);
+    return;
+  }
+
+  primaryIndexMapSignal.set(undefined);
 
   let jumpToRecord: number | null = null;
   if (options?.jumpToUncategorized && uncategorized.length > 0) {
@@ -877,23 +905,41 @@ export async function recordStickerFilled(
 ): Promise<void> {
   const meta = importedMetaForRecord(photoIndex);
   if (!meta) return;
-  try {
-    const raw = await MediaLibrary.recordRecentUsage(meta.id, !deferUiRefresh);
-    if (deferUiRefresh) {
-      pendingRecentOverlayFlush = true;
-    } else {
-      const parsed = raw ? (JSON.parse(raw) as { recentIds?: string[] }) : null;
-      if (Array.isArray(parsed?.recentIds)) {
-        recentStickerIdsSignal.set(parsed.recentIds.slice(0, 30));
-      }
-    }
-  } catch {
-    // Ignore in test environments without native MediaLibrary.
+  const shouldDefer = deferUiRefresh && overlayOpenForRecent;
+  if (shouldDefer) {
+    pendingRecentOverlayFlush = true;
   }
+  const writeTask = (async () => {
+    try {
+      const raw = await MediaLibrary.recordRecentUsage(meta.id, !shouldDefer);
+      if (!shouldDefer) {
+        const parsed = raw ? (JSON.parse(raw) as { recentIds?: string[] }) : null;
+        if (Array.isArray(parsed?.recentIds)) {
+          recentStickerIdsSignal.set(parsed.recentIds.slice(0, 30));
+        }
+        await refreshMediaLibrary();
+      }
+    } catch {
+      // Ignore in test environments without native MediaLibrary.
+    }
+  })();
+  if (shouldDefer) {
+    pendingRecentWrites.add(writeTask);
+    void writeTask.finally(() => {
+      pendingRecentWrites.delete(writeTask);
+      if (!overlayOpenForRecent && pendingRecentOverlayFlush) {
+        void flushDeferredRecentUpdates();
+      }
+    });
+  }
+  await writeTask;
 }
 
 /** Flushes any deferred Recent updates after the floating overlay closes. */
 export async function flushDeferredRecentUpdates(): Promise<void> {
+  if (pendingRecentWrites.size > 0) {
+    await Promise.allSettled([...pendingRecentWrites]);
+  }
   if (!pendingRecentOverlayFlush) return;
   pendingRecentOverlayFlush = false;
   try {
